@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
+import { watchTranscript } from './transcript.js';
 
 const { PORT = '8080' } = process.env;
 const port = Number(PORT);
@@ -13,6 +14,7 @@ if (!/^\d+$/.test(PORT) || !Number.isInteger(port) || port > 65535) {
 const timeoutMs = 3000;
 const files = new Map([
   ['/', ['../client/index.html', 'text/html']],
+  ['/transcript.js', ['../client/transcript.js', 'text/javascript']],
   ['/client.js', ['../client/client.js', 'text/javascript']],
   ['/style.css', ['../client/style.css', 'text/css']],
   ['/three.module.js', ['../node_modules/three/build/three.module.js', 'text/javascript']],
@@ -25,6 +27,20 @@ let requestedColor = '#ffffff';
 let appliedColor = null;
 const clients = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const pending = new Map();
+let transcript;
+let stopTranscript;
+let activeChatId;
+
+function publishTranscript(snapshot) {
+  transcript = snapshot;
+  for (const socket of clients.clients) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(snapshot);
+  }
+}
+
+if (process.env.VRBRIDGE_TRANSCRIPT_FILE) {
+  stopTranscript = watchTranscript({ path: process.env.VRBRIDGE_TRANSCRIPT_FILE }, publishTranscript);
+}
 
 function sendJson(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -64,15 +80,14 @@ function deliver(color, recipients, complete = () => {}) {
 function isLocal(request) {
   const address = request.socket.remoteAddress;
   const host = request.headers.host ?? '';
-  return !request.headers.origin &&
-    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) &&
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) &&
     /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
 }
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
-  if (path === '/state' || path === '/color') {
-    if (!isLocal(request)) {
+  if (path === '/state' || path === '/color' || path === '/transcript') {
+    if (!isLocal(request) || request.headers.origin) {
       sendJson(response, 403, { error: 'Use curl on the Mac with a loopback URL.' });
       return;
     }
@@ -101,13 +116,31 @@ async function handle(request, response) {
       }
     }
 
-    let color;
+    let data;
     try {
-      color = JSON.parse(body)?.color;
+      data = JSON.parse(body);
     } catch {
       sendJson(response, 400, { accepted: false, error: 'Invalid JSON.' });
       return;
     }
+    if (path === '/transcript') {
+      const chatId = data?.chatId;
+      if (typeof chatId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(chatId)) {
+        sendJson(response, 400, { accepted: false, error: 'Provide a Codex chat ID.' });
+        return;
+      }
+      const normalizedId = chatId.toLowerCase();
+      if (normalizedId !== activeChatId) {
+        stopTranscript?.();
+        activeChatId = normalizedId;
+        publishTranscript(JSON.stringify({ type: 'transcript', messages: [] }));
+        stopTranscript = watchTranscript({ chatId: activeChatId }, publishTranscript);
+      }
+      sendJson(response, 200, { accepted: true });
+      return;
+    }
+
+    const color = data?.color;
     if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) {
       sendJson(response, 400, { accepted: false, error: 'Use a six-digit RGB color such as #0000ff.' });
       return;
@@ -145,7 +178,7 @@ const listener = (request, response) => {
 const server = createServer(listener);
 server.on('upgrade', (request, socket, head) => {
   const origin = `http://${request.headers.host}`;
-  if (request.url !== '/live' || request.headers.origin !== origin) {
+  if (request.url !== '/live' || !isLocal(request) || request.headers.origin !== origin) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }
@@ -181,6 +214,7 @@ clients.on('connection', (socket) => {
       }
     }
   });
+  if (transcript) socket.send(transcript);
   deliver(requestedColor, new Set([socket]));
 });
 
@@ -211,6 +245,7 @@ server.listen(port, '127.0.0.1', () => {
 
 function shutdown() {
   console.log('Stopping VRBridge…');
+  stopTranscript?.();
   server.close();
   for (const socket of clients.clients) {
     socket.close(1001, 'Bridge shutting down');

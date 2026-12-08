@@ -46,3 +46,9 @@ With the bridge and scene running, ask Codex **“Change the square to blue.”*
 - **Enter VR stays disabled.** Open the launcher URL in Quest Browser. The desktop preview displays the scene without a headset.
 - **ADB shows unauthorized or no devices.** Unlock the headset, approve the USB debugging prompt, and check the cable and Developer Mode. If multiple devices appear, disconnect the others before running the launcher.
 - **curl times out.** Check the bridge terminal and the port printed by the launcher. If the bridge responds with `acknowledged: false`, read its `reason` and check the client's connection indicator.
+
+## Mirror a Codex chat in VR
+
+Start VRBridge normally, then start a chat in the VRBridge project and send your first message. The project instructions tell Codex to register that chat with the running bridge. The last registered chat is the one displayed. If you restart the bridge while staying in the same chat, ask Codex to mirror this chat again.
+
+The panel appears to the right of the square when text is available. It wraps at 80 columns and displays the latest 40 lines. Your messages have a dark blue background. The bridge checks the selected local chat log once a second and forwards changes to connected viewers. Voice text can appear only after Codex writes it to the log. Any connected VRBridge viewer can see the mirrored text. The bridge does not capture audio or create a transcript file.

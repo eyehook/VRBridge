@@ -1,4 +1,5 @@
 import * as THREE from '/three.module.js';
+import { createTranscriptPanel } from '/transcript.js';
 
 const connection = document.querySelector('#connection');
 const enterVR = document.querySelector('#enter-vr');
@@ -20,6 +21,9 @@ const square = new THREE.Mesh(
 );
 square.position.set(0, 1.55, -2);
 scene.add(square);
+
+const transcript = createTranscriptPanel();
+scene.add(transcript.mesh);
 
 const statusLight = new THREE.Mesh(
   new THREE.CircleGeometry(0.018, 24),
@@ -51,6 +55,10 @@ function connect() {
   const socket = new WebSocket(liveUrl);
   socket.addEventListener('message', (event) => {
     const command = JSON.parse(event.data);
+    if (command.type === 'transcript') {
+      transcript.update(command.messages);
+      return;
+    }
     if (command.type !== 'color' || socket.readyState !== WebSocket.OPEN) return;
 
     square.material.color.set(command.color);
@@ -58,6 +66,7 @@ function connect() {
     socket.send(JSON.stringify({ type: 'ack', commandId: command.commandId, color: command.color }));
   });
   socket.addEventListener('close', () => {
+    transcript.update([]);
     setStatus('Disconnected · retrying', '#ffbf52');
     setTimeout(connect, 1000);
   });
