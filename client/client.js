@@ -46,7 +46,7 @@ function setStatus(label, color) {
 }
 
 const liveUrl = new URL('/live', location.href);
-liveUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+liveUrl.protocol = 'ws:';
 function connect() {
   const socket = new WebSocket(liveUrl);
   socket.addEventListener('message', (event) => {
@@ -67,7 +67,7 @@ connect();
 
 async function configureXR() {
   if (!window.isSecureContext) {
-    xrStatus.textContent = 'Use HTTPS or localhost for VR.';
+    xrStatus.textContent = 'Open VRBridge at localhost to enter VR.';
     return;
   }
   if (!await navigator.xr?.isSessionSupported('immersive-vr')) {

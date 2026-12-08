@@ -10,10 +10,10 @@ fail() {
 
 mode="${1:---usb}"
 case "$mode" in
-  --usb|--desktop|--https) ;;
-  *) fail 'Usage: ./start.sh [--usb | --desktop | --https]' ;;
+  --usb|--desktop) ;;
+  *) fail 'Usage: ./start.sh [--usb | --desktop]' ;;
 esac
-[[ "$#" -le 1 ]] || fail 'Usage: ./start.sh [--usb | --desktop | --https]'
+[[ "$#" -le 1 ]] || fail 'Usage: ./start.sh [--usb | --desktop]'
 
 export PORT="${PORT:-8080}"
 [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 )) ||
@@ -34,19 +34,6 @@ done
 "$node_bin" --input-type=module -e 'await Promise.all([import("three"), import("ws")])' >/dev/null 2>&1 &&
   [[ -r node_modules/three/build/three.module.js && -r node_modules/three/build/three.core.js ]] ||
   fail 'Dependencies are missing or unusable. Run npm ci in the VRBridge repository.'
-
-if [[ "$mode" == --https ]]; then
-  export TLS_CERT="$PWD/certs/vrbridge.crt"
-  export TLS_KEY="$PWD/certs/vrbridge.key"
-  for file in "$TLS_CERT" "$TLS_KEY"; do
-    [[ -f "$file" && -r "$file" && -s "$file" ]] ||
-      fail "Missing or unreadable HTTPS file: $file. See the optional Wi-Fi setup in README.md."
-  done
-  export HOST=0.0.0.0
-else
-  unset TLS_CERT TLS_KEY
-  export HOST=127.0.0.1
-fi
 
 if [[ "$mode" == --usb ]]; then
   if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then

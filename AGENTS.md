@@ -29,10 +29,7 @@ curl --silent --show-error --fail-with-body --max-time 6 \
 To answer what color the square is, query:
 
 ```sh
-curl --silent --show-error --fail-with-body --max-time 6 \
-  --cacert certs/vrbridge.crt http://localhost:8080/state
+curl --silent --show-error --fail-with-body --max-time 6 http://localhost:8080/state
 ```
-
-If the user started `./start.sh --https`, use `https://localhost:8080` and add `--cacert certs/vrbridge.crt` from the repository root. For a CA-signed certificate, use the issuing CA file.
 
 Confirm application only when the POST returns `acknowledged: true`. When several browsers are open, the acknowledgment can be from any one of them. Keep only the headset tab open when confirmation must come from the Quest. If curl cannot reach the bridge, say so. Report a disconnected client or an acknowledgment timeout explicitly and explain that accepted requests remain queued as the desired color for synchronization. For GET, report `appliedColor` as the last acknowledged color. A null value means no color has been confirmed, and `connected: false` means the last acknowledgment is only historical.

@@ -1,38 +1,15 @@
 import { readFileSync } from 'node:fs';
-import { createServer as createHttpServer } from 'node:http';
-import { createServer as createHttpsServer } from 'node:https';
-import { randomUUID, X509Certificate } from 'node:crypto';
-import { networkInterfaces } from 'node:os';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 
-const {
-  HOST = '127.0.0.1', PORT = '8080', TLS_CERT, TLS_KEY,
-} = process.env;
-if (Boolean(TLS_CERT) !== Boolean(TLS_KEY)) {
-  throw new Error('Set both TLS_CERT and TLS_KEY to enable HTTPS.');
-}
-const secure = Boolean(TLS_CERT);
+const { PORT = '8080' } = process.env;
 const port = Number(PORT);
 if (!/^\d+$/.test(PORT) || !Number.isInteger(port) || port > 65535) {
   console.error('VRBridge: PORT must be a whole number from 0 to 65535.');
   process.exit(1);
 }
 
-let tlsOptions;
-let certificate;
-if (secure) {
-  try {
-    tlsOptions = { cert: readFileSync(TLS_CERT), key: readFileSync(TLS_KEY) };
-    certificate = new X509Certificate(tlsOptions.cert);
-    const now = Date.now();
-    if (now < Date.parse(certificate.validFrom) || now > Date.parse(certificate.validTo)) {
-      throw new Error('Certificate is expired or not yet valid.');
-    }
-  } catch (error) {
-    console.error('VRBridge HTTPS setup:', error.message, 'See the certificate setup in README.md.');
-    process.exit(1);
-  }
-}
 const timeoutMs = 3000;
 const files = new Map([
   ['/', ['../client/index.html', 'text/html']],
@@ -165,15 +142,9 @@ const listener = (request, response) => {
     }
   });
 };
-let server;
-try {
-  server = secure ? createHttpsServer(tlsOptions, listener) : createHttpServer(listener);
-} catch (error) {
-  console.error('VRBridge HTTPS setup:', error.message, 'Check the certificate and key in README.md.');
-  process.exit(1);
-}
+const server = createServer(listener);
 server.on('upgrade', (request, socket, head) => {
-  const origin = (secure ? 'https://' : 'http://') + request.headers.host;
+  const origin = `http://${request.headers.host}`;
   if (request.url !== '/live' || request.headers.origin !== origin) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
@@ -232,25 +203,9 @@ server.on('error', (error) => {
   process.exitCode = 1;
 });
 
-server.listen(port, HOST, () => {
+server.listen(port, '127.0.0.1', () => {
   const { port: listeningPort } = server.address();
-  const scheme = secure ? 'https' : 'http';
-  console.log('Codex API:', `${scheme}://localhost:${listeningPort}`);
-  if (secure && HOST === '0.0.0.0') {
-    const addresses = Object.values(networkInterfaces()).flat()
-      .filter(entry => entry.family === 'IPv4' && !entry.internal)
-      .map(entry => entry.address);
-    const certified = addresses.filter(address => certificate.checkIP(address));
-    for (const address of certified) {
-      console.log('Quest 3 browser:', `https://${address}:${listeningPort}/`);
-    }
-    if (certified.length === 0) {
-      console.warn('No active LAN address matches the certificate. Check Wi-Fi and the certificate setup in README.md.');
-      for (const address of addresses) {
-        console.warn('LAN address (certificate needs updating):', `https://${address}:${listeningPort}/`);
-      }
-    }
-  }
+  console.log('Codex API:', `http://localhost:${listeningPort}`);
   console.log('Press Ctrl+C to stop VRBridge.');
 });
 
