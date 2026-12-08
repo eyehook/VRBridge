@@ -29,17 +29,12 @@ const clients = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const pending = new Map();
 let transcript;
 let stopTranscript;
-let activeChatId;
 
 function publishTranscript(snapshot) {
   transcript = snapshot;
   for (const socket of clients.clients) {
     if (socket.readyState === WebSocket.OPEN) socket.send(snapshot);
   }
-}
-
-if (process.env.VRBRIDGE_TRANSCRIPT_FILE) {
-  stopTranscript = watchTranscript({ path: process.env.VRBRIDGE_TRANSCRIPT_FILE }, publishTranscript);
 }
 
 function sendJson(response, status, value) {
@@ -86,7 +81,7 @@ function isLocal(request) {
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
-  if (path === '/state' || path === '/color' || path === '/transcript') {
+  if (path === '/state' || path === '/color') {
     if (!isLocal(request) || request.headers.origin) {
       sendJson(response, 403, { error: 'Use curl on the Mac with a loopback URL.' });
       return;
@@ -123,23 +118,6 @@ async function handle(request, response) {
       sendJson(response, 400, { accepted: false, error: 'Invalid JSON.' });
       return;
     }
-    if (path === '/transcript') {
-      const chatId = data?.chatId;
-      if (typeof chatId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(chatId)) {
-        sendJson(response, 400, { accepted: false, error: 'Provide a Codex chat ID.' });
-        return;
-      }
-      const normalizedId = chatId.toLowerCase();
-      if (normalizedId !== activeChatId) {
-        stopTranscript?.();
-        activeChatId = normalizedId;
-        publishTranscript(JSON.stringify({ type: 'transcript', messages: [] }));
-        stopTranscript = watchTranscript({ chatId: activeChatId }, publishTranscript);
-      }
-      sendJson(response, 200, { accepted: true });
-      return;
-    }
-
     const color = data?.color;
     if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) {
       sendJson(response, 400, { accepted: false, error: 'Use a six-digit RGB color such as #0000ff.' });
@@ -238,6 +216,7 @@ server.on('error', (error) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
+  stopTranscript = watchTranscript({ path: process.env.VRBRIDGE_TRANSCRIPT_FILE }, publishTranscript);
   const { port: listeningPort } = server.address();
   console.log('Codex API:', `http://localhost:${listeningPort}`);
   console.log('Press Ctrl+C to stop VRBridge.');

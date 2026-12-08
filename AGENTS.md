@@ -14,20 +14,6 @@ Read [HANDOFF.md](HANDOFF.md) and check Git status before starting work.
 2. Commit the refreshed handoff and verify that it is included in the commits being published. Do this for every branch publishing commits, including feature branches and documentation-only pushes.
 3. Push the branch.
 
-## Mirror the current chat in VR
-
-On the first user turn of a VRBridge chat, register this chat with the running Mac bridge before answering. Use the API URL printed by the launcher, or the default below. This is a runtime action. Use the current chat ID from `CODEX_THREAD_ID`, without printing it.
-
-```sh
-if [ -n "${CODEX_THREAD_ID:-}" ]; then
-  curl --silent --show-error --fail-with-body --max-time 3 \
-    -H 'Content-Type: application/json' \
-    --data '{"chatId":"'"$CODEX_THREAD_ID"'"}' http://localhost:8080/transcript
-fi
-```
-
-If local network sandboxing blocks curl, use the permitted local-network execution path. If the bridge is offline, continue with the user's request and retry registration on a later user turn until it succeeds. If the user restarts the bridge or asks to mirror this chat again, register it again. Do not start a server just to register, select another chat, or print transcript contents as part of registration.
-
 ## Live square commands
 
 Treat color requests and color questions as runtime interactions. Leave the source, version, and browser session alone. Use the running bridge on the Mac. Use the API URL printed by `./start.sh`, which defaults to `http://localhost:8080`.

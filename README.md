@@ -49,6 +49,6 @@ With the bridge and scene running, ask Codex **“Change the square to blue.”*
 
 ## Mirror a Codex chat in VR
 
-Start VRBridge normally, then start a chat in the VRBridge project and send your first message. The project instructions tell Codex to register that chat with the running bridge. The last registered chat is the one displayed. If you restart the bridge while staying in the same chat, ask Codex to mirror this chat again.
+Start VRBridge normally. Once a second, the Mac server checks today's folder under `~/.codex/sessions` for the most recently modified `rollout-*.jsonl` file and switches the panel automatically. The date follows the Mac's local clock. If today's folder has no matching file, the panel clears. Selection includes chats from any Codex project.
 
-The panel appears to the right of the square when text is available. It wraps at 80 columns and displays the latest 40 lines. Your messages have a dark blue background. The bridge checks the selected local chat log once a second and forwards changes to connected viewers. Voice text can appear only after Codex writes it to the log. Any connected VRBridge viewer can see the mirrored text. The bridge does not capture audio or create a transcript file.
+The panel appears to the right of the square when text is available. It wraps at 80 columns and displays the latest 40 lines. Your messages have a dark blue background. Voice text appears after Codex writes it to the log. Any connected VRBridge viewer can see the mirrored text.
