@@ -1,0 +1,31 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #30343a;
+  color: white;
+  font: 15px system-ui, sans-serif;
+}
+
+canvas { display: block; }
+
+.controls {
+  position: fixed;
+  z-index: 1;
+  top: 1rem;
+  left: 1rem;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.5rem;
+  background: #181a1e;
+}
+
+button {
+  border: 0;
+  border-radius: 0.3rem;
+  padding: 0.4rem 0.65rem;
+  font: inherit;
+}

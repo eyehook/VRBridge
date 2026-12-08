@@ -1,0 +1,12 @@
+{
+  "name": "vrbridge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "three": "0.180.0",
+    "ws": "8.21.0"
+  }
+}
