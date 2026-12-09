@@ -48,6 +48,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const checkedAssets = [
     ['/', 'client/index.html', '<title>VRBridge test edit</title>'],
     ['/client.js', 'client/client.js', '// updated client'],
+    ['/spatial-mark.js', 'client/spatial-mark.js', '// updated spatial mark module'],
     ['/style.css', 'client/style.css', '/* updated stylesheet */'],
   ];
   await Promise.all([

@@ -67,6 +67,11 @@ Scene transforms and XR poses use the same right-handed application world. The X
 
 For one-time relative placement, set position to an object such as `{"relativeTo":"leftController","offset":[0,0,0]}`. Supported references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
 
+Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,0.5,0]}` to place an object half a meter above the confirmed mark. Mark offsets use world axes. The reference resolves once at execution, so replacing the mark leaves existing objects stationary. Missing confirmation returns `MARK_UNAVAILABLE`.
+
+`player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
+
+
 ## Tracking and capture
 
 `player.getPose` returns `timestamp` in browser Unix epoch milliseconds, `referenceSpace` equal to `local-floor`, and `headset`, `leftController`, and `rightController`. Controllers use the WebXR grip pose. Each available device has `available: true`, `position`, `orientation`, and WebXR's `emulatedPosition` flag. An unavailable device has `available: false` and null position and orientation. Each request samples a fresh immersive frame when available.

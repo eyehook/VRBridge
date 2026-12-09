@@ -20,7 +20,7 @@ const primitive = {
   plane: { defaults: { width: 0.3, height: 0.3 }, build: g => new THREE.PlaneGeometry(g.width, g.height) },
 };
 
-export function registerScene(registry, scene, sampleTracking, limits) {
+export function registerScene(registry, scene, sampleTracking, limits, readMarkedPosition = () => null) {
   const managed = new Map();
   let nextId = 0;
   const dimensions = (type, required = false) => {
@@ -35,7 +35,7 @@ export function registerScene(registry, scene, sampleTracking, limits) {
   const transforms = {
     name: { type: 'string', maxLength: 120 },
     position: { oneOf: [position, object({
-      relativeTo: { enum: devices }, offset: position,
+      relativeTo: { enum: [...devices, 'markedPosition'] }, offset: position,
     }, ['relativeTo', 'offset'])] },
     rotation, scale, material: object(material), visible: boolean,
   };
@@ -71,11 +71,18 @@ export function registerScene(registry, scene, sampleTracking, limits) {
   }
 
   async function resolve(target, signal) {
-    const device = (await sampleTracking(signal))[target.relativeTo];
-    if (!device.available) throw new OperationError('TRACKING_UNAVAILABLE', `${target.relativeTo} tracking is unavailable.`);
-    const result = new THREE.Vector3().fromArray(target.offset)
-      .applyQuaternion(new THREE.Quaternion().fromArray(device.orientation))
-      .add(new THREE.Vector3().fromArray(device.position)).toArray();
+    const offset = new THREE.Vector3().fromArray(target.offset);
+    let referencePosition;
+    if (target.relativeTo === 'markedPosition') {
+      referencePosition = readMarkedPosition();
+      if (!referencePosition) throw new OperationError('MARK_UNAVAILABLE', 'No spatial mark has been confirmed.');
+    } else {
+      const device = (await sampleTracking(signal))[target.relativeTo];
+      if (!device.available) throw new OperationError('TRACKING_UNAVAILABLE', `${target.relativeTo} tracking is unavailable.`);
+      referencePosition = device.position;
+      offset.applyQuaternion(new THREE.Quaternion().fromArray(device.orientation));
+    }
+    const result = offset.add(new THREE.Vector3().fromArray(referencePosition)).toArray();
     if (!result.every(Number.isFinite)) throw new OperationError('INVALID_PARAMETERS', 'Resolved position must be finite.');
     return result;
   }
@@ -107,7 +114,7 @@ export function registerScene(registry, scene, sampleTracking, limits) {
   }
 
   registry.register('scene.create',
-    'Create a managed box, sphere, cylinder, cone or plane. Omitted dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Device offsets are local meters resolved once.',
+    'Create a managed box, sphere, cylinder, cone or plane. Omitted dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: Object.keys(primitive).map(type => object({
       ...transforms, type: { enum: [type] }, geometry: dimensions(type),
     }, ['type'])) }, descriptor, async ({ type, geometry, ...changes }, signal) => {
@@ -133,7 +140,7 @@ export function registerScene(registry, scene, sampleTracking, limits) {
       return data;
     });
 
-  registry.register('scene.update', 'Patch a managed object by ID. Omitted fields and material fields retain their values. Relative positions resolve once.',
+  registry.register('scene.update', 'Patch a managed object by ID. Omitted fields and material fields retain their values. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     object({ id, ...transforms }, ['id']), descriptor, async ({ id, ...changes }, signal) => {
       prepare(changes, lookup(id).data);
       let target = changes.position;

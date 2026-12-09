@@ -6,6 +6,7 @@ import { connectApplication } from './connection.js';
 import { createTranscriptPanel, placeTranscript } from './transcript.js';
 import { createLocomotion } from './locomotion.js';
 import { createHandMarkers } from './hand-markers.js';
+import { createSpatialMark } from './spatial-mark.js';
 
 const connection = document.querySelector('#connection');
 const enterVR = document.querySelector('#enter-vr');
@@ -19,6 +20,8 @@ const rig = new THREE.Group();
 scene.add(rig);
 const move = createLocomotion(rig);
 const updateHandMarkers = createHandMarkers(rig);
+const registry = createRegistry();
+const spatialMark = createSpatialMark(registry, scene, rig);
 
 const desktopCamera = new THREE.PerspectiveCamera(55, 1, 0.05, 30);
 desktopCamera.position.y = 1.55;
@@ -77,6 +80,7 @@ renderer.xr.addEventListener('sessionend', () => {
   if (transcriptOpen) toggleTranscript();
   bPressed = false;
   updateHandMarkers();
+  spatialMark.endSession();
   lastFrame = undefined;
   rig.position.set(0, 0, 0);
   rig.quaternion.identity();
@@ -86,25 +90,24 @@ renderer.xr.addEventListener('sessionend', () => {
 });
 resize();
 
-function updateXR(frame, dt) {
+function updateXR(frame, reference, dt) {
   let left;
   let right;
   for (const input of frame.session.inputSources) {
     if (input.gamepad?.mapping !== 'xr-standard') continue;
     if (input.handedness === 'left') left = input.gamepad;
-    if (input.handedness === 'right') right = input.gamepad;
+    if (input.handedness === 'right') right = input;
   }
-  const pressed = right?.buttons[5]?.pressed === true;
+  const pressed = right?.gamepad.buttons[5]?.pressed === true;
   if (pressed && !bPressed) toggleTranscript();
   bPressed = pressed;
   const x = left?.axes[2] ?? 0;
   const y = left?.axes[3] ?? 0;
-  const turn = right?.axes[2] ?? 0;
-  const reference = renderer.xr.getReferenceSpace();
+  const turn = right?.gamepad.axes[2] ?? 0;
   if (!transcriptOpen) updateHandMarkers(frame, reference);
-  if (transcriptOpen ? transcriptAnchor.visible : !x && !y && !turn) return;
+  if (transcriptOpen ? transcriptAnchor.visible : !x && !y && !turn) return right;
   const head = reference && frame.getViewerPose(reference)?.transform;
-  if (!head) return;
+  if (!head) return right;
 
   if (transcriptOpen) {
     placeTranscript(transcriptAnchor, head, rig);
@@ -114,13 +117,16 @@ function updateXR(frame, dt) {
     move(head, x, y, turn, dt);
     ground.position.set(Math.round(rig.position.x), 0, Math.round(rig.position.z));
   }
+  return right;
 }
 
 renderer.setAnimationLoop((time, frame) => {
   if (frame) {
     const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
     lastFrame = time;
-    updateXR(frame, dt);
+    const reference = renderer.xr.getReferenceSpace();
+    const right = updateXR(frame, reference, dt);
+    spatialMark.update(frame, reference, right, transcriptOpen);
   } else if (transcriptOpen) {
     if (!transcriptAnchor.visible) {
       transcriptAnchor.position.copy(desktopCamera.position);
@@ -168,14 +174,13 @@ async function captureScreenshot(_, signal) {
   return { png: data.slice(data.indexOf(',') + 1) };
 }
 
-const registry = createRegistry();
 const tracking = createTracking(registry, renderer.xr, rig);
 registry.register('diagnostics.capture', 'Capture the immersive left-eye app view as base64 PNG.',
   object(), object({ png: { type: 'string' } }, ['png']), captureScreenshot);
 
 connectApplication({
   registry,
-  configure: limits => registerScene(registry, scene, tracking, limits),
+  configure: limits => registerScene(registry, scene, tracking, limits, spatialMark.readPosition),
   onStatus(connected) {
     connection.textContent = connected ? 'Connected' : 'Disconnected · retrying';
     if (!connected) transcript.update([]);

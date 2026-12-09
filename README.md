@@ -10,6 +10,16 @@ Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platfor
 
 Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. Press **B** on the right controller to open the transcript on an upright, floating panel against a black background. The panel stays where it opens as you move your head. Press **B** again to return. The floor grid marks one-meter squares.
 
+### Spatial Mark Mode
+
+1. Press **A** on the right controller. Aim its pointer at the floor to move the red wireframe cube along world Y = 0.
+2. Press the right trigger to lock X and Z. Aim along the vertical guide to adjust height, then release and press the trigger again to confirm. The cube turns green and the pointer and guide disappear.
+3. Hold the right grip in either phase to snap the adjustable coordinates to the world-aligned 0.25 m grid. Release it to resume continuous placement. Press **A** during either phase to cancel and restore the previous green mark.
+
+Ask Codex “Where is the mark?” to call `player.getMarkedPosition` with no parameters. It returns `{available, position}`, with a world-space `[x,y,z]` in meters or `null` before the first confirmation. A replacement preview leaves the previous mark available to Codex.
+
+For “Create a red sphere at the mark,” “Move the blue box to the mark,” or “Create a cube half a meter above the mark,” Codex can pass `{"relativeTo":"markedPosition","offset":[0,0,0]}` as the `scene.create` or `scene.update` position. Use `[0,0.5,0]` for half a meter above. Offsets use world axes and resolve once, so later marks leave placed objects in place. “Create a cylinder extending from the ground to the mark” also needs the mark's height to calculate the cylinder dimensions and center.
+
 For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop transcript preview. Tracked poses and device-relative placement require an immersive session.
 
 Reload the page to pick up changes to the browser files or version label. Restart the bridge after changing server code. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
@@ -36,7 +46,7 @@ Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scen
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.
 - The browser registry validates parameters and dispatches explicitly registered operations. The built-in `api.describe` reads the same registry used for execution, including metadata and JSON Schemas.
-- The sandbox registers scene, tracking, and capture handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose and screenshot HTTP adapters. Future apps can use the same transport and register other handlers.
+- The sandbox registers scene, tracking, spatial mark, and capture handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose and screenshot HTTP adapters. Future apps can use the same transport and register other handlers.
 
 The server adds `requestId` and `timeoutMs` when forwarding each HTTP request. The browser returns the same ID in a success or error envelope. The transport routes the response back to that HTTP caller. It sends a cancellation message if the caller disconnects or the deadline expires. The browser retries connections with a fresh bootstrap and never replays operations.
 

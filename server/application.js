@@ -74,7 +74,7 @@ async function readPage(fileUrl) {
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
-  ...['client', 'transcript', 'operations', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers'].map(
+  ...['client', 'transcript', 'operations', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
   ['/style.css', ['../client/style.css', 'text/css']],
   ...['three.module', 'three.core'].map(name => [
