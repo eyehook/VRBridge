@@ -1,54 +1,74 @@
 # VRBridge
 
-VRBridge runs a small WebXR scene and a local command API on your Mac. The desktop and Quest browser clients receive updates over WebSocket and acknowledge them after setting the square's material color.
+VRBridge lets Codex discover and execute operations in a running browser application over local HTTP and WebSocket. The included Three.js application is a WebXR sandbox with managed primitives, a reference grid, lighting, and an optional Codex transcript panel.
 
-## One-time setup
+## Start on Quest 3
 
-Install Node.js 22 or newer with npm, then run `npm ci` from the repository root. With dependencies already installed, the launcher can also use the Node runtime bundled with ChatGPT on macOS when a suitable system Node is unavailable.
+Install Node.js 22 or newer and run `npm ci` once. The launcher can also use the Node runtime bundled with ChatGPT on macOS.
 
-## Start VRBridge on Quest 3 over USB
+Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platform Tools on the Mac, and connect the headset with a USB data cable. Unlock the Quest and approve USB debugging. Run `./start.sh` or double-click `Start-VR.command`. Open the printed localhost URL in Quest Browser and choose **Enter VR**. ADB reverse forwards the port over USB, and browsers recognize localhost as a secure context for WebXR.
 
-Enable Quest Developer Mode and install Meta Quest Developer Hub or Android Platform Tools. Connect the Mac and Quest with a USB data cable. Unlock the headset and approve USB debugging when prompted.
+Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. Press **B** on the right controller to open the transcript on an upright, floating panel against a black background. The panel stays where it opens as you move your head. Press **B** again to return. The floor grid marks one-meter squares.
 
-From the repository root:
+For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop transcript preview. Tracked poses and device-relative placement require an immersive session.
 
-```sh
-./start.sh
-```
+Reload the page to pick up changes to the browser files or version label. Restart the bridge after changing server code. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
 
-You can also double-click `Start-VR.command` in Finder. The launcher establishes the ADB reverse mapping, starts the bridge in the foreground, and prints the browser and Codex API URLs. In Quest Browser, open <http://localhost:8080/> and select **Enter VR**. The address is forwarded from the headset to the Mac over USB. The browser treats localhost as a secure context for WebXR.
+## Discover and run operations
 
-Keep the cable connected. Press **Ctrl+C** to stop the server. Only one project can serve port 8080 at a time. Stop the other project's launcher first, or use `PORT=8090 ./start.sh` and open the port it prints.
-
-For a desktop-only preview, run `./start.sh --desktop` and open <http://localhost:8080/> on the Mac.
-
-## Test commands from the Mac
+Run these commands on the Mac. Use the API URL printed by the launcher.
 
 ```sh
 curl --silent --show-error --fail-with-body http://localhost:8080/state
-curl --silent --show-error --fail-with-body --max-time 6 \
+
+curl --silent --show-error --fail-with-body http://localhost:8080/execute \
   -H 'Content-Type: application/json' \
-  --data '{"color":"#0000ff"}' http://localhost:8080/color
-curl --silent --show-error --fail-with-body http://localhost:8080/state
+  --data '{"operation":"api.describe"}'
+
+curl --silent --show-error --fail-with-body http://localhost:8080/execute \
+  -H 'Content-Type: application/json' \
+  --data '{"operation":"scene.create","params":{"type":"sphere","material":{"color":"#ff0000"},"position":{"relativeTo":"headset","offset":[0,0,-1]}}}'
 ```
 
-`POST /color` accepts six-digit hexadecimal RGB. A valid request returns `accepted`, `connected` at dispatch, `acknowledged`, `commandId`, `requestedColor`, and a `reason` of `acknowledged`, `disconnected`, or `timeout`. The request returns on the first matching client acknowledgment or after three seconds. Invalid input gets a 4xx response. The server remembers the requested color when no client responds. Each newly connected client receives and acknowledges that color automatically.
+Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The [API reference](API.md) documents the wire format, operation results, defaults, and errors.
 
-`GET /state` reports `connected`, `requestedColor`, and `appliedColor`. The applied color is the latest acknowledged color, or null before any acknowledgment. While disconnected, a non-null applied color represents the last confirmation. State resets when the server restarts.
+## Architecture
 
-## Use Codex
+- The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.
+- The browser registry validates parameters and dispatches explicitly registered operations. The built-in `api.describe` reads the same registry used for execution, including metadata and JSON Schemas.
+- The sandbox registers scene, tracking, and capture handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose and screenshot HTTP adapters. Future apps can use the same transport and register other handlers.
 
-With the bridge and scene running, ask Codex **“Change the square to blue.”** Then ask **“What color is the square?”** Codex uses the commands in [AGENTS.md](AGENTS.md) and reports the acknowledgment. The running scene stays open throughout. Close desktop clients if you want to establish that an acknowledgment came from Quest specifically.
+The server adds `requestId` and `timeoutMs` when forwarding each HTTP request. The browser returns the same ID in a success or error envelope. The transport routes the response back to that HTTP caller. It sends a cancellation message if the caller disconnects or the deadline expires. The browser retries connections with a fresh bootstrap and never replays operations.
 
-## Troubleshooting
+### Register a custom operation
 
-- **Quest cannot open the page.** Check that the USB cable is connected and open the Quest URL printed by the launcher.
-- **Enter VR stays disabled.** Open the launcher URL in Quest Browser. The desktop preview displays the scene without a headset.
-- **ADB shows unauthorized or no devices.** Unlock the headset, approve the USB debugging prompt, and check the cable and Developer Mode. If multiple devices appear, disconnect the others before running the launcher.
-- **curl times out.** Check the bridge terminal and the port printed by the launcher. If the bridge responds with `acknowledged: false`, read its `reason` and check the client's connection indicator.
+In the application, register handlers on the same instance passed to `connectApplication`. Keep handlers local and return JSON-serializable data. The registry supports object properties, required keys, additional property restrictions, arrays and item counts, strings and patterns, finite numbers and bounds, booleans, null, enums, and `oneOf`. Response schemas describe the returned data. Asynchronous handlers can use their second argument, an `AbortSignal`, to stop work before applying a mutation.
 
-## Mirror a Codex chat in VR
+```js
+registry.register(
+  'demo.echo',
+  'Return the supplied text.',
+  { type: 'object', properties: { text: { type: 'string', maxLength: 100 } },
+    required: ['text'], additionalProperties: false },
+  { type: 'string' },
+  ({ text }) => text,
+);
+```
 
-Start VRBridge normally. Once a second, the Mac server checks today's folder under `~/.codex/sessions` for the most recently modified `rollout-*.jsonl` file and switches the panel automatically. The date follows the Mac's local clock. If today's folder has no matching file, the panel clears. Selection includes chats from any Codex project.
+After loading the updated application, `api.describe` automatically advertises `demo.echo`. The transport requires no changes.
 
-The panel appears to the right of the square when text is available. It wraps at 80 columns and displays the latest 40 lines. Your messages have a dark blue background. Voice text appears after Codex writes it to the log. Any connected VRBridge viewer can see the mirrored text.
+## Security and limits
+
+VRBridge uses Mac loopback with ADB forwarding for Quest. The HTTP control API rejects browser-originated requests and requires a loopback host. The application bootstrap supplies a random per-process WebSocket token through a same-origin request. An upgrade needs both the matching origin and token. The trust boundary includes local processes and the USB-forwarded client. A single active application receives operations and retries when disconnected. Close the desktop preview before testing Quest to give the headset the active connection.
+
+Remote requests can invoke only registered operations with validated data. The default request limit is 16 KiB, the operation deadline is three seconds, and at most 32 operations may be in flight. Change `VRBRIDGE_MAX_REQUEST_BYTES` or `VRBRIDGE_TIMEOUT_MS` before launch to tune payload or deadline limits. Scene defaults are 128 managed objects, 10 meters per geometry dimension, and a scale of at most 20 per axis. Override them with `VRBRIDGE_MAX_OBJECTS`, `VRBRIDGE_MAX_DIMENSION`, or `VRBRIDGE_MAX_SCALE`. Discovery reflects the active dimension and scale limits.
+
+## Troubleshooting and verification
+
+- If Quest cannot load the app, check the cable, Developer Mode, debugging authorization, and printed URL. Disconnect extra ADB devices if the launcher reports more than one.
+- If **Enter VR** stays disabled, open the printed localhost URL in Quest Browser and verify certificate trust when using HTTPS.
+- If the viewer keeps retrying, close any other VRBridge tab. Check `GET /state` before sending operations.
+- If a mutation times out or the connection drops, inspect with `scene.list` or `scene.get` before trying again. The mutation may have completed before its response was lost.
+- Run `npm test` for registry, scene, tracking, and loopback transport tests. Follow the Quest steps in [HANDOFF.md](HANDOFF.md) for physical-device verification.
+
+The dedicated transcript view mirrors the latest modified Codex rollout from today's local sessions directory. It clears when no matching rollout is available and can include chats from any project. Set `VRBRIDGE_TRANSCRIPT_FILE` before launch to use a specific local rollout.

@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Scene, Object3D, Euler, Quaternion, Vector3 } from 'three';
+import { createHandMarkers } from '../client/hand-markers.js';
+import { placeTranscript } from '../client/transcript.js';
+import { createLocomotion } from '../client/locomotion.js';
+import { createRegistry, object } from '../client/operations.js';
+import { registerScene } from '../client/scene.js';
+import { createTracking } from '../client/tracking.js';
+
+const dispatch = registry => (operation, params = {}, signal) =>
+  registry.dispatch({ requestId: 'test', operation, params }, signal);
+const limits = { maxObjects: 5, maxDimension: 10, maxScale: 20 };
+
+function setup(sample = async () => ({ headset: { available: false } })) {
+  const registry = createRegistry();
+  const scene = new Scene();
+  const infrastructure = new Object3D();
+  scene.add(infrastructure);
+  registerScene(registry, scene, sample, limits);
+  return { call: dispatch(registry), scene, infrastructure };
+}
+
+test('registry discovers custom operations and checks their inputs', async () => {
+  const registry = createRegistry();
+  registry.register('demo.echo', 'Echo a number', object({ value: { type: 'number' } }, ['value']),
+    { type: 'number' }, ({ value }) => value);
+  assert.throws(() => registry.register('demo.echo'));
+  const call = dispatch(registry);
+  const { operations } = (await call('api.describe')).result;
+  assert.deepEqual(operations.map(entry => entry.name), ['api.describe', 'demo.echo']);
+  assert.deepEqual(await call('demo.echo', { value: 3 }), { requestId: 'test', success: true, result: 3 });
+  assert.equal((await call('demo.echo', { value: Infinity })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('demo.echo', JSON.parse('{"value":1,"__proto__":2}'))).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('demo.missing')).error.code, 'UNKNOWN_OPERATION');
+});
+
+test('all primitives are managed independently of infrastructure and disposed', async () => {
+  const { call, scene, infrastructure } = setup();
+  let geometries = 0;
+  let materials = 0;
+  for (const type of ['box', 'sphere', 'cylinder', 'cone', 'plane']) {
+    const { result } = await call('scene.create', { type });
+    assert.equal(result.type, type);
+    const mesh = scene.children.at(-1);
+    mesh.geometry.addEventListener('dispose', () => { geometries++; });
+    mesh.material.addEventListener('dispose', () => { materials++; });
+  }
+  assert.equal((await call('scene.create', { type: 'box' })).error.code, 'OBJECT_LIMIT');
+  const { result: objects } = await call('scene.list');
+  assert.equal(new Set(objects.map(({ id }) => id)).size, 5);
+  assert.equal((await call('scene.delete', { id: objects[0].id })).result.deleted, true);
+  assert.equal((await call('scene.get', { id: objects[0].id })).error.code, 'OBJECT_NOT_FOUND');
+  assert.deepEqual((await call('scene.clear')).result, { removed: 4 });
+  assert.deepEqual((await call('scene.list')).result, []);
+  assert.equal(geometries, 5);
+  assert.equal(materials, 5);
+  assert.deepEqual(scene.children, [infrastructure]);
+});
+
+test('invalid inputs have no side effects and partial material updates merge', async () => {
+  const { call } = setup();
+  for (const params of [
+    { type: 'box', geometry: { radius: 1 } }, { type: 'sphere', geometry: { radius: 0 } },
+    { type: 'plane', geometry: { width: 11 } }, { type: 'sphere', scale: [1, 21, 1] },
+    { type: 'cylinder', geometry: { radiusTop: 0, radiusBottom: 0 } },
+    { type: 'box', rotation: [0, 0, 0, 0] }, { type: 'box', material: { opacity: -1 } },
+    { type: 'box', constructor: 'Mesh' },
+  ]) assert.equal((await call('scene.create', params)).error.code, 'INVALID_PARAMETERS');
+  assert.deepEqual((await call('scene.list')).result, []);
+  const { result: initial } = await call('scene.create', { type: 'sphere', material: { color: '#FF0000', opacity: 0.4 } });
+  const { id } = initial;
+  assert.equal((await call('scene.update', { id, visible: false, rotation: [0, 0, 0, 0] })).error.code, 'INVALID_PARAMETERS');
+  assert.deepEqual((await call('scene.get', { id })).result, initial);
+  assert.equal((await call('scene.update', { id, geometry: {} })).error.code, 'INVALID_PARAMETERS');
+  const { result: updated } = await call('scene.update', { id, material: { metalness: 1 }, visible: false });
+  assert.deepEqual(updated, { ...initial, material: { ...initial.material, metalness: 1 }, visible: false });
+});
+
+test('relative placement resolves world coordinates once and unavailable tracking rejects', async () => {
+  const headset = { available: true, position: [0, 2, 0], orientation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] };
+  const { call } = setup(async () => ({ headset }));
+  const target = { relativeTo: 'headset', offset: [0, 0, -1] };
+  const { result } = await call('scene.create', { type: 'box', position: target });
+  assert.ok(Math.abs(result.position[0] + 1) < 1e-12);
+  assert.equal(result.position[1], 2);
+  headset.position = [3, 2, 0];
+  assert.deepEqual((await call('scene.get', { id: result.id })).result.position, result.position);
+  const { result: updated } = await call('scene.update', { id: result.id, position: target });
+  assert.ok(Math.abs(updated.position[0] - 2) < 1e-12);
+  headset.available = false;
+  assert.equal((await call('scene.update', { id: result.id, position: target })).error.code, 'TRACKING_UNAVAILABLE');
+});
+
+test('XR devices are sampled synchronously in the current frame and stop reporting after session end', async () => {
+  const registry = createRegistry();
+  const leftGrip = {};
+  const reference = {};
+  const pose = {
+    transform: { position: { x: 1, y: 2, z: 3 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+    emulatedPosition: false,
+  };
+  const session = Object.assign(new EventTarget(), {
+    inputSources: [{ handedness: 'left', gripSpace: leftGrip }],
+    requestAnimationFrame(callback) {
+      return setImmediate(() => {
+        let valid = true;
+        callback(0, {
+          session, getViewerPose(space) {
+            assert.equal(space, reference);
+            return pose;
+          },
+          getPose(grip, space) {
+            assert.equal(valid, true);
+            assert.equal(grip, leftGrip);
+            assert.equal(space, reference);
+            return pose;
+          },
+        });
+        valid = false;
+      });
+    },
+    cancelAnimationFrame: clearImmediate,
+  });
+  const xr = { isPresenting: true, getSession: () => session, getReferenceSpace: () => reference };
+  const rig = new Object3D();
+  rig.position.set(10, 0, -3);
+  rig.rotation.y = Math.PI;
+  rig.updateMatrixWorld(true);
+  createTracking(registry, xr, rig);
+  const call = dispatch(registry);
+  const { result } = await call('player.getPose');
+  assert.ok(new Vector3().fromArray(result.headset.position).distanceTo(new Vector3(9, 2, -6)) < 1e-12);
+  assert.ok(Math.abs(result.headset.orientation[1] - 1) < 1e-12);
+  assert.deepEqual(result.leftController, result.headset);
+  assert.deepEqual(result.rightController, { available: false, position: null, orientation: null });
+  xr.isPresenting = false;
+  assert.equal((await call('player.getPose')).result.headset.available, false);
+});
+
+
+test('smooth turning preserves the room-scale headset pivot and walking follows the turned heading', () => {
+  const rig = new Object3D();
+  const move = createLocomotion(rig);
+  const head = { position: { x: 1, y: 1.6, z: 2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+  const position = () => new Vector3().copy(head.position).applyMatrix4(rig.matrixWorld);
+  const initial = position();
+  move(head, 0, 0, 1, 1);
+  assert.ok(position().distanceTo(initial) < 1e-12);
+  move(head, 0, -1, 0, 1);
+  assert.ok(position().sub(initial).distanceTo(new Vector3(5, 0, 0)) < 1e-12);
+  const stopped = position();
+  move(head, 0.05, -0.05, 0.1, 1);
+  assert.deepEqual(position(), stopped);
+});
+
+
+test('transcript placement uses the opening heading and stays upright relative to the floor', () => {
+  const rig = new Object3D();
+  rig.position.set(2, 0, -4);
+  rig.rotation.y = Math.PI / 2;
+  rig.updateMatrixWorld(true);
+  const anchor = new Object3D();
+  const head = {
+    position: new Vector3(0, 1.6, 0),
+    orientation: new Quaternion().setFromEuler(new Euler(0.3, 0, 0.4, 'YXZ')),
+  };
+  placeTranscript(anchor, head, rig);
+  assert.deepEqual(anchor.position.toArray(), [2, 1.6, -4]);
+  assert.deepEqual(new Vector3(0, 1, 0).applyQuaternion(anchor.quaternion).toArray(), [0, 1, 0]);
+  assert.ok(new Vector3(0, 0, -1).applyQuaternion(anchor.quaternion).distanceTo(new Vector3(-1, 0, 0)) < 1e-12);
+  head.position.set(1, 1.7, 2);
+  head.orientation.identity();
+  assert.deepEqual(anchor.position.toArray(), [2, 1.6, -4]);
+});
+
+
+test('hand markers follow individual grips through locomotion and disappear when tracking ends', () => {
+  const rig = new Object3D();
+  rig.position.set(3, 0, -2);
+  const update = createHandMarkers(rig);
+  const [left, right] = rig.children;
+  assert.equal(left.visible, false);
+  assert.equal(right.visible, false);
+  const leftGrip = {};
+  const rightGrip = {};
+  const reference = {};
+  let trackingLeft = true;
+  const frame = {
+    session: { inputSources: [{ handedness: 'right', gripSpace: rightGrip }, { handedness: 'left', gripSpace: leftGrip }] },
+    getPose(grip, space) {
+      assert.equal(space, reference);
+      if (grip === leftGrip && !trackingLeft) return null;
+      return { transform: {
+        position: { x: grip === leftGrip ? -0.3 : 0.3, y: 1, z: -0.5 },
+        orientation: { x: 0, y: 1, z: 0, w: 0 },
+      } };
+    },
+  };
+  update(frame, reference);
+  assert.equal(left.visible, true);
+  assert.equal(right.visible, true);
+  assert.deepEqual(left.getWorldPosition(new Vector3()).toArray(), [2.7, 1, -2.5]);
+  assert.deepEqual(right.getWorldPosition(new Vector3()).toArray(), [3.3, 1, -2.5]);
+  assert.deepEqual(right.quaternion.toArray(), [0, 1, 0, 0]);
+  trackingLeft = false;
+  update(frame, reference);
+  assert.equal(left.visible, false);
+  assert.equal(right.visible, true);
+  update();
+  assert.equal(right.visible, false);
+});

@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VRBridge</title>
   <link rel="stylesheet" href="/style.css">
+  <script type="importmap">{"imports":{"three":"/three.module.js"}}</script>
   <script type="module" src="/client.js"></script>
 </head>
 <body>
-  <main aria-label="VRBridge square">
+  <main aria-label="VRBridge scene">
     <div class="controls">
       <span id="connection" role="status">Connecting…</span>
       <button id="enter-vr" type="button" disabled>Enter VR</button>
       <span id="xr-status" role="status"></span>
+      <span class="version">v{{VERSION}}</span>
     </div>
   </main>
 </body>

@@ -29,3 +29,11 @@ button {
   padding: 0.4rem 0.65rem;
   font: inherit;
 }
+
+.version {
+  color: #c4c8ce;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.controls[hidden] { display: none; }

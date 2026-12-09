@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import WebSocket from 'ws';
+
+test('local HTTP transport correlates requests, authenticates and never replays', { timeout: 12000 }, async t => {
+  const checkout = await mkdtemp(join(tmpdir(), 'vrbridge-test-'));
+  const source = name => fileURLToPath(new URL('../' + name, import.meta.url));
+  await Promise.all([
+    ...['server', 'client', 'package.json', 'VERSION'].map(name => cp(source(name), join(checkout, name), { recursive: true })),
+    symlink(source('node_modules'), join(checkout, 'node_modules'), 'dir'),
+  ]);
+  const processHandle = spawn(process.execPath, ['server/index.js'], {
+    cwd: checkout,
+    env: { ...process.env, PORT: '0', VRBRIDGE_TIMEOUT_MS: '800', VRBRIDGE_MAX_REQUEST_BYTES: '256' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (processHandle.exitCode === null && processHandle.signalCode === null) {
+      const exited = once(processHandle, 'exit');
+      processHandle.kill();
+      await exited;
+    }
+    await rm(checkout, { recursive: true, force: true });
+  });
+  const base = await new Promise((resolve, reject) => {
+    let output = '';
+    processHandle.stderr.on('data', chunk => { output += chunk; });
+    processHandle.stdout.on('data', chunk => {
+      const match = chunk.toString().match(/http:\/\/localhost:\d+/);
+      if (match) resolve(match[0].replace('localhost', '127.0.0.1'));
+    });
+    processHandle.once('exit', code => reject(new Error(`Bridge exited (${code}): ${output}`)));
+  });
+  const post = body => fetch(base + '/execute', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const state = async () => (await fetch(base + '/state')).json();
+  const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim();
+  const page = await fetch(base + '/');
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  assert.ok((await page.text()).includes(`<span class="version">v${version}</span>`));
+  const checkedAssets = [
+    ['/', 'client/index.html', '<title>VRBridge test edit</title>'],
+    ['/client.js', 'client/client.js', '// updated client'],
+    ['/style.css', 'client/style.css', '/* updated stylesheet */'],
+  ];
+  await Promise.all([
+    writeFile(join(checkout, 'VERSION'), '999.0.0\n'),
+    ...checkedAssets.map(async ([, file, text]) => {
+      const path = join(checkout, file);
+      const original = await readFile(path, 'utf8');
+      await writeFile(path, file.endsWith('.html') ? original.replace('<title>VRBridge</title>', text) : text);
+    }),
+  ]);
+  for (const [url, , text] of checkedAssets) {
+    const asset = await fetch(base + url);
+    assert.equal(asset.headers.get('cache-control'), 'no-store');
+    const body = await asset.text();
+    assert.ok(body.includes(text));
+    if (url === '/') assert.ok(body.includes('v999.0.0'));
+  }
+  assert.deepEqual(await state(), { connected: false });
+  assert.equal((await (await post({ operation: 'test.echo' })).json()).error.code, 'DISCONNECTED');
+  assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
+  assert.equal((await post({ operation: 'test.echo', params: { value: 'x'.repeat(256) } })).status, 413);
+  assert.equal((await fetch(base + '/session')).status, 403);
+  assert.equal((await fetch(base + '/state', { headers: { Origin: 'https://other.example' } })).status, 403);
+  const { token } = await (await fetch(base + '/session', { headers: { 'X-VRBridge-Client': '1' } })).json();
+  const wsUrl = base.replace('http', 'ws') + '/live';
+  const wrong = new WebSocket(wsUrl, 'wrong-token', { origin: base });
+  assert.match((await once(wrong, 'error'))[0].message, /403/);
+  const socket = new WebSocket(wsUrl, token, { origin: base });
+  t.after(() => socket.terminate());
+  await once(socket, 'open');
+  assert.deepEqual(await state(), { connected: true });
+  const standby = new WebSocket(wsUrl, token, { origin: base });
+  assert.match((await once(standby, 'error'))[0].message, /409/);
+
+  const commands = [];
+  let interrupt;
+  const interrupted = new Promise(resolve => { interrupt = resolve; });
+  socket.on('message', data => {
+    const message = JSON.parse(data);
+    if (message.operation === 'test.echo') {
+      commands.push(message);
+      if (commands.length === 2) {
+        socket.send(JSON.stringify({ requestId: 'unmatched', success: true, result: 999 }));
+        for (const command of commands.toReversed()) {
+          socket.send(JSON.stringify({ requestId: command.requestId, success: true, result: command.params.value }));
+        }
+      }
+    }
+    if (message.operation === 'test.interrupt') interrupt();
+  });
+
+  const echoed = await Promise.all([1, 2].map(async value =>
+    (await post({ operation: 'test.echo', params: { value } })).json()));
+  assert.deepEqual(echoed.map(result => result.result), [1, 2]);
+  assert.notEqual(echoed[0].requestId, echoed[1].requestId);
+  const timeout = await post({ operation: 'test.timeout' });
+  assert.equal(timeout.status, 504);
+  assert.equal((await timeout.json()).error.code, 'TIMEOUT');
+
+  const pending = post({ operation: 'test.interrupt' });
+  await interrupted;
+  socket.close();
+  assert.equal((await (await pending).json()).error.code, 'INTERRUPTED');
+  const reconnect = new WebSocket(wsUrl, token, { origin: base });
+  t.after(() => reconnect.terminate());
+  const replay = [];
+  reconnect.on('message', data => {
+    const msg = JSON.parse(data);
+    if (msg.operation) replay.push(msg.operation);
+  });
+  await once(reconnect, 'open');
+  assert.deepEqual(await state(), { connected: true });
+  assert.deepEqual(replay, []);
+});

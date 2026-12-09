@@ -1,77 +1,74 @@
 # VRBridge API
 
-Send requests from the Mac to the loopback URL printed by the launcher. The default is `http://localhost:8080`. The API returns JSON.
+Send requests to the loopback URL printed by the launcher. The default is `http://localhost:8080`.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /state` | Check browser connectivity and square color. |
-| `POST /color` | Set the desired square color and wait for a browser acknowledgment. |
-| `GET /pose` | Sample the headset pose on demand. |
-| `POST /screenshot` | Save one PNG from the immersive headset view. |
+| `GET /state` | Returns `{"connected":true}` when an application has the active WebSocket. |
+| `POST /execute` | Executes a registered operation. |
+| `GET /pose` | Compatibility shortcut for an immersive headset-only pose. Use `player.getPose` for headset and controllers. |
+| `POST /screenshot` | Saves the immersive left-eye app view to the Git-ignored `screenshots/latest.png`. |
 
-## Check the square
+## Operation protocol
 
-```sh
-curl --silent --show-error --max-time 6 http://localhost:8080/state
-```
-
-The response contains `connected`, `requestedColor`, and `appliedColor`. The applied color is the last color acknowledged by any connected browser. It is null before the first acknowledgment. If `connected` is false, any applied color is historical.
-
-## Set the square color
-
-```sh
-curl --silent --show-error --max-time 6 \
-  -H 'Content-Type: application/json' \
-  --data '{"color":"#ff0000"}' http://localhost:8080/color
-```
-
-Use six-digit RGB. An accepted request returns HTTP 200 with `accepted`, `connected`, `acknowledged`, `commandId`, `requestedColor`, and `reason`. The reason is `acknowledged`, `disconnected`, or `timeout`. Any connected browser can acknowledge the change. If no browser confirms it, the desired color remains queued for synchronization.
-
-## Sample the headset pose
-
-Enter immersive VR in Quest Browser, then query the bridge from the Mac.
-
-```sh
-curl --silent --show-error --max-time 6 http://localhost:8080/pose
-```
-
-The bridge asks connected viewers to sample the next immersive WebXR frame and returns the first available pose. A desktop preview cannot supply a pose. Keep only the intended immersive viewer open if multiple headsets are connected. Each request samples once, with no continuous pose stream.
-
-A successful response returns HTTP 200.
+Send JSON with `operation` and optional `params`, which defaults to `{}`. Use `api.describe` to discover each registered operation's `name`, `description`, `parameters`, and `response` JSON Schemas. Discovery queries the running application.
 
 ```json
-{
-  "pose": {
-    "referenceSpace": "local-floor",
-    "position": { "x": 0.12, "y": 1.63, "z": -0.08 },
-    "orientation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-    "emulatedPosition": false
-  }
-}
+{"operation":"scene.update","params":{"id":"object-1","material":{"metalness":0.75}}}
 ```
 
-Position is in meters in the browser's floor-relative WebXR reference space. Positive Y points up and forward at the origin is negative Z. Orientation is a quaternion in x, y, z, w order. If `emulatedPosition` is true, the browser estimated the position. The response describes the viewer's head pose.
+Over WebSocket, the bridge adds a unique `requestId` and a relative `timeoutMs` budget. The application uses the same ID in its reply. The HTTP response contains that reply.
 
-| HTTP status | Response | Meaning |
-| --- | --- | --- |
-| 503 | `{"pose":null,"reason":"disconnected"}` | No viewer was connected when queried. |
-| 503 | `{"pose":null,"reason":"pose-unavailable"}` | No responding viewer supplied a tracked pose. Enter VR or restore tracking and retry. |
-| 504 | `{"pose":null,"reason":"timeout"}` | The bridge was still waiting for a viewer after three seconds. |
-
-## Capture a VR screenshot
-
-Enter immersive VR in Quest Browser, then run this on the Mac.
-
-```sh
-curl --silent --show-error --max-time 6 -X POST http://localhost:8080/screenshot
+```json
+{"requestId":"809cee42-b330-4386-bb41-8c8aaaf3cad4","success":true,"result":{"id":"object-1","deleted":true}}
 ```
 
-The viewer renders the VRBridge scene from the left eye on the next available WebXR frame. If the session supplies only one view, it uses that view. The PNG has a maximum side length of 1024 pixels and shows the app scene. Quest system overlays are outside this capture.
+```json
+{"requestId":"47bc54a6-b587-4b1a-a169-d8d3d58513d0","success":false,"error":{"code":"OBJECT_NOT_FOUND","message":"No managed object has that ID. Use scene.list to find IDs."}}
+```
 
-HTTP 200 returns a `screenshot` field containing the absolute path to `screenshots/latest.png`. Each successful capture replaces that Git-ignored file.
+HTTP validation failures before dispatch have a null request ID. A timeout or interruption means the bridge could not confirm the outcome. Inspect the application state before retrying a mutation. The bridge never automatically replays operations.
 
-| HTTP status | Reason when `screenshot` is null |
+| HTTP status | Example codes |
 | --- | --- |
-| 503 | `disconnected` if no viewer is connected, or `screenshot-unavailable` if no viewer supplies a usable capture. |
-| 504 | `timeout` if the bridge is still waiting after three seconds. |
-| 500 | `save-failed` if the bridge cannot save the PNG. |
+| 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
+| 403 | `FORBIDDEN` |
+| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND` |
+| 409 | `OBJECT_LIMIT` |
+| 413 | `PAYLOAD_TOO_LARGE` |
+| 415 | `UNSUPPORTED_CONTENT_TYPE` |
+| 500 | `EXECUTION_FAILED`, `INTERNAL_ERROR` |
+| 502 | `INVALID_RESPONSE` |
+| 503 | `DISCONNECTED`, `INTERRUPTED`, `BUSY`, `TRACKING_UNAVAILABLE` |
+| 504 | `TIMEOUT` |
+
+## Scene operations
+
+| Operation | Parameters and result |
+| --- | --- |
+| `scene.create` | Requires `type`. Accepts `geometry`, `name`, `position`, `rotation`, `scale`, `material`, and `visible`. Returns the complete object. |
+| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Returns the complete object. Resize via scale. |
+| `scene.get` | Takes `id` and returns the complete object. |
+| `scene.list` | Returns an array of all managed objects. |
+| `scene.delete` | Takes `id`, disposes the object, and returns `{id, deleted: true}`. |
+| `scene.clear` | Disposes all managed objects and returns `{removed}`. The grid, lights, and diagnostics belong to the application. |
+
+IDs are stable within the loaded application. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Material values are between 0 and 1. Geometry is centered on the object origin and uses fixed tessellation.
+
+| Type | Default geometry in meters | Orientation |
+| --- | --- | --- |
+| `box` | `width: 0.3, height: 0.3, depth: 0.3` | Width along X, height along Y, depth along Z. |
+| `sphere` | `radius: 0.15` | Centered on the origin. |
+| `cylinder` | `radiusTop: 0.15, radiusBottom: 0.15, height: 0.3` | Axis along Y, top at positive Y. Either radius can be zero if the other is positive. |
+| `cone` | `radius: 0.15, height: 0.3` | Axis along Y, tip at positive Y. |
+| `plane` | `width: 0.3, height: 0.3` | Double-sided XY plane, normal along positive Z. |
+
+Scene transforms and XR poses use the same right-handed application world. The XR renderer uses the browser's active `local-floor` reference space plus the player's locomotion transform, with Y up and initial forward along negative Z. Headset and controller poses include the same locomotion transform, so relative placements remain aligned with the world after walking or turning. Positions and offsets are meters in `[x,y,z]` order. Scale uses three positive values. Rotations are unit quaternions in `[x,y,z,w]` order. Browser recentering follows WebXR's active reference space. Each pose sample reads the same space used to render the scene.
+
+For one-time relative placement, set position to an object such as `{"relativeTo":"leftController","offset":[0,0,0]}`. Supported references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
+
+## Tracking and capture
+
+`player.getPose` returns `timestamp` in browser Unix epoch milliseconds, `referenceSpace` equal to `local-floor`, and `headset`, `leftController`, and `rightController`. Controllers use the WebXR grip pose. Each available device has `available: true`, `position`, `orientation`, and WebXR's `emulatedPosition` flag. An unavailable device has `available: false` and null position and orientation. Each request samples a fresh immersive frame when available.
+
+`GET /pose` returns `{"pose":{"referenceSpace":"local-floor","position":{"x":0,"y":1.6,"z":0},"orientation":{"x":0,"y":0,"z":0,"w":1},"emulatedPosition":false}}` on success, or a null `pose` and a `reason` when unavailable. The screenshot shortcut saves a PNG with a maximum side of 1024 pixels and returns its absolute path in `screenshot`. The capture shows the app view. The underlying `diagnostics.capture` operation returns the PNG as base64 in `png`.

@@ -35,6 +35,13 @@ done
   [[ -r node_modules/three/build/three.module.js && -r node_modules/three/build/three.core.js ]] ||
   fail 'Dependencies are missing or unusable. Run npm ci in the VRBridge repository.'
 
+scheme=http
+if [[ -n "${VRBRIDGE_TLS_CERT:-}" || -n "${VRBRIDGE_TLS_KEY:-}" ]]; then
+  [[ -r "${VRBRIDGE_TLS_CERT:-}" && -r "${VRBRIDGE_TLS_KEY:-}" ]] ||
+    fail 'Set both VRBRIDGE_TLS_CERT and VRBRIDGE_TLS_KEY to readable files.'
+  scheme=https
+fi
+
 if [[ "$mode" == --usb ]]; then
   if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
     fail "Port $PORT is in use. Stop the other VR server and run this launcher again."
@@ -63,7 +70,7 @@ if [[ "$mode" == --usb ]]; then
 
   "$adb_bin" -s "$serial" reverse "tcp:$PORT" "tcp:$PORT" ||
     fail 'USB forwarding failed. Reconnect the Quest and try again.'
-  printf 'Quest 3 browser: http://localhost:%s/\n' "$PORT"
+  printf 'Quest 3 browser: %s://localhost:%s/\n' "$scheme" "$PORT"
   printf 'Keep the headset connected over USB.\n'
 fi
 

@@ -14,26 +14,20 @@ Read [HANDOFF.md](HANDOFF.md) and check Git status before starting work.
 2. Commit the refreshed handoff and verify that it is included in the commits being published. Do this for every branch publishing commits, including feature branches and documentation-only pushes.
 3. Push the branch.
 
-## Bridge API
+## Live operations
 
-See [API.md](API.md) for the bridge endpoints and response formats. Use `GET /pose` on the running Mac bridge when asked for the current headset pose.
+Run `./start.sh` for Quest USB forwarding or `./start.sh --desktop` for a Mac preview. Send commands from the Mac to the printed loopback URL, which defaults to `http://localhost:8080`. Check `GET /state` for `connected`. One browser controls the active session. Close other viewers before issuing Quest-specific commands.
 
-## Live square commands
-
-Treat color requests and color questions as runtime interactions. Leave the source, version, and browser session alone. Use the running bridge on the Mac. Use the API URL printed by `./start.sh`, which defaults to `http://localhost:8080`.
-
-To change a color, interpret the request as six-digit RGB and send it to the bridge. For “Change the square to blue” run:
+Use `POST /execute` with a JSON operation and optional params. Start with `api.describe` when capabilities are uncertain.
 
 ```sh
 curl --silent --show-error --fail-with-body --max-time 6 \
   -H 'Content-Type: application/json' \
-  --data '{"color":"#0000ff"}' http://localhost:8080/color
+  --data '{"operation":"api.describe"}' http://localhost:8080/execute
 ```
 
-To answer what color the square is, query:
+Use `scene.list` to identify managed objects when IDs are uncertain. Match by name, type, material, or position and clarify ambiguous matches before mutating. Pass the returned ID to `scene.get`, `scene.update`, or `scene.delete`. For relative size changes, read the current scale and update all three components. List or inspect objects after an interrupted or timed-out mutation before attempting it again.
 
-```sh
-curl --silent --show-error --fail-with-body --max-time 6 http://localhost:8080/state
-```
+Positions are meters in the active application world, with Y up and initial forward along negative Z. Rotations are unit quaternions in `[x,y,z,w]` order. For placement at a controller, use `{"relativeTo":"leftController","offset":[0,0,0]}` as the position. For one meter in front of the headset, use `{"relativeTo":"headset","offset":[0,0,-1]}`. An immersive session supplies the tracked devices through `player.getPose`. Use the compatibility `GET /pose` when asked for the current headset pose alone. [API.md](API.md) documents the operations and diagnostic shortcuts.
 
-Confirm application only when the POST returns `acknowledged: true`. When several browsers are open, the acknowledgment can be from any one of them. Keep only the headset tab open when confirmation must come from the Quest. If curl cannot reach the bridge, say so. Report a disconnected client or an acknowledgment timeout explicitly and explain that accepted requests remain queued as the desired color for synchronization. For GET, report `appliedColor` as the last acknowledged color. A null value means no color has been confirmed, and `connected: false` means the last acknowledgment is only historical.
+Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.

@@ -1,25 +1,20 @@
 # VRBridge handoff
 
-Last updated December 8, 2026. Branch `main`. Version `0.1.11`.
+Last updated December 9, 2026. Branch `main`. Version `0.1.18`.
 
-This push adds on-demand headset pose and screenshot queries, documents them in `API.md`, and keeps captured PNGs out of Git.
-
-## Current state
-
-- Run `./start.sh` or double-click `Start-VR.command` for Quest USB forwarding. Open the printed localhost URL in Quest Browser and select **Enter VR**. Use `./start.sh --desktop` for a Mac-only preview.
-- The bridge serves the scene, WebSocket, and color API on Mac loopback. A server restart resets the square to white.
-- `GET /pose` requests a single immersive WebXR viewer pose in floor-relative coordinates. `POST /screenshot` renders one eye's app view and replaces the Git-ignored `screenshots/latest.png`. [API.md](API.md) documents the bridge endpoints.
-- The server checks today's local Codex sessions folder once a second and mirrors the most recently modified uncompressed rollout from any project. It clears the panel if today has no matching file. Chat registration has been removed.
+This push publishes Milestone 2 and the subsequent Quest sandbox updates. Milestone 2 adds a generic request/reply transport and application-side operation registry. The WebXR sandbox supports discoverable scene CRUD, one-time placement relative to a headset or controller, fresh tracking queries, and a protected grid and lighting environment. The test square and its color endpoint were retired. The original pose and screenshot shortcuts use the operation transport. The launcher still supports Quest USB and desktop mode. B toggles a separate, black transcript view. Its panel opens at eye height with a floor-aligned upright orientation and stays fixed as the viewer moves. The server now reads page assets and the version label from disk per request. The web controls display the current version from `VERSION` and the connection status. The in-world connection dot was removed. Two gray capsules show tracked controller grips in the world and hide when their grips lose tracking. The world now has an off-white floor with a one-meter grid and a light blue-gray sky. The WebXR renderer requests zero fixed foveation. Left-stick walking and right-stick turning share a player transform with pose sampling, relative placement, and screenshot capture.
 
 ## Verification
 
-- JavaScript syntax and Git whitespace checks passed.
-- Synthetic WebSocket viewers verified pose responses, concurrent queries, unavailable and disconnected viewers, timeout handling, loopback HTTP guards, and color acknowledgments.
-- A loopback test verified PNG saving and overwrite in a temporary checkout, rejection of invalid captures, viewer availability, and continued pose responses.
-- Captured a screenshot from the live Quest session and displayed it in chat. The user confirmed it looked correct.
+- The nine automated tests cover registry discovery and validation, scene operations and disposal, tracked transforms, locomotion, hand markers, authenticated transport, request timeout and interruption, and serving edited assets without a restart. JavaScript syntax, launcher shell syntax, and Git whitespace checks passed.
+- Desktop Chrome verified primitive rendering, live scene operations, the version and connection text, and the transcript toggle. The USB bridge served version 0.1.18. A separate loopback test verified HTTPS bootstrap and an authenticated WSS operation.
+- The connected Quest supplied live headset and controller poses. The scene confirmed hand-relative sphere placement, resizing and floor placement, direction-based cube placement and deletion, and creation and selection of cones during a voice session.
 
-## Remaining verification
+## Remaining Quest 3 verification
 
-- Restart VRBridge and verify automatic switching in Quest Browser with two real Codex chats. Project-specific selection can be added if needed.
-- Verify `GET /pose` in an actual Quest Browser immersive session while moving and turning the headset.
-- Compare captures before and after turning the headset to verify viewpoint changes.
+1. Connect and authorize the Quest over USB, run `./start.sh`, and open the printed URL in Quest Browser. Close any desktop preview. Enter VR and check clarity toward the edges, the one-meter floor grid, sky, and a fresh `GET /state` from the Mac. Press right-controller B twice to verify the transcript and the return to the same world. Hold B to verify it toggles once per press. While the transcript is open, turn, tilt, and lean to verify the upright panel stays in place. Walk and turn with the thumbsticks, then check pose and placement from the new position. Move both controllers and check that their gray markers follow the grips and disappear when tracking is lost.
+2. Use `api.describe`, then create each primitive in view. Change one object's position, scale, color, roughness, and visibility. Verify each accepted command affects the scene while VR stays open.
+3. Query `player.getPose` while moving your head and both controllers. Check timestamps, moving world positions and orientations, and unavailability when exiting VR or losing a device's tracking.
+4. Create a sphere with position `{"relativeTo":"leftController","offset":[0,0,0]}`. Move the controller and verify the sphere stays in place. Update it relative to the right controller. Place a box at headset offset `[0,0,-1]`, turn your head, and verify the box stays at the original world position. Repeat after Quest recentering to check alignment with the newly reported pose.
+5. Call `scene.delete` and `scene.clear`. Check that the floor grid, separate transcript view, and immersive session survive. Capture a screenshot before and after turning to verify the viewpoint follows the headset. Confirm `GET /pose` still reports the current head pose.
+6. Unplug and reattach USB. If needed, relaunch to restore ADB forwarding. Check that the browser reconnects and commands issued while disconnected did not execute on reconnect. Also verify the transcript still follows the latest modified Codex chat.
