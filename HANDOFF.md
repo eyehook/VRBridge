@@ -1,15 +1,14 @@
 # VRBridge handoff
 
-Last updated December 9, 2026. Branch `main`. Version `0.1.20`.
+Last updated December 9, 2026. Branch `main`. Version `0.1.22`.
 
-This push publishes Milestone 3, Spatial Mark Mode. On the right controller, A starts or cancels placement, two trigger presses lock the floor coordinates and confirm height, and holding grip snaps the adjustable coordinates to a 0.25-meter grid. The vertical guide runs from the floor to the preview cube's center. The confirmed green mark stays available while placing a replacement and survives bridge reconnects within the same client. The application owns the marking visuals, so they survive scene clearing.
-
-`player.getMarkedPosition` reports the confirmed position. Scene create and update accept `markedPosition` with world-space offsets resolved once. README, AGENTS, and API document the workflow. The existing launcher and generic bridge transport still serve the application.
+This push updates the live operations instructions in `AGENTS.md`. On port 8080, Codex uses the literal absolute path to the preapproved `vrbridge-local` client for status checks and commands. Custom ports and compatibility routes the client does not expose use the printed loopback URL. The project instructions cover this workflow.
 
 ## Verification
 
-- All 11 automated tests passed, including the mark state machine, snapped guide endpoints, invalid tracking and pointing, one-time placement, scene clearing, and the HTTP/WebSocket transport and asset serving. JavaScript syntax, launcher shell syntax, and Git whitespace checks passed.
-- In a live Quest session, voice commands placed a sphere at one mark, placed a second sphere with twice the diameter at a new mark, then used the current mark to identify and delete the smaller sphere.
+- All 11 automated tests passed using the bundled Node runtime, including the loopback transport test.
+- In the live voice session, the preapproved client read the confirmed mark, created a sphere and two cubes at marks, updated the nearest object to green, and verified the final object count.
+- Git whitespace checks passed.
 
 ## Remaining Quest 3 verification
 

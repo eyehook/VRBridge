@@ -16,15 +16,16 @@ Read [HANDOFF.md](HANDOFF.md) and check Git status before starting work.
 
 ## Live operations
 
-Run `./start.sh` for Quest USB forwarding or `./start.sh --desktop` for a Mac preview. Send commands from the Mac to the printed loopback URL, which defaults to `http://localhost:8080`. Check `GET /state` for `connected`. One browser controls the active session. Close other viewers before issuing Quest-specific commands.
+Run `./start.sh` for Quest USB forwarding or `./start.sh --desktop` for a Mac preview. For the default loopback port (8080), invoke the preapproved client directly from the Mac for status checks and operations. In Codex's shell tool, request execution outside the sandbox and use the literal absolute path `/Users/mm/.codex/bin/vrbridge-local` as the command. The allow rule in `default.rules` matches that path. Shell expansion with `$HOME` or `~` can prevent the match. Run the client with no arguments to check `connected`.
 
-Use `POST /execute` with a JSON operation and optional params. Start with `api.describe` when capabilities are uncertain.
+Pass one JSON argument with an operation and optional params to execute it. Start with `api.describe` when capabilities are uncertain.
 
 ```sh
-curl --silent --show-error --fail-with-body --max-time 6 \
-  -H 'Content-Type: application/json' \
-  --data '{"operation":"api.describe"}' http://localhost:8080/execute
+/Users/mm/.codex/bin/vrbridge-local
+/Users/mm/.codex/bin/vrbridge-local '{"operation":"api.describe"}'
 ```
+
+For a custom port or a compatibility route the client does not expose, use the printed loopback URL directly. One browser controls the active session. Close other viewers before issuing Quest-specific commands.
 
 Use `scene.list` to identify managed objects when IDs are uncertain. Match by name, type, material, or position and clarify ambiguous matches before mutating. Pass the returned ID to `scene.get`, `scene.update`, or `scene.delete`. For relative size changes, read the current scale and update all three components. List or inspect objects after an interrupted or timed-out mutation before attempting it again.
 
