@@ -51,12 +51,91 @@ function setStatus(label, color) {
 
 const liveUrl = new URL('/live', location.href);
 liveUrl.protocol = 'ws:';
+function sampleViewerPose(callback) {
+  const session = renderer.xr.getSession();
+  const referenceSpace = renderer.xr.getReferenceSpace();
+  if (!renderer.xr.isPresenting || !session || !referenceSpace) {
+    callback(null);
+    return;
+  }
+
+  session.requestAnimationFrame((_, frame) => {
+    callback(frame.getViewerPose(referenceSpace));
+  });
+}
+
+function samplePose(socket, requestId) {
+  sampleViewerPose(pose => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const transform = pose && {
+      position: { x: pose.transform.position.x, y: pose.transform.position.y, z: pose.transform.position.z },
+      orientation: {
+        x: pose.transform.orientation.x,
+        y: pose.transform.orientation.y,
+        z: pose.transform.orientation.z,
+        w: pose.transform.orientation.w,
+      },
+      emulatedPosition: pose.emulatedPosition,
+    };
+    socket.send(JSON.stringify({ type: 'pose', requestId, pose: transform }));
+  });
+}
+
+let captureRenderer;
+const captureCamera = new THREE.PerspectiveCamera();
+
+function captureScreenshot(socket, requestId) {
+  function send(png) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (png) {
+      socket.send(new Blob([requestId, png]));
+    } else {
+      socket.send(JSON.stringify({ type: 'screenshot', requestId }));
+    }
+  }
+
+  sampleViewerPose(pose => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const view = pose?.views.find(candidate => candidate.eye === 'left') ?? pose?.views[0];
+    if (!view) {
+      send(null);
+      return;
+    }
+
+    try {
+      captureRenderer ??= new THREE.WebGLRenderer({ antialias: true });
+      captureCamera.matrix.fromArray(view.transform.matrix);
+      captureCamera.matrix.decompose(captureCamera.position, captureCamera.quaternion, captureCamera.scale);
+      captureCamera.projectionMatrix.fromArray(view.projectionMatrix);
+      captureCamera.projectionMatrixInverse.copy(captureCamera.projectionMatrix).invert();
+      // Derive the output aspect ratio from the eye's projection.
+      const aspect = view.projectionMatrix[5] / view.projectionMatrix[0];
+      const width = Math.max(1, Math.round(1024 * Math.min(1, aspect)));
+      const height = Math.max(1, Math.round(1024 * Math.min(1, 1 / aspect)));
+      captureRenderer.setSize(width, height, false);
+      captureRenderer.render(scene, captureCamera);
+      captureRenderer.domElement.toBlob(send, 'image/png');
+    } catch (error) {
+      console.warn('VR screenshot capture failed:', error);
+      send(null);
+    }
+  });
+}
+
 function connect() {
   const socket = new WebSocket(liveUrl);
   socket.addEventListener('message', (event) => {
     const command = JSON.parse(event.data);
     if (command.type === 'transcript') {
       transcript.update(command.messages);
+      return;
+    }
+    if (command.type === 'get-pose') {
+      samplePose(socket, command.requestId);
+      return;
+    }
+    if (command.type === 'get-screenshot') {
+      captureScreenshot(socket, command.requestId);
       return;
     }
     if (command.type !== 'color' || socket.readyState !== WebSocket.OPEN) return;

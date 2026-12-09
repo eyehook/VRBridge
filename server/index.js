@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -12,6 +14,11 @@ if (!/^\d+$/.test(PORT) || !Number.isInteger(port) || port > 65535) {
 }
 
 const timeoutMs = 3000;
+const maxPngBytes = 5 * 1024 * 1024;
+const requestIdBytes = 36;
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+const screenshotsDirectory = new URL('../screenshots/', import.meta.url);
+const screenshotPath = new URL('latest.png', screenshotsDirectory);
 const files = new Map([
   ['/', ['../client/index.html', 'text/html']],
   ['/transcript.js', ['../client/transcript.js', 'text/javascript']],
@@ -25,8 +32,9 @@ const files = new Map([
 
 let requestedColor = '#ffffff';
 let appliedColor = null;
-const clients = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+const clients = new WebSocketServer({ noServer: true, maxPayload: maxPngBytes + requestIdBytes });
 const pending = new Map();
+const xrRequests = new Map();
 let transcript;
 let stopTranscript;
 
@@ -72,6 +80,88 @@ function deliver(color, recipients, complete = () => {}) {
   }
 }
 
+function requestXR(response, kind, onResult) {
+  const recipients = new Set([...clients.clients].filter(socket => socket.readyState === WebSocket.OPEN));
+  const unavailable = reason => ({ [kind]: null, reason });
+  if (recipients.size === 0) {
+    sendJson(response, 503, unavailable('disconnected'));
+    return;
+  }
+
+  const requestId = randomUUID();
+  const timer = setTimeout(() => finish(504, unavailable('timeout')), timeoutMs);
+  function cleanup() {
+    clearTimeout(timer);
+    xrRequests.delete(requestId);
+  }
+
+  function finish(status, result) {
+    cleanup();
+    sendJson(response, status, result);
+  }
+
+  async function receive(socket, result) {
+    if (!recipients.delete(socket)) return;
+    if (result) {
+      cleanup();
+      try {
+        sendJson(response, 200, await onResult(result));
+      } catch (error) {
+        console.error('Could not save VR screenshot:', error.code ?? error.name);
+        sendJson(response, 500, unavailable('save-failed'));
+      }
+    } else if (recipients.size === 0) {
+      finish(503, unavailable(kind + '-unavailable'));
+    }
+  }
+
+  xrRequests.set(requestId, { kind, receive });
+  response.once('close', cleanup);
+  const command = JSON.stringify({ type: 'get-' + kind, requestId });
+  for (const socket of recipients) {
+    socket.send(command, (error) => {
+      if (error) socket.terminate();
+    });
+  }
+}
+
+async function saveScreenshot(png) {
+  await mkdir(screenshotsDirectory, { recursive: true });
+  const temporary = new URL(randomUUID() + '.tmp', screenshotsDirectory);
+  try {
+    await writeFile(temporary, png, { flag: 'wx' });
+    await rename(temporary, screenshotPath);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  return { screenshot: fileURLToPath(screenshotPath) };
+}
+
+function receiveScreenshot(socket, data) {
+  const request = xrRequests.get(data.toString('ascii', 0, requestIdBytes));
+  if (request?.kind !== 'screenshot') return;
+  const png = data.subarray(requestIdBytes);
+  const valid = png.length >= 33 && png.subarray(0, 8).equals(pngSignature) &&
+    png.toString('ascii', 12, 16) === 'IHDR' &&
+    png.readUInt32BE(16) > 0 && png.readUInt32BE(16) <= 1024 &&
+    png.readUInt32BE(20) > 0 && png.readUInt32BE(20) <= 1024;
+  void request.receive(socket, valid ? png : null);
+}
+
+function readPose(pose) {
+  const { position, orientation } = pose ?? {};
+  if (!position || !orientation || typeof pose.emulatedPosition !== 'boolean') return null;
+  const { x, y, z } = position;
+  const { x: qx, y: qy, z: qz, w } = orientation;
+  if (![x, y, z, qx, qy, qz, w].every(Number.isFinite)) return null;
+  return {
+    referenceSpace: 'local-floor',
+    position: { x, y, z },
+    orientation: { x: qx, y: qy, z: qz, w },
+    emulatedPosition: pose.emulatedPosition,
+  };
+}
+
 function isLocal(request) {
   const address = request.socket.remoteAddress;
   const host = request.headers.host ?? '';
@@ -81,15 +171,23 @@ function isLocal(request) {
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
-  if (path === '/state' || path === '/color') {
+  if (path === '/state' || path === '/color' || path === '/pose' || path === '/screenshot') {
     if (!isLocal(request) || request.headers.origin) {
       sendJson(response, 403, { error: 'Use curl on the Mac with a loopback URL.' });
       return;
     }
-    const expectedMethod = path === '/state' ? 'GET' : 'POST';
+    const expectedMethod = path === '/color' || path === '/screenshot' ? 'POST' : 'GET';
     if (request.method !== expectedMethod) {
       response.setHeader('Allow', expectedMethod);
       sendJson(response, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    if (path === '/pose') {
+      requestXR(response, 'pose', pose => ({ pose }));
+      return;
+    }
+    if (path === '/screenshot') {
+      requestXR(response, 'screenshot', saveScreenshot);
       return;
     }
     if (path === '/state') {
@@ -168,11 +266,23 @@ clients.on('connection', (socket) => {
   socket.alive = true;
   socket.on('pong', () => { socket.alive = true; });
   socket.on('error', (error) => console.error('WebSocket error:', error.message));
-  socket.on('message', (data) => {
+  socket.on('message', (data, isBinary) => {
+    if (isBinary) {
+      receiveScreenshot(socket, data);
+      return;
+    }
+    if (data.length > 1024) return;
     let message;
     try {
       message = JSON.parse(data);
     } catch {
+      return;
+    }
+    if (message?.type === 'pose' || message?.type === 'screenshot') {
+      const request = xrRequests.get(message.requestId);
+      if (request?.kind === message.type) {
+        void request.receive(socket, message.type === 'pose' ? readPose(message.pose) : null);
+      }
       return;
     }
     const command = pending.get(message?.commandId);
@@ -186,6 +296,7 @@ clients.on('connection', (socket) => {
   });
   socket.on('close', () => {
     console.log('Client disconnected');
+    for (const request of xrRequests.values()) void request.receive(socket, null);
     for (const command of pending.values()) {
       if (command.recipients.delete(socket) && command.recipients.size === 0) {
         command.finish('disconnected');

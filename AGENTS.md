@@ -14,6 +14,10 @@ Read [HANDOFF.md](HANDOFF.md) and check Git status before starting work.
 2. Commit the refreshed handoff and verify that it is included in the commits being published. Do this for every branch publishing commits, including feature branches and documentation-only pushes.
 3. Push the branch.
 
+## Bridge API
+
+See [API.md](API.md) for the bridge endpoints and response formats. Use `GET /pose` on the running Mac bridge when asked for the current headset pose.
+
 ## Live square commands
 
 Treat color requests and color questions as runtime interactions. Leave the source, version, and browser session alone. Use the running bridge on the Mac. Use the API URL printed by `./start.sh`, which defaults to `http://localhost:8080`.
