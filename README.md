@@ -46,7 +46,7 @@ Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scen
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.
 - The browser registry validates parameters and dispatches explicitly registered operations. The built-in `api.describe` reads the same registry used for execution, including metadata and JSON Schemas.
-- The sandbox registers scene, tracking, spatial mark, and capture handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose and screenshot HTTP adapters. Future apps can use the same transport and register other handlers.
+- The sandbox registers scene, tracking, and spatial mark handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose HTTP adapter. Future apps can use the same transport and register other handlers.
 
 The server adds `requestId` and `timeoutMs` when forwarding each HTTP request. The browser returns the same ID in a success or error envelope. The transport routes the response back to that HTTP caller. It sends a cancellation message if the caller disconnects or the deadline expires. The browser retries connections with a fresh bootstrap and never replays operations.
 

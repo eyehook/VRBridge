@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { createRegistry, object, OperationError } from './operations.js';
+import { createRegistry } from './operations.js';
 import { registerScene } from './scene.js';
-import { createTracking, sampleFrame } from './tracking.js';
+import { createTracking } from './tracking.js';
 import { connectApplication } from './connection.js';
 import { createTranscriptPanel, placeTranscript } from './transcript.js';
 import { createLocomotion } from './locomotion.js';
@@ -138,46 +138,7 @@ renderer.setAnimationLoop((time, frame) => {
   renderer.render(transcriptOpen ? transcriptScene : scene, frame ? xrCamera : desktopCamera);
 });
 
-let captureRenderer;
-const captureCamera = new THREE.PerspectiveCamera();
-
-async function captureScreenshot(_, signal) {
-  const capture = await sampleFrame(renderer.xr, signal, sample => {
-    const views = sample?.viewer?.views;
-    const view = views?.find(candidate => candidate.eye === 'left') ?? views?.[0];
-    if (!view) return null;
-    const worldMatrix = new THREE.Matrix4().fromArray(view.transform.matrix).premultiply(rig.matrixWorld);
-    return { worldMatrix, projection: view.projectionMatrix, scene: transcriptOpen ? transcriptScene : scene };
-  });
-  if (!capture) throw new OperationError('TRACKING_UNAVAILABLE', 'An immersive eye view is unavailable.');
-  signal.throwIfAborted();
-
-  captureRenderer ??= new THREE.WebGLRenderer({ antialias: true });
-  captureCamera.matrix.copy(capture.worldMatrix);
-  captureCamera.matrix.decompose(captureCamera.position, captureCamera.quaternion, captureCamera.scale);
-  captureCamera.projectionMatrix.fromArray(capture.projection);
-  captureCamera.projectionMatrixInverse.copy(captureCamera.projectionMatrix).invert();
-  const aspect = capture.projection[5] / capture.projection[0];
-  captureRenderer.setSize(
-    Math.max(1, Math.round(1024 * Math.min(1, aspect))),
-    Math.max(1, Math.round(1024 * Math.min(1, 1 / aspect))), false,
-  );
-  captureRenderer.render(capture.scene, captureCamera);
-  const blob = await new Promise(resolve => captureRenderer.domElement.toBlob(resolve, 'image/png'));
-  if (!blob) throw new OperationError('EXECUTION_FAILED', 'The browser could not encode the capture.');
-  const data = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-  return { png: data.slice(data.indexOf(',') + 1) };
-}
-
 const tracking = createTracking(registry, renderer.xr, rig);
-registry.register('diagnostics.capture', 'Capture the immersive left-eye app view as base64 PNG.',
-  object(), object({ png: { type: 'string' } }, ['png']), captureScreenshot);
-
 connectApplication({
   registry,
   configure: limits => registerScene(registry, scene, tracking, limits, spatialMark.readPosition),

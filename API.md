@@ -7,7 +7,6 @@ Send requests to the loopback URL printed by the launcher. The default is `http:
 | `GET /state` | Returns `{"connected":true}` when an application has the active WebSocket. |
 | `POST /execute` | Executes a registered operation. |
 | `GET /pose` | Compatibility shortcut for an immersive headset-only pose. Use `player.getPose` for headset and controllers. |
-| `POST /screenshot` | Saves the immersive left-eye app view to the Git-ignored `screenshots/latest.png`. |
 
 ## Operation protocol
 
@@ -72,8 +71,8 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
 
-## Tracking and capture
+## Tracking
 
 `player.getPose` returns `timestamp` in browser Unix epoch milliseconds, `referenceSpace` equal to `local-floor`, and `headset`, `leftController`, and `rightController`. Controllers use the WebXR grip pose. Each available device has `available: true`, `position`, `orientation`, and WebXR's `emulatedPosition` flag. An unavailable device has `available: false` and null position and orientation. Each request samples a fresh immersive frame when available.
 
-`GET /pose` returns `{"pose":{"referenceSpace":"local-floor","position":{"x":0,"y":1.6,"z":0},"orientation":{"x":0,"y":0,"z":0,"w":1},"emulatedPosition":false}}` on success, or a null `pose` and a `reason` when unavailable. The screenshot shortcut saves a PNG with a maximum side of 1024 pixels and returns its absolute path in `screenshot`. The capture shows the app view. The underlying `diagnostics.capture` operation returns the PNG as base64 in `png`.
+`GET /pose` returns `{"pose":{"referenceSpace":"local-floor","position":{"x":0,"y":1.6,"z":0},"orientation":{"x":0,"y":0,"z":0,"w":1},"emulatedPosition":false}}` on success, or a null `pose` and a `reason` when unavailable.

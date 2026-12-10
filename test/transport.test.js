@@ -67,6 +67,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     if (url === '/') assert.ok(body.includes('v999.0.0'));
   }
   assert.deepEqual(await state(), { connected: false });
+  const screenshot = await fetch(base + '/screenshot', { method: 'POST' });
+  assert.equal(screenshot.status, 404);
+  assert.equal((await screenshot.json()).error.code, 'NOT_FOUND');
+  const pose = await fetch(base + '/pose');
+  assert.equal(pose.status, 503);
+  assert.deepEqual(await pose.json(), { pose: null, reason: 'disconnected' });
   assert.equal((await (await post({ operation: 'test.echo' })).json()).error.code, 'DISCONNECTED');
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
   assert.equal((await post({ operation: 'test.echo', params: { value: 'x'.repeat(256) } })).status, 413);
