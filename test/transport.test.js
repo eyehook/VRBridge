@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { ExtrudeGeometry, Scene, Shape } from 'three';
+import { DoubleSide, ExtrudeGeometry, FrontSide, Scene, Shape } from 'three';
 import { instanceBytes, unpackInstances } from '../client/instance-format.js';
 import { createSceneRenderer } from '../client/scene.js';
 
@@ -223,7 +223,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
+    'api.describe', 'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
     'player.getPose', 'player.getMarkedPosition', 'diagnostics.capture', 'diagnostics.captureStatus',
     'texture.upload', 'texture.list', 'mesh.list',
@@ -537,6 +537,83 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       base = await startBridge();
       assert.equal((await call('scene.get', { id: ordinary.id })).result.meshId, meshId);
       assert.deepEqual((await call('texture.list')).result, [wood]);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  await t.test('procedural scatter persists a recipe and streams reproducible binary transforms', async () => {
+    const meshId = (await call('mesh.list')).result[0].meshId;
+    const recipe = { seed: 42, area: [20, 20], density: 25, uniformScale: [0.7, 1.3] };
+    assert.equal((await call('scatter.create', { meshId, recipe: { ...recipe, density: 1000 } })).error.code,
+      'INSTANCE_LIMIT');
+    const { result: patch } = await call('scatter.create', { meshId, recipe, material: { doubleSided: true } });
+    assert.equal(patch.instanceCount, 10000);
+    assert.equal(patch.generator, 'scatter.v1');
+    const id = patch.id;
+    const dir = join(checkout, 'scene-data');
+    const manifest = JSON.parse(await readFile(join(dir, 'scene.json'), 'utf8'));
+    assert.deepEqual(manifest.scatterRecipes[id], recipe);
+    assert.equal(Object.hasOwn(manifest.instanceAssets, id), false);
+    assert.ok(JSON.stringify(manifest).length < 2000);
+    assert.deepEqual(await readdir(join(dir, 'instances')), []);
+    const sample = async () => (await call('instances.get', { id, limit: 4 })).result.instances;
+    const original = await sample();
+    for (const { position: [x, y, z], scale } of original) {
+      assert.equal(y, 0);
+      assert.ok(Math.abs(x) <= 10 && Math.abs(z) <= 10);
+      assert.ok(scale[0] >= 0.7 && scale[0] <= 1.3 && scale.every(value => value === scale[0]));
+    }
+    assert.equal((await call('instances.remove', { id, instanceIds: [1] })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('scatter.update', { id, recipe: { ...recipe, uniformScale: [1.3, 0.7] } })).error.code,
+      'INVALID_PARAMETERS');
+
+    await stopBridge();
+    base = await startBridge();
+    assert.deepEqual(await sample(), original);
+    assert.deepEqual((await call('scatter.get', { id })).result, { collection: patch, recipe });
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const frames = [];
+    socket.on('message', (data, binary) => frames.push(binary ? data : JSON.parse(data)));
+    await once(socket, 'open');
+    while (frames.length < 3) await once(socket, 'message');
+    assert.equal(frames[0].type, 'scene.snapshot');
+    assert.equal(frames[1].id, id);
+    assert.equal(frames[2].byteLength, 440000);
+    const packedFirst = unpackInstances(frames[2]).next().value;
+    const { id: firstId, ...firstTransform } = original[0];
+    assert.deepEqual(packedFirst, [firstId, firstTransform]);
+
+    const nextRecipe = { ...recipe, seed: 43, density: 0.01, rotationRanges: [[0, 0], [90, 90], [0, 0]] };
+    assert.equal((await call('scatter.update', { id, recipe: nextRecipe })).result.instanceCount, 4);
+    while (frames.length < 5) await once(socket, 'message');
+    assert.equal(frames[3].resetInstances, true);
+    assert.equal(frames[4].byteLength, 4 * instanceBytes);
+    assert.notDeepEqual(await sample(), original);
+    const rendered = new Scene();
+    const render = createSceneRenderer(rendered);
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => previousFetch(new URL(url, base), options);
+    try {
+      await render(frames[0]);
+      await render({ ...frames[1], instances: frames[2] });
+      const mesh = rendered.children.find(child => child.isInstancedMesh);
+      assert.equal(mesh.count, 10000);
+      assert.equal(mesh.material.side, DoubleSide);
+      const geometry = mesh.geometry;
+      await render({ ...frames[3], instances: frames[4] });
+      assert.equal(mesh.count, 4);
+      assert.equal((await call('scatter.update', { id, recipe: { ...recipe, density: 0 } })).result.instanceCount, 0);
+      while (frames.length < 6) await once(socket, 'message');
+      await render(frames[5]);
+      assert.equal(mesh.count, 0);
+      assert.equal((await call('scene.update', { id, material: { doubleSided: false } })).success, true);
+      while (frames.length < 7) await once(socket, 'message');
+      await render(frames[6]);
+      assert.equal(mesh.material.side, FrontSide);
+      assert.equal(mesh.geometry, geometry);
     } finally {
       globalThis.fetch = previousFetch;
     }

@@ -52,6 +52,8 @@ To back up the scene, stop VRBridge and copy the entire `scene-data/` directory.
 
 Use `instances.create` to make a collection from an uploaded mesh and `instances.add` to append explicit local transforms. Move the collection with `scene.update` or edit individual instances by stable ID. See the [instancing API](API.md#explicit-mesh-instancing) for bulk binary uploads and scene inspection.
 
+Use `scatter.create` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](API.md#procedural-scatter) for density, rotation, and scale controls.
+
 ## Architecture
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It delivers viewer commands, an initial scene snapshot, and subsequent scene changes.

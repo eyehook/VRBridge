@@ -5,10 +5,12 @@ import { instanceBytes, maxInstanceCount, packInstances, unpackInstances } from 
 import { invalid } from '../client/operations.js';
 
 import { join } from 'node:path';
+import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
 import { instanceDirectory, instanceFilename, sceneDirectory } from './scene-paths.js';
 
 const file = join(sceneDirectory, 'scene.json');
 const definitions = sceneOperations({ maxDimension: 1000, maxScale: 1000 });
+const recipeSchema = definitions.createScatter.parameters.properties.recipe;
 const rowSchema = definitions.getInstances.response.properties.instances.items;
 const binaryUrl = name => join(instanceDirectory, name);
 
@@ -25,7 +27,7 @@ export async function openSceneStorage() {
       throw error;
     }
     try {
-      const { format, nextId, objects, instanceAssets = {} } = JSON.parse(bytes);
+      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {} } = JSON.parse(bytes);
       if (![1, 2].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) ||
           new Set(objects.map(object => object.id)).size !== objects.length ||
@@ -34,11 +36,20 @@ export async function openSceneStorage() {
       }
       const collections = new Map();
       let total = 0;
-      for (const { id, type, instanceCount } of objects) {
+      for (const { id, type, instanceCount, generator } of objects) {
         if (type !== 'instanced') continue;
         total += instanceCount;
+        if (format !== 2 || total > maxInstanceCount) throw new Error('Invalid saved instance metadata.');
+        if (generator === scatterGenerator) {
+          const recipe = scatterRecipes[id];
+          if (invalid(recipe, recipeSchema) || scatterCount(recipe) !== instanceCount) {
+            throw new Error('Invalid saved scatter recipe.');
+          }
+          collections.set(id, generateScatter(recipe, instanceCount));
+          continue;
+        }
         const asset = instanceAssets[id];
-        if (format !== 2 || total > maxInstanceCount || !asset || !Number.isInteger(asset.nextId) ||
+        if (!asset || !Number.isInteger(asset.nextId) ||
             asset.nextId < instanceCount || asset.nextId > 0xffffffff ||
             !instanceFilename.test(asset.file)) {
           throw new Error('Invalid saved instance metadata.');
@@ -74,8 +85,12 @@ export async function openSceneStorage() {
     let committed = false;
     try {
       await mkdir(sceneDirectory, { recursive: true });
-      if (collections.size) await mkdir(instanceDirectory, { recursive: true });
+      const scatterRecipes = {};
       for (const [id, collection] of collections) {
+        if (collection.recipe) {
+          scatterRecipes[id] = collection.recipe;
+          continue;
+        }
         const existing = assets.get(id);
         if (existing?.collection === collection) {
           nextAssets.set(id, existing);
@@ -83,12 +98,13 @@ export async function openSceneStorage() {
         }
         const name = `instances-${randomUUID()}.bin`;
         const url = binaryUrl(name);
+        await mkdir(instanceDirectory, { recursive: true });
         staged.push(url);
         await writeFile(url, packInstances(collection.rows), { flag: 'wx', signal });
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 2, objects, nextId, instanceAssets }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 2, objects, nextId, instanceAssets, scatterRecipes }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

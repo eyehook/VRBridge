@@ -13,7 +13,7 @@ const rotation = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const rgb = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' };
 const unit = { type: 'number', minimum: 0, maximum: 1 };
 const material = { color: rgb, roughness: unit, metalness: unit, opacity: unit };
-const materialProperties = { ...material, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
+const materialProperties = { ...material, doubleSided: boolean, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
 export const geometryDefaults = {
   box: { width: 0.3, height: 0.3, depth: 0.3 },
   sphere: { radius: 0.15 },
@@ -45,8 +45,9 @@ export function sceneOperations(limits) {
   const count = { type: 'integer', minimum: 0, maximum: 1000000 };
   const instanceId = { type: 'integer', minimum: 1, maximum: 0xffffffff };
   const collection = { ...mesh, type: { enum: ['instanced'] }, instanceCount: count };
+  const generator = { type: 'string', enum: ['scatter.v1'] };
   const describeObject = shape => object({
-    ...transforms, id, ...shape, position, material: object(materialProperties, Object.keys(material)),
+    ...transforms, id, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
   const descriptor = { oneOf: [
     ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: dimensions(type, true) })),
@@ -64,7 +65,23 @@ export function sceneOperations(limits) {
   const instance = object({ id: instanceId, ...local }, ['id', ...Object.keys(local)]);
   const changes = object({ id, instanceCount: count }, ['id', 'instanceCount']);
   const pagination = { type: 'integer', minimum: 0, maximum: 1000000 };
+  const angleRange = tuple(2, { type: 'number', minimum: -360, maximum: 360 });
+  const scaleRange = tuple(2, { type: 'number', minimum: 2 ** -23, maximum: limits.maxScale });
+  const recipe = object({
+    seed: { type: 'integer', minimum: 0, maximum: 0xffffffff },
+    area: tuple(2, { type: 'number', exclusiveMinimum: 0, maximum: 1e6 }),
+    density: { type: 'number', minimum: 0, maximum: 1e6 },
+    rotationRanges: tuple(3, angleRange),
+    scaleRanges: tuple(3, scaleRange),
+    uniformScale: scaleRange,
+  }, ['seed', 'area', 'density']);
   return {
+    createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle. Recipe area is [width,depth] in meters, density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range.',
+      object({ ...transforms, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
+    updateScatter: operation('scatter.update', 'Replace the full recipe of a procedural collection and regenerate its instances.',
+      object({ id, recipe }, ['id', 'recipe']), collectionDescriptor),
+    getScatter: operation('scatter.get', 'Read the recipe and metadata of a procedural collection.',
+      byId, object({ collection: collectionDescriptor, recipe }, ['collection', 'recipe'])),
     createInstances: operation('instances.create', 'Create a collection using an uploaded mesh and one shared material. Instance transforms are collection-local and default to identity. The collection position defaults to the world origin.',
       object({ ...transforms, meshId: meshIdSchema, instances: rows }, ['meshId']), collectionDescriptor),
     addInstances: operation('instances.add', 'Append a JSON batch of local transforms and return the assigned stable ID range, inclusive. For large batches, POST packed little-endian Float32 transforms (position, quaternion, scale) to /instances/<id>/transforms.',
@@ -81,14 +98,14 @@ export function sceneOperations(limits) {
         object({ id, offset: pagination, limit: { type: 'integer', minimum: 1, maximum: 256 } }, ['id', 'limit']),
       ] },
       object({ collection: collectionDescriptor, instances: { type: 'array', items: instance } }, ['collection'])),
-    create: operation('scene.create', 'Create a managed box, sphere, cylinder, cone, plane or mesh. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.textureId to a texture.list ID to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    create: operation('scene.create', 'Create a managed box, sphere, cylinder, cone, plane or mesh. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: [
       ...Object.keys(geometryDefaults).map(type => object({
         ...transforms, type: { enum: [type] }, geometry: dimensions(type),
       }, ['type'])),
       object({ ...transforms, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry. Omitted fields and material fields retain their values. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     object({ id, ...transforms, meshId: meshIdSchema }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed object by public ID.', byId, descriptor),
     list: operation('scene.list', 'List all managed objects with their public IDs and absolute world transforms.',

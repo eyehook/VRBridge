@@ -3,6 +3,7 @@ import { Quaternion, Vector3 } from 'three';
 import { geometryDefaults, markOperation, poseOperation, sceneOperations } from '../client/api-schema.js';
 import { createRegistry, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
+import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
 import { openSceneStorage } from './scene-storage.js';
 import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshMetadata } from './meshes.js';
@@ -56,6 +57,18 @@ export function createSceneState(limits, {
     lookup(id);
     const collection = collections.get(id);
     if (!collection) throw new OperationError('OBJECT_NOT_FOUND', 'That object is not an instance collection.');
+    return collection;
+  }
+
+  function lookupScatter(id) {
+    const collection = lookupCollection(id);
+    if (!collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'That collection has no scatter recipe.');
+    return collection;
+  }
+
+  function lookupExplicitCollection(id) {
+    const collection = lookupCollection(id);
+    if (collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'Change generated instances with scatter.update.');
     return collection;
   }
 
@@ -113,7 +126,7 @@ export function createSceneState(limits, {
     });
   }
 
-  async function create({ type, geometry, meshId, instances, ...changes }, signal) {
+  async function create({ type, geometry, meshId, instances, recipe, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
     if (type === 'cylinder' && size.radiusTop === 0 && size.radiusBottom === 0) {
       throw new OperationError('INVALID_PARAMETERS', 'At least one cylinder radius must be positive.');
@@ -130,11 +143,14 @@ export function createSceneState(limits, {
     let nextCollections = collections;
     let binary;
     if (type === 'instanced') {
-      checkCapacity(instances.length);
-      const rows = new Map(instances.map((instance, index) => [index + 1, prepareInstance(instance)]));
-      data.instanceCount = rows.size;
-      nextCollections = new Map(collections).set(data.id, { nextId: rows.size, rows });
-      if (rows.size) binary = packInstances(rows);
+      const count = recipe ? scatterCount(recipe) : instances.length;
+      checkCapacity(count);
+      const collection = recipe ? generateScatter(recipe, count)
+        : { nextId: count, rows: new Map(instances.map((instance, index) => [index + 1, prepareInstance(instance)])) };
+      if (recipe) data.generator = scatterGenerator;
+      data.instanceCount = count;
+      nextCollections = new Map(collections).set(data.id, collection);
+      if (count) binary = packInstances(collection.rows);
     }
     await commit(new Map(objects).set(data.id, data), counter, { type: 'scene.upsert', object: data },
       signal, nextCollections, binary);
@@ -143,6 +159,24 @@ export function createSceneState(limits, {
   mutate(definitions.create, create);
   mutate(definitions.createInstances, ({ instances = [], ...params }, signal) =>
     create({ ...params, type: 'instanced', instances }, signal));
+
+  mutate(definitions.createScatter, (params, signal) => create({ ...params, type: 'instanced' }, signal));
+
+  registry.registerDefinition(definitions.getScatter, ({ id }) => ({
+    collection: lookup(id), recipe: lookupScatter(id).recipe,
+  }));
+
+  mutate(definitions.updateScatter, async ({ id, recipe }, signal) => {
+    const current = lookupScatter(id);
+    const instanceCount = scatterCount(recipe);
+    checkCapacity(Math.max(0, instanceCount - current.rows.size));
+    const collection = generateScatter(recipe, instanceCount);
+    const object = { ...lookup(id), instanceCount };
+    const change = { type: 'scene.upsert', object, resetInstances: true };
+    await commit(new Map(objects).set(id, object), nextId, change, signal,
+      new Map(collections).set(id, collection), instanceCount ? packInstances(collection.rows) : undefined);
+    return object;
+  });
 
   function checkCapacity(added, lastId = 0) {
     let total = 0;
@@ -160,7 +194,7 @@ export function createSceneState(limits, {
   }
 
   async function addInstances(id, instances, count, signal, schema) {
-    const current = lookupCollection(id);
+    const current = lookupExplicitCollection(id);
     checkCapacity(count, current.nextId);
     const rows = new Map(current.rows);
     const added = new Map();
@@ -187,7 +221,7 @@ export function createSceneState(limits, {
   });
 
   mutate(definitions.updateInstances, async ({ id, instances }, signal) => {
-    const current = lookupCollection(id);
+    const current = lookupExplicitCollection(id);
     const found = selectInstances(current.rows, instances.map(instance => instance.id));
     const rows = new Map(current.rows);
     const updated = new Map();
@@ -200,7 +234,7 @@ export function createSceneState(limits, {
   });
 
   mutate(definitions.removeInstances, async ({ id, instanceIds }, signal) => {
-    const current = lookupCollection(id);
+    const current = lookupExplicitCollection(id);
     selectInstances(current.rows, instanceIds);
     const rows = new Map(current.rows);
     for (const instanceId of instanceIds) rows.delete(instanceId);

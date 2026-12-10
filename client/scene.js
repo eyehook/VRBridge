@@ -31,7 +31,10 @@ export function createSceneRenderer(scene) {
     surface.metalness = data.material.metalness;
     surface.opacity = data.material.opacity;
     const transparent = surface.opacity < 1;
-    if (surface.transparent !== transparent) {
+    const doubleSided = data.material.doubleSided ?? (data.type === 'plane');
+    const side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+    if (surface.transparent !== transparent || surface.side !== side) {
+      surface.side = side;
       surface.transparent = transparent;
       surface.depthWrite = !transparent;
       surface.needsUpdate = true;
@@ -90,9 +93,7 @@ export function createSceneRenderer(scene) {
         apply(entry.mesh, data);
         entry.data = data;
       } else {
-        const material = new THREE.MeshStandardMaterial({
-          side: data.type === 'plane' ? THREE.DoubleSide : THREE.FrontSide,
-        });
+        const material = new THREE.MeshStandardMaterial();
         const instanced = data.type === 'instanced';
         const mesh = instanced ? allocateInstances(uploadedGeometry, material, Math.max(1, data.instanceCount))
           : new THREE.Mesh(uploadedGeometry ?? primitive[data.type](data.geometry), material);
@@ -138,6 +139,16 @@ export function createSceneRenderer(scene) {
     applyInstances(entry, bytes, removed);
   }
 
+  function resetInstances(id) {
+    const entry = managed.get(id);
+    if (!entry?.slots) return;
+    entry.ids.length = 0;
+    entry.slots.clear();
+    entry.mesh.count = 0;
+    entry.mesh.boundingSphere = null;
+    entry.mesh.boundingBox = null;
+  }
+
   return async function render(message, signal) {
     signal?.throwIfAborted();
     switch (message.type) {
@@ -149,20 +160,15 @@ export function createSceneRenderer(scene) {
         for (const object of message.objects) {
           if (signal?.aborted) return;
           await upsert(object, signal);
-          const entry = managed.get(object.id);
-          if (entry?.slots) {
-            entry.ids.length = 0;
-            entry.slots.clear();
-            entry.mesh.count = 0;
-            entry.mesh.boundingSphere = null;
-            entry.mesh.boundingBox = null;
-          }
+          resetInstances(object.id);
         }
         break;
       }
       case 'scene.upsert':
         await upsert(message.object, signal);
-        if (!signal?.aborted && message.instances) changeInstances(message.object.id, message.instances);
+        if (signal?.aborted) break;
+        if (message.resetInstances) resetInstances(message.object.id);
+        if (message.instances) changeInstances(message.object.id, message.instances);
         break;
       case 'scene.instances':
         changeInstances(message.id, message.instances, message.removed);

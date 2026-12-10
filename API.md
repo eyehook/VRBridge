@@ -62,7 +62,7 @@ A viewer receives the full scene when it connects or reconnects, then receives c
 | `scene.delete` | Takes `id`, removes the object from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
 
-Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Material values are between 0 and 1. Primitive geometry is centered on the object origin and uses fixed tessellation. Raw meshes use their authored local coordinates.
+Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Built-in planes are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry is centered on the object origin and uses fixed tessellation. Raw meshes use their authored local coordinates.
 
 | Type | Default geometry in meters | Orientation |
 | --- | --- | --- |
@@ -200,3 +200,36 @@ curl -sS -H 'Content-Type: application/octet-stream' --data-binary @transforms.b
 The scene-wide instance limit defaults to 100,000. Set `VRBRIDGE_MAX_INSTANCES` to an integer from 1 to 1,000,000 to change it before launch. If a write loses its response, inspect the collection and its last page before retrying, since a successful retry of an append adds another batch.
 
 The scene manifest stores collection descriptors and binary asset references. The binary file adds a four-byte ID to each transform for 44 bytes per instance, or 4.4 MB for 100,000 instances. Binary transform files live under `scene-data/instances/`. Stop the bridge and back up the whole `scene-data/` directory to capture the scene and its asset library. A viewer reconnect receives a full snapshot. Subsequent instance edits send just the affected records or removed IDs. On disk, each batch that changes instance transforms writes a new binary file for the affected collection before replacing the manifest. Updating the overall collection transform leaves the instance file in place.
+
+## Procedural scatter
+
+Use `scatter.create` with an uploaded `meshId`, a `recipe`, and optional collection name, world transform, material, or visibility. The mesh is scattered uniformly at random over a rectangle centered on the collection's origin in its local XZ plane. Blades, rocks, and other meshes use the same operation. The collection starts at the world origin by default.
+
+```json
+{
+  "operation": "scatter.create",
+  "params": {
+    "name": "Meadow",
+    "meshId": "<uploaded mesh ID>",
+    "position": [0, 0, -12],
+    "material": { "doubleSided": true },
+    "recipe": {
+      "seed": 48291,
+      "area": [20, 20],
+      "density": 25,
+      "rotationRanges": [[0, 0], [0, 360], [0, 0]],
+      "uniformScale": [0.7, 1.3]
+    }
+  }
+}
+```
+
+The required recipe fields are a 32-bit unsigned `seed`, the local rectangle's `area` as width and depth in meters, and `density` in instances per square meter. The count is the rounded product of width, depth, and density. The existing scene-wide instance limit applies.
+
+- `rotationRanges` takes three `[min,max]` pairs for XYZ Euler angles in degrees. Omit it for identity rotation.
+- `scaleRanges` takes three `[min,max]` pairs for positive X, Y, and Z scale. For one scale factor sampled per instance and applied to all axes, use `uniformScale` instead. Omit both for unit scale.
+- Use equal endpoints for fixed values. Generated positions have a local Y of zero. Use the collection transform to adjust the world position or orientation of the patch.
+
+Use `scatter.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `scatter.update` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
+
+The server stores the versioned recipe and regenerates the same layout on restart. It streams generated transforms in binary to the viewer on connection and after a recipe edit. A collection-only transform edit sends just the updated collection metadata. The recipe needs no instance file on disk. Each generated transform still uses 44 bytes on the wire, including its instance ID.
