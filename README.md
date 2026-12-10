@@ -42,6 +42,8 @@ curl --silent --show-error --fail-with-body http://localhost:8080/execute \
 
 Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The [API reference](API.md) documents the wire format, operation results, defaults, and errors.
 
+Ask Codex to take a screenshot to capture a PNG from the centered headset view or desktop camera. The browser uploads the PNG to the Mac, and Codex can retrieve its local path through `diagnostics.captureStatus`. Captures are saved in the Git-ignored `screenshots/` directory. See the [screenshot API](API.md#screenshots).
+
 ## Architecture
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.

@@ -7,6 +7,7 @@ import { createTranscriptPanel, placeTranscript } from './transcript.js';
 import { createLocomotion } from './locomotion.js';
 import { createHandMarkers } from './hand-markers.js';
 import { createSpatialMark } from './spatial-mark.js';
+import { registerScreenshot } from './screenshot.js';
 
 const connection = document.querySelector('#connection');
 const enterVR = document.querySelector('#enter-vr');
@@ -139,6 +140,7 @@ renderer.setAnimationLoop((time, frame) => {
 });
 
 const tracking = createTracking(registry, renderer.xr, rig);
+registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => transcriptOpen ? transcriptScene : scene });
 connectApplication({
   registry,
   configure: limits => registerScene(registry, scene, tracking, limits, spatialMark.readPosition),

@@ -5,6 +5,7 @@ import { createTransport, isLocal, readRequest, sendJson, statusFor } from './tr
 import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
 import { watchTranscript } from './transcript.js';
+import { createScreenshots } from './screenshots.js';
 
 function integer(name, fallback, minimum, maximum) {
   const value = Number(process.env[name] ?? fallback);
@@ -38,11 +39,16 @@ const transport = createTransport(server, {
     if (transcript) socket.send(transcript);
   },
 });
+const screenshots = createScreenshots(transport);
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
   if (!isLocal(request)) {
     sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use a loopback URL.'));
+    return;
+  }
+  if (path.startsWith('/screenshot/')) {
+    await screenshots.upload(request, response, path.slice('/screenshot/'.length));
     return;
   }
   if (path === '/session') {
@@ -77,7 +83,7 @@ async function handle(request, response) {
     response.once('close', () => controller.abort());
     const data = diagnostic ? { operation: diagnostic.operation } : await readRequest(request, response, maxRequestBytes);
     if (!data || response.destroyed) return;
-    const result = await transport.execute(data.operation, data.params ?? {}, controller.signal);
+    const result = await screenshots.execute(data.operation, data.params ?? {}, controller.signal);
     if (response.destroyed) return;
     if (diagnostic) {
       const { status, body } = await diagnostic.respond(result);

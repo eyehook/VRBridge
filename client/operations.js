@@ -74,14 +74,14 @@ export function createRegistry() {
     }, ['name', 'description', 'parameters', 'response']) } }, ['operations']),
     () => ({ operations: [...operations.values()].map(({ metadata }) => metadata) }));
 
-  async function dispatch({ requestId, operation, params }, signal) {
+  async function dispatch({ requestId, operation, params, captureId }, signal) {
     try {
       const entry = operations.get(operation);
       if (!entry) throw new OperationError('UNKNOWN_OPERATION', 'This operation is not registered.');
       const error = invalid(params, entry.metadata.parameters);
       if (error) throw new OperationError('INVALID_PARAMETERS', error);
       signal?.throwIfAborted();
-      const result = await entry.handler(params, signal);
+      const result = await entry.handler(params, signal, captureId);
       return { requestId, success: true, result };
     } catch (error) {
       if (error instanceof OperationError) {

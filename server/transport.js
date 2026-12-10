@@ -83,7 +83,7 @@ export function createTransport(server, { timeoutMs, maxResponseBytes, onConnect
     onConnect?.(socket);
   });
 
-  function execute(operation, params, signal) {
+  function execute(operation, params, signal, captureId) {
     const requestId = randomUUID();
     const socket = active;
     if (!connected()) return Promise.resolve(failure(requestId, 'DISCONNECTED', 'No application is connected.'));
@@ -109,7 +109,7 @@ export function createTransport(server, { timeoutMs, maxResponseBytes, onConnect
         return;
       }
       signal?.addEventListener('abort', abort, { once: true });
-      socket.send(JSON.stringify({ requestId, operation, params, timeoutMs }), error => {
+      socket.send(JSON.stringify({ requestId, operation, params, timeoutMs, captureId }), error => {
         if (error) socket.terminate();
       });
     });

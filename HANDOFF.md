@@ -1,14 +1,14 @@
 # VRBridge handoff
 
-Last updated December 9, 2026. Branch `main`. Version `0.1.23`.
+Last updated December 9, 2026. Branch `main`. Version `0.1.24`.
 
-This push removes the VR screenshot feature, including the browser capture operation, the screenshot HTTP endpoint, and the server-side PNG writer. The API and README reflect the removal. The old local screenshot and its directory were deleted.
+This push adds rendered 1280 × 720 screenshots from the centered headset view or desktop camera. JSON commands start the capture and report its status. The browser uploads raw PNG bytes over HTTP, and the server returns the saved Mac path under the Git-ignored `screenshots/` directory. The API reference and README document the flow.
 
 ## Verification
 
-- All 11 automated tests passed using the bundled Node runtime. The loopback transport test verifies that `POST /screenshot` returns `404` and that `GET /pose` still returns the expected response when disconnected.
-- The running bridge omitted `diagnostics.capture` from its operation list and returned `NOT_FOUND` for the old screenshot endpoint.
-- Git whitespace checks passed.
+- All 11 automated tests passed using the bundled Node runtime. The loopback test covers capture discovery, status, upload origin checks, exact saved bytes, duplicate uploads, and failed captures.
+- Headless Chrome rendered and uploaded a desktop PNG end to end. The live VRBridge session also returned a saved PNG after the sphere was placed at the confirmed mark, and the user confirmed the capture worked.
+- Git whitespace checks passed and the screenshot output directory was confirmed ignored.
 
 ## Remaining Quest 3 verification
 

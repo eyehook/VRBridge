@@ -32,7 +32,7 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | --- | --- |
 | 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
 | 403 | `FORBIDDEN` |
-| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND` |
+| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND` |
 | 409 | `OBJECT_LIMIT` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
@@ -76,3 +76,17 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 `player.getPose` returns `timestamp` in browser Unix epoch milliseconds, `referenceSpace` equal to `local-floor`, and `headset`, `leftController`, and `rightController`. Controllers use the WebXR grip pose. Each available device has `available: true`, `position`, `orientation`, and WebXR's `emulatedPosition` flag. An unavailable device has `available: false` and null position and orientation. Each request samples a fresh immersive frame when available.
 
 `GET /pose` returns `{"pose":{"referenceSpace":"local-floor","position":{"x":0,"y":1.6,"z":0},"orientation":{"x":0,"y":0,"z":0,"w":1},"emulatedPosition":false}}` on success, or a null `pose` and a `reason` when unavailable.
+
+## Screenshots
+
+Send `{"operation":"diagnostics.capture"}` to `POST /execute`. The result contains `{"captureId":"<uuid>","status":"pending"}`. The active browser renders a 1280 × 720 PNG from the centered headset pose in immersive mode or the desktop camera in preview mode. It captures the currently selected VRBridge view, including the transcript view if open.
+
+Send `{"operation":"diagnostics.captureStatus","params":{"captureId":"<uuid>"}}` to `POST /execute` to check the job. The result includes the capture ID and one of these statuses.
+
+| Status | Result fields |
+| --- | --- |
+| `pending` | The browser is rendering or uploading, or the server is saving the file. |
+| `ready` | `path` is the absolute Mac path to the saved PNG. |
+| `failed` | `error` describes the failure. |
+
+The browser transfers raw PNG bytes with a same-origin `POST /screenshot/<captureId>` and `Content-Type: image/png`. Each upload is limited to 5 MiB. The bridge creates the Git-ignored `screenshots/` directory when it first saves an image. Filenames include a UTC timestamp and capture ID. Up to four captures can be pending at once. A capture that never uploads expires after one minute. Status is kept in memory for up to ten minutes and the files remain on disk.

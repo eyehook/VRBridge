@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,7 +104,46 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       }
     }
     if (message.operation === 'test.interrupt') interrupt();
+    if (message.operation === 'diagnostics.capture') {
+      socket.send(JSON.stringify({ requestId: message.requestId, success: true, result: {} }));
+    }
+    if (message.operation === 'api.describe') {
+      socket.send(JSON.stringify({ requestId: message.requestId, success: true, result: {
+        operations: [{ name: 'diagnostics.capture' }],
+      } }));
+    }
   });
+
+  const discovery = await (await post({ operation: 'api.describe' })).json();
+  assert.ok(discovery.result.operations.some(operation => operation.name === 'diagnostics.captureStatus'));
+  const capture = async () => (await (await post({ operation: 'diagnostics.capture' })).json()).result;
+  const status = async captureId => (await (await post({
+    operation: 'diagnostics.captureStatus', params: { captureId },
+  })).json()).result;
+  const { captureId } = await capture();
+  assert.deepEqual(await status(captureId), { captureId, status: 'pending' });
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhKQAAAAASUVORK5CYII=', 'base64',
+  );
+  const upload = (id, body, origin = base) => fetch(base + '/screenshot/' + id, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'image/png' }, body,
+  });
+  assert.equal((await upload(captureId, png, 'http://other.example')).status, 403);
+  assert.equal((await upload(captureId, png)).status, 201);
+  const saved = await status(captureId);
+  assert.equal(saved.status, 'ready');
+  assert.ok(saved.path.startsWith(join(await realpath(checkout), 'screenshots', 'screenshot-')));
+  assert.deepEqual(await readFile(saved.path), png);
+  assert.equal((await upload(captureId, png)).status, 409);
+  const badCapture = await capture();
+  assert.equal((await upload(badCapture.captureId, Buffer.from('invalid'))).status, 400);
+  assert.equal((await status(badCapture.captureId)).status, 'failed');
+  const failedCapture = await capture();
+  const report = await fetch(base + '/screenshot/' + failedCapture.captureId, {
+    method: 'DELETE', headers: { Origin: base },
+  });
+  assert.equal(report.status, 200);
+  assert.equal((await status(failedCapture.captureId)).status, 'failed');
 
   const echoed = await Promise.all([1, 2].map(async value =>
     (await post({ operation: 'test.echo', params: { value } })).json()));
