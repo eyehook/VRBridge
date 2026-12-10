@@ -10,7 +10,7 @@ export class OperationError extends Error {
 export const object = (properties = {}, required = []) =>
   ({ type: 'object', properties, required, additionalProperties: false });
 
-function invalid(value, schema, path = 'params') {
+export function invalid(value, schema, path = 'params') {
   if (schema.oneOf) {
     return schema.oneOf.filter(option => !invalid(value, option, path)).length === 1
       ? null : `${path} does not match any allowed form.`;

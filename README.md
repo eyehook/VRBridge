@@ -44,6 +44,8 @@ Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scen
 
 Ask Codex to take a screenshot to capture a PNG from the centered headset view or desktop camera. The browser uploads the PNG to the Mac, and Codex can retrieve its local path through `diagnostics.captureStatus`. Captures are saved in the Git-ignored `screenshots/` directory. See the [screenshot API](API.md#screenshots).
 
+Give Codex a PNG or JPEG and ask it to upload the image as a named texture, apply the texture to a scene object, or list the available textures. VRBridge saves its own copy and the catalog in the Git-ignored `uploads/` directory. See the [texture API](API.md#textures).
+
 ## Architecture
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.

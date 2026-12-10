@@ -31,6 +31,7 @@ export const applicationLimits = integer => ({
 
 export const applicationStatuses = new Map([
   ['OBJECT_NOT_FOUND', 404], ['OBJECT_LIMIT', 409], ['TRACKING_UNAVAILABLE', 503], ['CAPTURE_NOT_FOUND', 404],
+  ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
 ]);
 
 async function readPage(fileUrl) {
@@ -45,7 +46,7 @@ async function readPage(fileUrl) {
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
-  ...['client', 'transcript', 'operations', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot'].map(
+  ...['client', 'transcript', 'operations', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
   ['/style.css', ['../client/style.css', 'text/css']],
   ...['three.module', 'three.core'].map(name => [

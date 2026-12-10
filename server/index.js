@@ -6,6 +6,7 @@ import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
 import { watchTranscript } from './transcript.js';
 import { createScreenshots } from './screenshots.js';
+import { executeWithTextures, serveTexture } from './textures.js';
 
 function integer(name, fallback, minimum, maximum) {
   const value = Number(process.env[name] ?? fallback);
@@ -51,6 +52,10 @@ async function handle(request, response) {
     await screenshots.upload(request, response, path.slice('/screenshot/'.length));
     return;
   }
+  if (path.startsWith('/assets/')) {
+    await serveTexture(request, response, path.slice('/assets/'.length));
+    return;
+  }
   if (path === '/session') {
     if (request.method !== 'GET' || request.headers.origin ||
         request.headers['x-vrbridge-client'] !== '1' ||
@@ -83,7 +88,7 @@ async function handle(request, response) {
     response.once('close', () => controller.abort());
     const data = diagnostic ? { operation: diagnostic.operation } : await readRequest(request, response, maxRequestBytes);
     if (!data || response.destroyed) return;
-    const result = await screenshots.execute(data.operation, data.params ?? {}, controller.signal);
+    const result = await executeWithTextures(data.operation, data.params ?? {}, controller.signal, screenshots.execute);
     if (response.destroyed) return;
     if (diagnostic) {
       const { status, body } = await diagnostic.respond(result);

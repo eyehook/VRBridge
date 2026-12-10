@@ -7,6 +7,7 @@ Send requests to the loopback URL printed by the launcher. The default is `http:
 | `GET /state` | Returns `{"connected":true}` when an application has the active WebSocket. |
 | `POST /execute` | Executes a registered operation. |
 | `GET /pose` | Compatibility shortcut for an immersive headset-only pose. Use `player.getPose` for headset and controllers. |
+| `GET /assets/<id>` | Serves the raw PNG or JPEG bytes for a registered texture. |
 
 ## Operation protocol
 
@@ -32,8 +33,8 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | --- | --- |
 | 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
 | 403 | `FORBIDDEN` |
-| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND` |
-| 409 | `OBJECT_LIMIT` |
+| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND`, `TEXTURE_NOT_FOUND` |
+| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
 | 500 | `EXECUTION_FAILED`, `INTERNAL_ERROR` |
@@ -70,6 +71,25 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
+
+## Textures
+
+Both catalog operations use `POST /execute` and work while the browser is disconnected.
+
+| Operation | Parameters and result |
+| --- | --- |
+| `texture.upload` | Takes a `name` and an absolute Mac file `path`. Copies the image into the Git-ignored `uploads/` directory and returns `id`, `name`, `mimeType`, `width`, and `height`. |
+| `texture.list` | Takes no parameters. Returns all registered textures, including unused textures, sorted by name. |
+
+Names are unique regardless of case. Use PNG or JPEG images up to 8 MiB and 2048 pixels per side. The catalog and image copies persist across server restarts. The source file can be moved or removed after upload.
+
+Apply the returned ID by passing `material.textureId` to `scene.create` or `scene.update`.
+
+```json
+{"operation":"scene.update","params":{"id":"object-1","material":{"textureId":"<id from texture.list>"}}}
+```
+
+The browser fetches the raw image separately from the JSON command and uses it as an sRGB color map with the primitive's existing texture coordinates. The material's color multiplies the image color. Use white for an untinted result. Pass `textureId: null` to remove the map, or omit it to leave the current map in place. If the new image cannot be loaded before the command finishes, the scene change is left unapplied.
 
 ## Tracking
 

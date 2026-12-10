@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { object, OperationError } from './operations.js';
+import { createTextureCache, textureIdSchema } from './texture-cache.js';
 
 export const devices = ['headset', 'leftController', 'rightController'];
 const number = { type: 'number' };
@@ -11,6 +12,7 @@ const rotation = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const rgb = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' };
 const unit = { type: 'number', minimum: 0, maximum: 1 };
 const material = { color: rgb, roughness: unit, metalness: unit, opacity: unit };
+const materialProperties = { ...material, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
 const primitive = {
   box: { defaults: { width: 0.3, height: 0.3, depth: 0.3 }, build: g => new THREE.BoxGeometry(g.width, g.height, g.depth) },
   sphere: { defaults: { radius: 0.15 }, build: g => new THREE.SphereGeometry(g.radius, 24, 16) },
@@ -22,6 +24,7 @@ const primitive = {
 
 export function registerScene(registry, scene, sampleTracking, limits, readMarkedPosition = () => null) {
   const managed = new Map();
+  const textures = createTextureCache();
   let nextId = 0;
   const dimensions = (type, required = false) => {
     const keys = Object.keys(primitive[type].defaults);
@@ -37,13 +40,13 @@ export function registerScene(registry, scene, sampleTracking, limits, readMarke
     position: { oneOf: [position, object({
       relativeTo: { enum: [...devices, 'markedPosition'] }, offset: position,
     }, ['relativeTo', 'offset'])] },
-    rotation, scale, material: object(material), visible: boolean,
+    rotation, scale, material: object(materialProperties), visible: boolean,
   };
   const id = { type: 'string', maxLength: 64 };
   const byId = object({ id }, ['id']);
   const descriptor = { oneOf: Object.keys(primitive).map(type => object({
     ...transforms, id, type: { enum: [type] }, geometry: dimensions(type, true),
-    position, material: object(material, Object.keys(material)),
+    position, material: object(materialProperties, Object.keys(material)),
   }, ['id', 'type', 'geometry', 'position', 'rotation', 'scale', 'material', 'visible'])) };
 
   function lookup(id) {
@@ -65,6 +68,7 @@ export function registerScene(registry, scene, sampleTracking, limits, readMarke
     if (properties) {
       data.material = { ...data.material, ...properties };
       data.material.color = data.material.color.toLowerCase();
+      if (data.material.textureId === null) delete data.material.textureId;
     }
     if (Array.isArray(target)) data.position = target;
     return data;
@@ -106,15 +110,22 @@ export function registerScene(registry, scene, sampleTracking, limits, readMarke
     }
   }
 
-  function remove(id, { mesh }) {
+  function setTexture(mesh, texture) {
+    if (mesh.material.map === texture) return;
+    mesh.material.map = texture;
+    mesh.material.needsUpdate = true;
+  }
+
+  function remove(id, { mesh, texture }) {
     mesh.removeFromParent();
     mesh.geometry.dispose();
     mesh.material.dispose();
+    texture?.release();
     managed.delete(id);
   }
 
   registry.register('scene.create',
-    'Create a managed box, sphere, cylinder, cone or plane. Omitted dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    'Create a managed box, sphere, cylinder, cone or plane. Omitted dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.textureId to a texture.list ID to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: Object.keys(primitive).map(type => object({
       ...transforms, type: { enum: [type] }, geometry: dimensions(type),
     }, ['type'])) }, descriptor, async ({ type, geometry, ...changes }, signal) => {
@@ -128,30 +139,51 @@ export function registerScene(registry, scene, sampleTracking, limits, readMarke
         material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 }, visible: true,
       });
       if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
-      signal?.throwIfAborted();
-      if (managed.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
-      data.id = `object-${++nextId}`;
-      const mesh = new THREE.Mesh(spec.build(size), new THREE.MeshStandardMaterial({
-        side: type === 'plane' ? THREE.DoubleSide : THREE.FrontSide,
-      }));
-      apply(mesh, data);
-      scene.add(mesh);
-      managed.set(data.id, { data, mesh });
-      return data;
+      const texture = data.material.textureId && textures.acquire(data.material.textureId);
+      try {
+        const map = texture ? await texture.ready : null;
+        signal?.throwIfAborted();
+        if (managed.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
+        data.id = `object-${++nextId}`;
+        const mesh = new THREE.Mesh(spec.build(size), new THREE.MeshStandardMaterial({
+          side: type === 'plane' ? THREE.DoubleSide : THREE.FrontSide,
+        }));
+        apply(mesh, data);
+        setTexture(mesh, map);
+        scene.add(mesh);
+        managed.set(data.id, { data, mesh, texture });
+        return data;
+      } catch (error) {
+        texture?.release();
+        throw error;
+      }
     });
 
-  registry.register('scene.update', 'Patch a managed object by ID. Omitted fields and material fields retain their values. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+  registry.register('scene.update', 'Patch a managed object by ID. Omitted fields and material fields retain their values. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     object({ id, ...transforms }, ['id']), descriptor, async ({ id, ...changes }, signal) => {
       prepare(changes, lookup(id).data);
       let target = changes.position;
       if (target && !Array.isArray(target)) target = await resolve(target, signal);
-      signal?.throwIfAborted();
-      const entry = lookup(id);
-      const patch = target ? { ...changes, position: target } : changes;
-      const data = prepare(patch, entry.data);
-      apply(entry.mesh, data);
-      entry.data = data;
-      return data;
+      const textureId = changes.material?.textureId;
+      let texture = textureId ? textures.acquire(textureId) : undefined;
+      try {
+        const map = texture ? await texture.ready : null;
+        signal?.throwIfAborted();
+        const entry = lookup(id);
+        const patch = target ? { ...changes, position: target } : changes;
+        const data = prepare(patch, entry.data);
+        apply(entry.mesh, data);
+        if (textureId !== undefined) {
+          setTexture(entry.mesh, map);
+          entry.texture?.release();
+          entry.texture = texture;
+          texture = undefined;
+        }
+        entry.data = data;
+        return data;
+      } finally {
+        texture?.release();
+      }
     });
 
   registry.register('scene.get', 'Read a managed object by public ID.', byId, descriptor, ({ id }) => lookup(id).data);

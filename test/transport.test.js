@@ -67,6 +67,25 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     if (url === '/') assert.ok(body.includes('v999.0.0'));
   }
   assert.deepEqual(await state(), { connected: false });
+  const woodPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhKQAAAAASUVORK5CYII=', 'base64',
+  );
+  const sourcePath = join(checkout, 'wood.png');
+  await writeFile(sourcePath, woodPng);
+  const uploaded = await post({ operation: 'texture.upload', params: { name: 'wood', path: sourcePath } });
+  assert.equal(uploaded.status, 200);
+  const { result: wood } = await uploaded.json();
+  assert.deepEqual({ ...wood, id: undefined }, {
+    id: undefined, name: 'wood', mimeType: 'image/png', width: 1, height: 1,
+  });
+  assert.equal((await post({ operation: 'texture.upload', params: { name: 'WOOD', path: sourcePath } })).status, 409);
+  assert.equal((await post({ operation: 'texture.upload', params: { name: 'wrong', path: join(checkout, 'VERSION') } })).status, 400);
+  await rm(sourcePath);
+  assert.deepEqual((await (await post({ operation: 'texture.list' })).json()).result, [wood]);
+  const asset = await fetch(base + '/assets/' + wood.id);
+  assert.equal(asset.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await asset.arrayBuffer()), woodPng);
+  assert.equal((await fetch(base + '/assets/' + wood.id, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
   const screenshot = await fetch(base + '/screenshot', { method: 'POST' });
   assert.equal(screenshot.status, 404);
   assert.equal((await screenshot.json()).error.code, 'NOT_FOUND');
@@ -116,6 +135,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.ok(discovery.result.operations.some(operation => operation.name === 'diagnostics.captureStatus'));
+  assert.ok(discovery.result.operations.some(operation => operation.name === 'texture.upload'));
   const capture = async () => (await (await post({ operation: 'diagnostics.capture' })).json()).result;
   const status = async captureId => (await (await post({
     operation: 'diagnostics.captureStatus', params: { captureId },
