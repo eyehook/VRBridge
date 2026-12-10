@@ -7,6 +7,40 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
+import { ExtrudeGeometry, Scene, Shape } from 'three';
+import { createRegistry } from '../client/operations.js';
+import { registerScene } from '../client/scene.js';
+
+function archBytes(halfWidth, includeAttributes = true) {
+  const shape = new Shape();
+  shape.moveTo(-halfWidth, 0);
+  shape.lineTo(-halfWidth, 1);
+  shape.absarc(0, 1, halfWidth, Math.PI, 0, true);
+  shape.lineTo(halfWidth, 0);
+  shape.lineTo(halfWidth - 0.2, 0);
+  shape.lineTo(halfWidth - 0.2, 1);
+  shape.absarc(0, 1, halfWidth - 0.2, 0, Math.PI, false);
+  shape.lineTo(0.2 - halfWidth, 0);
+  shape.closePath();
+  const geometry = new ExtrudeGeometry(shape, { depth: 0.25, bevelEnabled: false });
+  const { position, normal, uv } = geometry.attributes;
+  const bytes = Buffer.alloc(16 + position.count * (includeAttributes ? 36 : 16));
+  bytes.write('VRBM');
+  bytes.writeUInt16LE(1, 4);
+  bytes.writeUInt16LE(includeAttributes ? 3 : 0, 6);
+  bytes.writeUInt32LE(position.count, 8);
+  bytes.writeUInt32LE(position.count / 3, 12);
+  let offset = 16;
+  for (const attribute of includeAttributes ? [position, normal, uv] : [position]) {
+    for (const value of attribute.array) {
+      bytes.writeFloatLE(value, offset);
+      offset += 4;
+    }
+  }
+  for (let i = 0; i < position.count; i++, offset += 4) bytes.writeUInt32LE(i, offset);
+  geometry.dispose();
+  return bytes;
+}
 
 test('local HTTP transport correlates requests, authenticates and never replays', { timeout: 12000 }, async t => {
   const checkout = await mkdtemp(join(tmpdir(), 'vrbridge-test-'));
@@ -86,6 +120,75 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.equal(asset.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await asset.arrayBuffer()), woodPng);
   assert.equal((await fetch(base + '/assets/' + wood.id, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+  await t.test('raw arch upload, download, marked placement and isolated replacement', async t => {
+    const uploadMesh = bytes => fetch(base + '/mesh/uploads', {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes,
+    });
+    const arch = archBytes(1);
+    const invalidIndex = Buffer.from(arch);
+    invalidIndex.writeUInt32LE(999999, invalidIndex.length - 4);
+    assert.equal((await uploadMesh(invalidIndex)).status, 400);
+    assert.equal((await uploadMesh(Buffer.alloc(4 * 1024 * 1024))).status, 413);
+    assert.equal((await fetch(base + '/mesh/uploads', {
+      method: 'POST', headers: { Origin: 'https://other.example' },
+    })).status, 403);
+    assert.equal((await post({ operation: 'scene.create', params: { type: 'mesh' } })).status, 400);
+
+    const [upload, duplicate, revision] = await Promise.all([uploadMesh(arch), uploadMesh(arch), uploadMesh(archBytes(1.5, false))]);
+    assert.equal(upload.status, 200);
+    assert.equal(duplicate.status, 200);
+    assert.equal(revision.status, 200);
+    const { result: original } = await upload.json();
+    const { result: wider } = await revision.json();
+    assert.deepEqual((await duplicate.json()).result, original);
+    assert.notEqual(wider.meshId, original.meshId);
+    assert.equal(original.hasNormals, true);
+    assert.equal(original.hasUvs, true);
+    assert.equal(wider.hasNormals, false);
+    assert.equal(wider.hasUvs, false);
+    assert.deepEqual((await (await post({ operation: 'mesh.list' })).json()).result,
+      [original, wider].sort((a, b) => a.meshId.localeCompare(b.meshId)));
+    const downloaded = await fetch(base + '/mesh/uploads/' + original.meshId);
+    assert.equal(downloaded.headers.get('content-type'), 'application/octet-stream');
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), arch);
+    assert.equal((await fetch(base + '/mesh/uploads/' + original.meshId, {
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    })).status, 403);
+
+    const nativeFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, options) => nativeFetch(new URL(url, base), options));
+    const scene = new Scene();
+    const registry = createRegistry();
+    registerScene(registry, scene, async () => ({}), { maxObjects: 5, maxScale: 20, maxDimension: 10 }, () => [1, 0, -3]);
+    const call = (operation, params) => registry.dispatch({ requestId: 'mesh-test', operation, params });
+    const { result: first } = await call('scene.create', {
+      type: 'mesh', meshId: original.meshId, name: 'Arch', material: { color: '#334455' },
+      position: { relativeTo: 'markedPosition', offset: [0, 0, 0] },
+    });
+    const { result: second } = await call('scene.create', { type: 'mesh', meshId: original.meshId });
+    assert.deepEqual(first.position, [1, 0, -3]);
+    const [firstObject, secondObject] = scene.children;
+    const shared = firstObject.geometry;
+    assert.equal(secondObject.geometry, shared);
+    let disposals = 0;
+    shared.addEventListener('dispose', () => { disposals++; });
+
+    const failed = await call('scene.update', { id: first.id, meshId: '0'.repeat(64), visible: false });
+    assert.equal(failed.error.code, 'MESH_NOT_FOUND');
+    assert.equal(firstObject.visible, true);
+    assert.equal(firstObject.geometry, shared);
+    const expected = { ...first, meshId: wider.meshId };
+    assert.deepEqual((await call('scene.update', { id: first.id, meshId: wider.meshId })).result, expected);
+    assert.deepEqual((await call('scene.get', { id: first.id })).result, expected);
+    assert.equal(firstObject.geometry.hasAttribute('normal'), true);
+    assert.equal(firstObject.geometry.hasAttribute('uv'), false);
+    firstObject.geometry.computeBoundingBox();
+    assert.equal(firstObject.geometry.boundingBox.max.x, 1.5);
+    assert.equal(secondObject.geometry, shared);
+    assert.equal(disposals, 0);
+    await call('scene.delete', { id: second.id });
+    assert.equal(disposals, 1);
+  });
   const screenshot = await fetch(base + '/screenshot', { method: 'POST' });
   assert.equal(screenshot.status, 404);
   assert.equal((await screenshot.json()).error.code, 'NOT_FOUND');
@@ -100,7 +203,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
     'api.describe', 'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
     'player.getPose', 'player.getMarkedPosition', 'diagnostics.capture', 'diagnostics.captureStatus',
-    'texture.upload', 'texture.list',
+    'texture.upload', 'texture.list', 'mesh.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
   assert.equal((await post({ operation: 'test.echo', params: { value: 'x'.repeat(256) } })).status, 413);

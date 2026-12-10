@@ -8,6 +8,8 @@ Send requests to the loopback URL printed by the launcher. The default is `http:
 | `POST /execute` | Executes a registered operation. |
 | `GET /pose` | Compatibility shortcut for an immersive headset-only pose. Use `player.getPose` for headset and controllers. |
 | `GET /assets/<id>` | Serves the raw PNG or JPEG bytes for a registered texture. |
+| `POST /mesh/uploads` | Registers raw VRBM mesh bytes and returns a reusable `meshId`. |
+| `GET /mesh/uploads/<meshId>` | Downloads the original bytes of a registered mesh. |
 
 ## Operation protocol
 
@@ -48,14 +50,14 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 
 | Operation | Parameters and result |
 | --- | --- |
-| `scene.create` | Requires `type`. Accepts `geometry`, `name`, `position`, `rotation`, `scale`, `material`, and `visible`. Returns the complete object. |
-| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Returns the complete object. Resize via scale. |
+| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `material`, and `visible`. Returns the complete object. |
+| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `meshId` to replace a mesh object’s geometry. Returns the complete object. |
 | `scene.get` | Takes `id` and returns the complete object. |
 | `scene.list` | Returns an array of all managed objects. |
 | `scene.delete` | Takes `id`, disposes the object, and returns `{id, deleted: true}`. |
 | `scene.clear` | Disposes all managed objects and returns `{removed}`. The grid, lights, and diagnostics belong to the application. |
 
-IDs are stable within the loaded application. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Material values are between 0 and 1. Geometry is centered on the object origin and uses fixed tessellation.
+IDs are stable within the loaded application. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Material values are between 0 and 1. Primitive geometry is centered on the object origin and uses fixed tessellation. Raw meshes use their authored local coordinates.
 
 | Type | Default geometry in meters | Orientation |
 | --- | --- | --- |
@@ -112,3 +114,49 @@ Send `{"operation":"diagnostics.captureStatus","params":{"captureId":"<uuid>"}}`
 | `failed` | `error` describes the failure. |
 
 The browser transfers raw PNG bytes with a same-origin `POST /screenshot/<captureId>` and `Content-Type: image/png`. Each upload is limited to 5 MiB. The bridge creates the Git-ignored `screenshots/` directory when it first saves an image. Filenames include a UTC timestamp and capture ID. Up to four captures can be pending at once. A capture that never uploads expires after one minute. Status is kept in memory for up to ten minutes and the files remain on disk.
+
+
+## Raw meshes
+
+Send a binary file from the Mac using the loopback URL.
+
+```sh
+curl -sS -H 'Content-Type: application/octet-stream' --data-binary @arch.vrbm http://localhost:8080/mesh/uploads
+```
+
+The operation envelope returns `result.meshId`, `vertexCount`, `triangleCount`, `hasNormals`, and `hasUvs`. Identical bytes produce the same SHA-256 ID. Uploads are stored under `uploads/meshes/` and survive restarts. Call `mesh.list` via `POST /execute` to list registered meshes, including unused ones.
+
+Use the ID with `scene.create` to place an independent instance, or with `scene.update` to replace the geometry of an existing mesh object.
+
+```json
+{"operation":"scene.create","params":{"type":"mesh","meshId":"<mesh ID>","position":{"relativeTo":"markedPosition","offset":[0,0,0]}}}
+```
+
+```json
+{"operation":"scene.update","params":{"id":"object-1","meshId":"<revised mesh ID>"}}
+```
+
+Replacement preserves the object's ID, transforms, visibility, name, and material unless the same update changes them. A failed replacement leaves the current object intact. Instances sharing the old geometry keep it. A color texture requires UVs. When replacing a textured mesh with geometry that has no UVs, include `"material":{"textureId":null}` in the same update.
+
+Use the `meshId` returned by `scene.get` or `scene.list` to download a mesh object's source geometry. Geometry stays in local coordinates. The scene object descriptor provides its transform and material separately.
+
+### VRBM version 1
+
+The header is 16 bytes. All numeric fields and payload elements use little-endian order.
+
+| Offset | Format | Value |
+| --- | --- | --- |
+| 0 | 4 ASCII bytes | `VRBM` |
+| 4 | uint16 | Version `1` |
+| 6 | uint16 | Flags. Bit 0 includes normals and bit 1 includes UVs. Other bits must be zero. |
+| 8 | uint32 | Vertex count from 3 to 65,536. |
+| 12 | uint32 | Triangle count from 1 to 100,000. |
+
+Immediately after the header, write these contiguous arrays in order with no padding.
+
+1. Three float32 position values per vertex in local meters, in XYZ order. Y is up. Each component must be finite and within ±1,000 meters.
+2. If enabled, three float32 normal components per vertex in XYZ order. Supply unit normals. When omitted, the viewer computes normals using the indexed faces. Split vertices to preserve hard edges.
+3. If enabled, two finite float32 UV values per vertex in UV order.
+4. Three uint32 vertex indices per triangle. Indices are zero-based and must refer to declared vertices. Use counterclockwise winding as viewed from the front.
+
+The maximum upload is 3,297,168 bytes. Binary requests use a separate limit from JSON commands.

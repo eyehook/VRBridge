@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OperationError } from './operations.js';
+import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 import { geometryDefaults, sceneOperations } from './api-schema.js';
 
@@ -14,6 +15,7 @@ const primitive = {
 export function registerScene(registry, scene, sampleTracking, limits, readMarkedPosition = () => null) {
   const managed = new Map();
   const textures = createTextureCache();
+  const meshes = createMeshCache();
   let nextId = 0;
   const definitions = sceneOperations(limits);
 
@@ -84,60 +86,81 @@ export function registerScene(registry, scene, sampleTracking, limits, readMarke
     mesh.material.needsUpdate = true;
   }
 
-  function remove(id, { mesh, texture }) {
+  function requireTextureCoordinates(geometry, textureId) {
+    if (textureId && !geometry.hasAttribute('uv')) {
+      throw new OperationError('INVALID_PARAMETERS', 'A mesh requires UV coordinates to use a color texture.');
+    }
+  }
+
+  function remove(id, { mesh, texture, geometryAsset }) {
     mesh.removeFromParent();
-    mesh.geometry.dispose();
+    if (geometryAsset) geometryAsset.release();
+    else mesh.geometry.dispose();
     mesh.material.dispose();
     texture?.release();
     managed.delete(id);
   }
 
-  registry.registerDefinition(definitions.create, async ({ type, geometry, ...changes }, signal) => {
-      const build = primitive[type];
+  registry.registerDefinition(definitions.create, async ({ type, geometry, meshId, ...changes }, signal) => {
       const size = { ...geometryDefaults[type], ...geometry };
       if (type === 'cylinder' && size.radiusTop === 0 && size.radiusBottom === 0) {
         throw new OperationError('INVALID_PARAMETERS', 'At least one cylinder radius must be positive.');
       }
       const data = prepare(changes, {
-        type, geometry: size, position: [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
+        type, ...(meshId ? { meshId } : { geometry: size }), position: [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
         material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 }, visible: true,
       });
       if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
       const texture = data.material.textureId && textures.acquire(data.material.textureId);
+      const geometryAsset = meshId && meshes.acquire(meshId);
       try {
-        const map = texture ? await texture.ready : null;
+        const [map, uploadedGeometry] = await Promise.all([texture?.ready, geometryAsset?.ready]);
         signal?.throwIfAborted();
+        if (uploadedGeometry) requireTextureCoordinates(uploadedGeometry, data.material.textureId);
         if (managed.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
         data.id = `object-${++nextId}`;
-        const mesh = new THREE.Mesh(build(size), new THREE.MeshStandardMaterial({
+        const mesh = new THREE.Mesh(uploadedGeometry ?? primitive[type](size), new THREE.MeshStandardMaterial({
           side: type === 'plane' ? THREE.DoubleSide : THREE.FrontSide,
         }));
         apply(mesh, data);
-        setTexture(mesh, map);
+        setTexture(mesh, map ?? null);
         scene.add(mesh);
-        managed.set(data.id, { data, mesh, texture });
+        managed.set(data.id, { data, mesh, texture, geometryAsset });
         return data;
       } catch (error) {
+        geometryAsset?.release();
         texture?.release();
         throw error;
       }
     });
 
   registry.registerDefinition(definitions.update, async ({ id, ...changes }, signal) => {
-      prepare(changes, lookup(id).data);
+      const current = lookup(id).data;
+      if (changes.meshId && current.type !== 'mesh') {
+        throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
+      }
+      prepare(changes, current);
       let target = changes.position;
       if (target && !Array.isArray(target)) target = await resolve(target, signal);
       const textureId = changes.material?.textureId;
       let texture = textureId ? textures.acquire(textureId) : undefined;
+      let geometryAsset = changes.meshId ? meshes.acquire(changes.meshId) : undefined;
       try {
-        const map = texture ? await texture.ready : null;
+        const [map, geometry] = await Promise.all([texture?.ready, geometryAsset?.ready]);
         signal?.throwIfAborted();
         const entry = lookup(id);
         const patch = target ? { ...changes, position: target } : changes;
         const data = prepare(patch, entry.data);
+        if (data.type === 'mesh') requireTextureCoordinates(geometry ?? entry.mesh.geometry, data.material.textureId);
         apply(entry.mesh, data);
+        if (geometryAsset) {
+          entry.mesh.geometry = geometry;
+          entry.geometryAsset.release();
+          entry.geometryAsset = geometryAsset;
+          geometryAsset = undefined;
+        }
         if (textureId !== undefined) {
-          setTexture(entry.mesh, map);
+          setTexture(entry.mesh, map ?? null);
           entry.texture?.release();
           entry.texture = texture;
           texture = undefined;
@@ -145,6 +168,7 @@ export function registerScene(registry, scene, sampleTracking, limits, readMarke
         entry.data = data;
         return data;
       } finally {
+        geometryAsset?.release();
         texture?.release();
       }
     });

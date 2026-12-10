@@ -6,6 +6,7 @@ import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
 import { watchTranscript } from './transcript.js';
 import { createScreenshots } from './screenshots.js';
+import { handleMesh } from './meshes.js';
 import { serveTexture } from './textures.js';
 import { createApi } from './api.js';
 
@@ -54,6 +55,10 @@ async function handle(request, response) {
   }
   if (path.startsWith('/screenshot/')) {
     await screenshots.upload(request, response, path.slice('/screenshot/'.length));
+    return;
+  }
+  if (path === '/mesh/uploads' || path.startsWith('/mesh/uploads/')) {
+    await handleMesh(request, response, path === '/mesh/uploads' ? undefined : path.slice('/mesh/uploads/'.length));
     return;
   }
   if (path.startsWith('/assets/')) {

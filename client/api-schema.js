@@ -1,6 +1,7 @@
 import { object } from './operations.js';
 
 export const textureIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+export const meshIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 
 export const devices = ['headset', 'leftController', 'rightController'];
@@ -40,18 +41,25 @@ export function sceneOperations(limits) {
   };
   const id = { type: 'string', maxLength: 64 };
   const byId = object({ id }, ['id']);
-  const descriptor = { oneOf: Object.keys(geometryDefaults).map(type => object({
-    ...transforms, id, type: { enum: [type] }, geometry: dimensions(type, true),
-    position, material: object(materialProperties, Object.keys(material)),
-  }, ['id', 'type', 'geometry', 'position', 'rotation', 'scale', 'material', 'visible'])) };
+  const mesh = { type: { enum: ['mesh'] }, meshId: meshIdSchema };
+  const describeObject = shape => object({
+    ...transforms, id, ...shape, position, material: object(materialProperties, Object.keys(material)),
+  }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
+  const descriptor = { oneOf: [
+    ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: dimensions(type, true) })),
+    describeObject(mesh),
+  ] };
 
   return {
-    create: operation('scene.create', 'Create a managed box, sphere, cylinder, cone or plane. Omitted dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.textureId to a texture.list ID to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    { oneOf: Object.keys(geometryDefaults).map(type => object({
-      ...transforms, type: { enum: [type] }, geometry: dimensions(type),
-    }, ['type'])) }, descriptor),
-    update: operation('scene.update', 'Patch a managed object by ID. Omitted fields and material fields retain their values. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    object({ id, ...transforms }, ['id']), descriptor),
+    create: operation('scene.create', 'Create a managed box, sphere, cylinder, cone, plane or mesh. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.textureId to a texture.list ID to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    { oneOf: [
+      ...Object.keys(geometryDefaults).map(type => object({
+        ...transforms, type: { enum: [type] }, geometry: dimensions(type),
+      }, ['type'])),
+      object({ ...transforms, ...mesh }, ['type', 'meshId']),
+    ] }, descriptor),
+    update: operation('scene.update', 'Patch a managed object by ID. Set meshId to replace a mesh object’s geometry. Omitted fields and material fields retain their values. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    object({ id, ...transforms, meshId: meshIdSchema }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed object by public ID.', byId, descriptor),
     list: operation('scene.list', 'List all managed objects with their public IDs and absolute world transforms.',
     object(), { type: 'array', items: descriptor }),

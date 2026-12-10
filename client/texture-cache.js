@@ -1,4 +1,5 @@
 import { SRGBColorSpace, Texture } from 'three';
+import { createResourceCache } from './resource-cache.js';
 import { OperationError } from './operations.js';
 
 async function loadTexture(id, signal) {
@@ -21,29 +22,8 @@ async function loadTexture(id, signal) {
 }
 
 export function createTextureCache() {
-  const textures = new Map();
-  return {
-    acquire(id) {
-      let entry = textures.get(id);
-      if (!entry) {
-        const controller = new AbortController();
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-        entry = { users: 0, controller, ready: loadTexture(id, signal) };
-        textures.set(id, entry);
-      }
-      entry.users++;
-      return {
-        ready: entry.ready,
-        release() {
-          if (--entry.users !== 0) return;
-          textures.delete(id);
-          entry.controller.abort();
-          entry.ready.then(texture => {
-            texture.dispose();
-            texture.image.close();
-          }, () => {});
-        },
-      };
-    },
-  };
+  return createResourceCache(loadTexture, texture => {
+    texture.dispose();
+    texture.image.close();
+  });
 }

@@ -139,20 +139,11 @@ export async function readRequest(request, response, maxBytes) {
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return reject(415, 'UNSUPPORTED_CONTENT_TYPE', 'Use application/json.');
   }
-  const chunks = [];
-  let length = 0;
-  // Leave the socket open long enough to send a structured 413 before closing it.
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    length += chunk.length;
-    if (length > maxBytes) {
-      response.setHeader('Connection', 'close');
-      return reject(413, 'PAYLOAD_TOO_LARGE', 'The request body exceeds the configured limit.');
-    }
-    chunks.push(chunk);
-  }
+  const bytes = await readBody(request, response, maxBytes);
+  if (!bytes) return null;
   let data;
   try {
-    data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    data = JSON.parse(bytes.toString('utf8'));
   } catch {
     return reject(400, 'INVALID_REQUEST', 'The request body must be valid JSON.');
   }
@@ -163,4 +154,20 @@ export async function readRequest(request, response, maxBytes) {
     return reject(400, 'INVALID_REQUEST', 'Send an operation name and optional params object.');
   }
   return data;
+}
+
+export async function readBody(request, response, maxBytes) {
+  const chunks = [];
+  let length = 0;
+  // Leave the socket open long enough to send a structured 413 before closing it.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > maxBytes) {
+      response.setHeader('Connection', 'close');
+      sendJson(response, 413, failure(null, 'PAYLOAD_TOO_LARGE', 'The request body exceeds the configured limit.'));
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
 }
