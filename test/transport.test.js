@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { ExtrudeGeometry, Scene, Shape } from 'three';
+import { instanceBytes, unpackInstances } from '../client/instance-format.js';
 import { createSceneRenderer } from '../client/scene.js';
 
 function archBytes(halfWidth, includeAttributes = true) {
@@ -222,7 +223,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
+    'api.describe', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
+    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
     'player.getPose', 'player.getMarkedPosition', 'diagnostics.capture', 'diagnostics.captureStatus',
     'texture.upload', 'texture.list', 'mesh.list',
   ]);
@@ -378,4 +380,165 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const concurrent = await Promise.all([call('scene.create', { type: 'box' }), call('scene.create', { type: 'sphere' })]);
   assert.deepEqual(concurrent.map(({ result }) => result.id).sort(), ['object-3', 'object-4']);
   assert.equal((await call('scene.list')).result.length, 2);
+
+  await t.test('instance batches share assets, synchronize incrementally and restore at scale', async () => {
+    const uploaded = await fetch(base + '/mesh/uploads', {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: archBytes(0.5),
+    });
+    const { result: { meshId } } = await uploaded.json();
+    const { result: ordinary } = await call('scene.create', { type: 'mesh', meshId });
+    const { result: chairs } = await call('instances.create', { name: 'Chairs', meshId, instances: [{}] });
+    const id = chairs.id;
+    const wsEndpoint = () => base.replace('http:', 'ws:') + '/live?version=' + version;
+    async function connect() {
+      const { token } = await (await bootstrap(version)).json();
+      const socket = new WebSocket(wsEndpoint(), token, { origin: base });
+      const queued = [];
+      let receive;
+      socket.on('message', (data, binary) => {
+        const frame = binary ? data : JSON.parse(data);
+        if (receive) {
+          const resolve = receive;
+          receive = undefined;
+          resolve(frame);
+        } else queued.push(frame);
+      });
+      t.after(() => socket.terminate());
+      return {
+        next: async () => queued.length ? queued.shift() : new Promise(resolve => { receive = resolve; }),
+        async close() {
+          const done = once(socket, 'close');
+          socket.close();
+          await done;
+        },
+      };
+    }
+
+    const previousFetch = globalThis.fetch;
+    const rendered = new Scene();
+    const render = createSceneRenderer(rendered);
+    globalThis.fetch = (url, options) => previousFetch(new URL(url, base), options);
+    try {
+      let viewer = await connect();
+      await render(await viewer.next());
+      const bulk = (body, headers = {}) => fetch(base + `/instances/${id}/transforms`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', ...headers }, body,
+      });
+      function packed(count, row, step = 1, start = 0) {
+        const bytes = Buffer.alloc(count * 40);
+        for (let i = 0; i < count; i++) {
+          bytes.writeFloatLE(start + i * step, i * 40);
+          bytes.writeFloatLE(row, i * 40 + 8);
+          for (const offset of [24, 28, 32, 36]) bytes.writeFloatLE(1, i * 40 + offset);
+        }
+        return bytes;
+      }
+      async function renderDelta(count) {
+        const message = await viewer.next();
+        assert.equal(message.type, 'scene.instances');
+        assert.equal(message.id, id);
+        assert.equal(message.binaryBytes, count * instanceBytes);
+        const bytes = await viewer.next();
+        assert.equal(bytes.length, count * instanceBytes);
+        await render({ ...message, instances: bytes });
+        return bytes;
+      }
+
+      await renderDelta(1);
+      assert.equal((await bulk(packed(1, 0), { Origin: base })).status, 403);
+      assert.equal((await bulk(Buffer.alloc(41))).status, 400);
+      const corrupt = packed(2, 0);
+      corrupt.writeFloatLE(NaN, 40);
+      assert.equal((await bulk(corrupt)).status, 400);
+      assert.deepEqual((await (await bulk(packed(9, 0, 1, 1))).json()).result,
+        { id, instanceCount: 10, firstId: 2, lastId: 10 });
+      await renderDelta(9);
+      assert.deepEqual((await call('instances.add', { id, instances: [{ position: [0, 0, -2] }, { position: [1, 0, -2] }] })).result,
+        { id, instanceCount: 12, firstId: 11, lastId: 12 });
+      await renderDelta(2);
+      assert.deepEqual((await (await bulk(packed(6, -2, 1, 2))).json()).result,
+        { id, instanceCount: 18, firstId: 13, lastId: 18 });
+      await renderDelta(6);
+      const collectionMesh = rendered.children.find(child => child.isInstancedMesh);
+      const regularMesh = rendered.children.find(child => child.geometry === collectionMesh.geometry && !child.isInstancedMesh);
+      assert.ok(regularMesh);
+      assert.equal(collectionMesh.count, 18);
+      assert.deepEqual((await call('instances.get', { id, offset: 10, limit: 1 })).result.instances[0].position, [0, 0, -2]);
+      assert.equal((await call('instances.update', { id, instances: [{ id: 3, rotation: [0, 1, 0, 0] }] })).success, true);
+      assert.deepEqual([...unpackInstances(await renderDelta(1))][0][1].rotation, [0, 1, 0, 0]);
+      assert.equal(rendered.children.includes(collectionMesh), true);
+      assert.equal((await call('instances.remove', { id, instanceIds: [3, 15, 16, 17, 18] })).result.instanceCount, 13);
+      await render(await viewer.next());
+      assert.equal(collectionMesh.count, 13);
+      assert.equal((await call('instances.get', { id, instanceIds: [3] })).error.code, 'INSTANCE_NOT_FOUND');
+      const sceneDir = join(checkout, 'scene-data');
+      const instancesDir = join(sceneDir, 'instances');
+      const beforeMove = await readdir(instancesDir);
+      const position = [0, 0, -2];
+      assert.equal((await call('scene.update', { id, position })).success, true);
+      const moved = await viewer.next();
+      assert.equal(moved.binaryBytes, undefined);
+      await render(moved);
+      assert.deepEqual(collectionMesh.position.toArray(), position);
+      assert.deepEqual(await readdir(instancesDir), beforeMove);
+
+      assert.equal((await bulk(packed(100000, 0))).status, 409);
+      assert.deepEqual((await (await bulk(packed(99987, 1, 0.01))).json()).result,
+        { id, instanceCount: 100000, firstId: 19, lastId: 100005 });
+      await renderDelta(99987);
+      const largeMesh = rendered.children.find(child => child.isInstancedMesh);
+      assert.equal(largeMesh.count, 100000);
+      assert.equal(largeMesh.geometry, regularMesh.geometry);
+      assert.equal(largeMesh.material, collectionMesh.material);
+      const manifest = await readFile(join(sceneDir, 'scene.json'), 'utf8');
+      assert.ok(manifest.length < 2000);
+      assert.equal((await readdir(instancesDir)).length, 1);
+      const asset = JSON.parse(manifest).instanceAssets[id].file;
+      assert.equal((await readFile(join(instancesDir, asset))).length, 4400000);
+      assert.deepEqual(Object.keys((await call('instances.get', { id })).result), ['collection']);
+      assert.equal((await call('scene.list')).result.find(object => object.id === id).instanceCount, 100000);
+
+      await viewer.close();
+      await stopBridge();
+      const oldUploads = join(checkout, 'uploads');
+      await rename(join(sceneDir, 'textures'), oldUploads);
+      await rename(join(sceneDir, 'meshes'), join(oldUploads, 'meshes'));
+      await rename(join(instancesDir, asset), join(sceneDir, asset));
+      base = await startBridge();
+      assert.deepEqual((await call('texture.list')).result, [wood]);
+      assert.deepEqual(Buffer.from(await (await fetch(base + '/assets/' + wood.id)).arrayBuffer()), woodPng);
+      assert.equal((await call('mesh.list')).result.length, 3);
+      assert.deepEqual(Buffer.from(await (await fetch(base + '/mesh/uploads/' + meshId)).arrayBuffer()), archBytes(0.5));
+      assert.deepEqual(await readdir(instancesDir), [asset]);
+      await assert.rejects(readFile(join(sceneDir, asset)), { code: 'ENOENT' });
+      await assert.rejects(readFile(join(oldUploads, wood.id, 'image')), { code: 'ENOENT' });
+      await assert.rejects(readFile(join(oldUploads, 'meshes', meshId, 'mesh.bin')), { code: 'ENOENT' });
+      viewer = await connect();
+      await render(await viewer.next());
+      await renderDelta(100000);
+      assert.equal(rendered.children.find(child => child.isInstancedMesh).count, 100000);
+      assert.equal((await call('instances.get', { id, instanceIds: [100005] })).result.instances[0].id, 100005);
+      assert.equal((await call('scene.delete', { id })).success, true);
+      await render(await viewer.next());
+      assert.equal(rendered.children.some(child => child.isInstancedMesh), false);
+      assert.equal(rendered.children.includes(regularMesh), true);
+      assert.equal((await call('scene.get', { id: ordinary.id })).result.meshId, meshId);
+      assert.deepEqual(await readdir(instancesDir), []);
+      await viewer.close();
+      await stopBridge();
+      await rename(sceneDir, join(checkout, 'scene-backup'));
+      base = await startBridge();
+      for (const operation of ['scene.list', 'mesh.list', 'texture.list']) {
+        assert.deepEqual((await call(operation)).result, []);
+      }
+      assert.deepEqual(await readFile(saved.path), png);
+      await stopBridge();
+      await rename(join(checkout, 'scene-backup'), sceneDir);
+      base = await startBridge();
+      assert.equal((await call('scene.get', { id: ordinary.id })).result.meshId, meshId);
+      assert.deepEqual((await call('texture.list')).result, [wood]);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
 });

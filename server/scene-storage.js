@@ -1,0 +1,105 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { sceneOperations } from '../client/api-schema.js';
+import { instanceBytes, maxInstanceCount, packInstances, unpackInstances } from '../client/instance-format.js';
+import { invalid } from '../client/operations.js';
+
+import { join } from 'node:path';
+import { instanceDirectory, instanceFilename, sceneDirectory } from './scene-paths.js';
+
+const file = join(sceneDirectory, 'scene.json');
+const definitions = sceneOperations({ maxDimension: 1000, maxScale: 1000 });
+const rowSchema = definitions.getInstances.response.properties.instances.items;
+const binaryUrl = name => join(instanceDirectory, name);
+
+export async function openSceneStorage() {
+  let assets = new Map();
+  const initial = await load();
+
+  async function load() {
+    let bytes;
+    try {
+      bytes = await readFile(file, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return { nextId: 0, objects: [], collections: new Map() };
+      throw error;
+    }
+    try {
+      const { format, nextId, objects, instanceAssets = {} } = JSON.parse(bytes);
+      if (![1, 2].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
+          invalid(objects, definitions.list.response) ||
+          new Set(objects.map(object => object.id)).size !== objects.length ||
+          objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
+        throw new Error('Invalid saved scene contents.');
+      }
+      const collections = new Map();
+      let total = 0;
+      for (const { id, type, instanceCount } of objects) {
+        if (type !== 'instanced') continue;
+        total += instanceCount;
+        const asset = instanceAssets[id];
+        if (format !== 2 || total > maxInstanceCount || !asset || !Number.isInteger(asset.nextId) ||
+            asset.nextId < instanceCount || asset.nextId > 0xffffffff ||
+            !instanceFilename.test(asset.file)) {
+          throw new Error('Invalid saved instance metadata.');
+        }
+        const url = binaryUrl(asset.file);
+        if ((await stat(url)).size !== instanceCount * instanceBytes) throw new Error('Invalid instance asset size.');
+        const rows = new Map();
+        let previousId = 0;
+        for (const [instanceId, transform] of unpackInstances(await readFile(url))) {
+          if (instanceId <= previousId || instanceId > asset.nextId ||
+              invalid({ id: instanceId, ...transform }, rowSchema) ||
+              Math.abs(Math.hypot(...transform.rotation) - 1) > 0.001) {
+            throw new Error('Invalid saved instance transform.');
+          }
+          rows.set(instanceId, transform);
+          previousId = instanceId;
+        }
+        if (rows.size !== instanceCount) throw new Error('Invalid instance count.');
+        const collection = { nextId: asset.nextId, rows };
+        collections.set(id, collection);
+        assets.set(id, { ...asset, collection });
+      }
+      return { nextId, objects, collections };
+    } catch (error) {
+      throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
+    }
+  }
+
+  async function save({ objects, nextId, collections }, signal) {
+    const temporary = join(sceneDirectory, `scene-${randomUUID()}.tmp`);
+    const nextAssets = new Map();
+    const staged = [];
+    let committed = false;
+    try {
+      await mkdir(sceneDirectory, { recursive: true });
+      if (collections.size) await mkdir(instanceDirectory, { recursive: true });
+      for (const [id, collection] of collections) {
+        const existing = assets.get(id);
+        if (existing?.collection === collection) {
+          nextAssets.set(id, existing);
+          continue;
+        }
+        const name = `instances-${randomUUID()}.bin`;
+        const url = binaryUrl(name);
+        staged.push(url);
+        await writeFile(url, packInstances(collection.rows), { flag: 'wx', signal });
+        nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
+      }
+      const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
+      await writeFile(temporary, JSON.stringify({ format: 2, objects, nextId, instanceAssets }), { flag: 'wx', signal });
+      signal?.throwIfAborted();
+      await rename(temporary, file);
+      committed = true;
+      const obsolete = [...assets].filter(([id, asset]) => nextAssets.get(id) !== asset);
+      assets = nextAssets;
+      await Promise.all(obsolete.map(([, asset]) => rm(binaryUrl(asset.file), { force: true }).catch(() => {})));
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+      if (!committed) await Promise.all(staged.map(url => rm(url, { force: true }).catch(() => {})));
+    }
+  }
+
+  return { initial, save };
+}

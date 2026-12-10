@@ -2,13 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { textureDirectory as directory } from './scene-paths.js';
 import { object } from '../client/operations.js';
 import { textureIdSchema } from '../client/api-schema.js';
 import { failure } from '../client/protocol.js';
 import { sendJson } from './transport.js';
 
-const directory = fileURLToPath(new URL('../uploads/', import.meta.url));
 const maxBytes = 8 * 1024 * 1024;
 const maxDimension = 2048;
 const validId = new RegExp(textureIdSchema.pattern);

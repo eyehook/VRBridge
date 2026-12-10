@@ -1,52 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { Quaternion, Vector3 } from 'three';
 import { geometryDefaults, markOperation, poseOperation, sceneOperations } from '../client/api-schema.js';
 import { createRegistry, invalid, OperationError } from '../client/operations.js';
+import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
+import { openSceneStorage } from './scene-storage.js';
+import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshMetadata } from './meshes.js';
 import { readTextureMetadata } from './textures.js';
 
-const directory = new URL('../scene-data/', import.meta.url);
-const file = new URL('scene.json', directory);
-const savedSceneSchema = sceneOperations({ maxDimension: 1000, maxScale: 1000 }).list.response;
-
-async function loadScene() {
-  let bytes;
-  try {
-    bytes = await readFile(file, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return { nextId: 0, objects: [] };
-    throw error;
-  }
-  try {
-    const { format, nextId, objects } = JSON.parse(bytes);
-    if (format !== 1 || !Number.isSafeInteger(nextId) || nextId < 0 || invalid(objects, savedSceneSchema) ||
-        new Set(objects.map(object => object.id)).size !== objects.length ||
-        objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
-      throw new Error('Invalid saved scene contents.');
-    }
-    return { nextId, objects };
-  } catch (error) {
-    throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
-  }
-}
-
-async function saveScene(state, signal) {
-  const temporary = new URL(`scene-${randomUUID()}.tmp`, directory);
-  try {
-    await mkdir(directory, { recursive: true });
-    await writeFile(temporary, JSON.stringify({ format: 1, ...state }), { flag: 'wx', signal });
-    signal?.throwIfAborted();
-    await rename(temporary, file);
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-  }
-}
-
 export async function openScene(limits, transport) {
+  const { initial, save } = await openSceneStorage();
   return createSceneState(limits, {
-    initial: await loadScene(), save: saveScene,
-    publish: transport.publishScene, queryViewer: transport.execute,
+    initial, save, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, textureMetadata: readTextureMetadata,
   });
 }
@@ -75,6 +40,7 @@ export function createSceneState(limits, {
 }) {
   let { nextId } = initial;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
+  let collections = initial.collections ?? new Map();
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
@@ -84,6 +50,13 @@ export function createSceneState(limits, {
     const object = objects.get(id);
     if (!object) throw new OperationError('OBJECT_NOT_FOUND', 'No managed object has that ID. Use scene.list to find IDs.');
     return object;
+  }
+
+  function lookupCollection(id) {
+    lookup(id);
+    const collection = collections.get(id);
+    if (!collection) throw new OperationError('OBJECT_NOT_FOUND', 'That object is not an instance collection.');
+    return collection;
   }
 
   async function resolve(target, signal) {
@@ -120,12 +93,13 @@ export function createSceneState(limits, {
     }
   }
 
-  async function commit(nextObjects, nextCounter, change, signal) {
+  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary) {
     signal?.throwIfAborted();
-    await save({ objects: [...nextObjects.values()], nextId: nextCounter }, signal);
+    await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections }, signal);
     objects = nextObjects;
     nextId = nextCounter;
-    publish(change);
+    collections = nextCollections;
+    publish(change, binary);
   }
 
   function mutate(definition, handler) {
@@ -139,7 +113,7 @@ export function createSceneState(limits, {
     });
   }
 
-  mutate(definitions.create, async ({ type, geometry, meshId, ...changes }, signal) => {
+  async function create({ type, geometry, meshId, instances, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
     if (type === 'cylinder' && size.radiusTop === 0 && size.radiusBottom === 0) {
       throw new OperationError('INVALID_PARAMETERS', 'At least one cylinder radius must be positive.');
@@ -148,18 +122,108 @@ export function createSceneState(limits, {
     const counter = nextId + 1;
     const data = prepare(changes, {
       id: `object-${counter}`, type, ...(meshId ? { meshId } : { geometry: size }),
-      position: [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
+      position: type === 'instanced' ? [0, 0, 0] : [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
       material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 }, visible: true,
     });
     await validateAssets(data);
     if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
-    await commit(new Map(objects).set(data.id, data), counter, { type: 'scene.upsert', object: data }, signal);
+    let nextCollections = collections;
+    let binary;
+    if (type === 'instanced') {
+      checkCapacity(instances.length);
+      const rows = new Map(instances.map((instance, index) => [index + 1, prepareInstance(instance)]));
+      data.instanceCount = rows.size;
+      nextCollections = new Map(collections).set(data.id, { nextId: rows.size, rows });
+      if (rows.size) binary = packInstances(rows);
+    }
+    await commit(new Map(objects).set(data.id, data), counter, { type: 'scene.upsert', object: data },
+      signal, nextCollections, binary);
     return data;
+  }
+  mutate(definitions.create, create);
+  mutate(definitions.createInstances, ({ instances = [], ...params }, signal) =>
+    create({ ...params, type: 'instanced', instances }, signal));
+
+  function checkCapacity(added, lastId = 0) {
+    let total = 0;
+    for (const { rows } of collections.values()) total += rows.size;
+    if (added && (total + added > (limits.maxInstances ?? 100000) || lastId + added > 0xffffffff)) {
+      throw new OperationError('INSTANCE_LIMIT', 'The scene instance limit or collection ID limit has been reached.');
+    }
+  }
+
+  async function saveInstances(id, collection, change, signal, binary) {
+    const object = { ...lookup(id), instanceCount: collection.rows.size };
+    await commit(new Map(objects).set(id, object), nextId, { type: 'scene.instances', id, ...change },
+      signal, new Map(collections).set(id, collection), binary);
+    return { id, instanceCount: object.instanceCount };
+  }
+
+  async function addInstances(id, instances, count, signal, schema) {
+    const current = lookupCollection(id);
+    checkCapacity(count, current.nextId);
+    const rows = new Map(current.rows);
+    const added = new Map();
+    let lastId = current.nextId;
+    for (const instance of instances) {
+      const error = schema && invalid(instance, schema, `transforms[${added.size}]`);
+      if (error) throw new OperationError('INVALID_PARAMETERS', error);
+      const transform = prepareInstance(instance);
+      rows.set(++lastId, transform);
+      added.set(lastId, transform);
+    }
+    const result = await saveInstances(id, { rows, nextId: lastId }, {}, signal, packInstances(added));
+    return { ...result, firstId: current.nextId + 1, lastId };
+  }
+  mutate(definitions.addInstances, ({ id, instances }, signal) => addInstances(id, instances, instances.length, signal));
+
+  const packedOperation = 'instances.addPacked';
+  mutate({ name: packedOperation, parameters: {} }, ({ id, bytes }, signal) => {
+    const count = bytes.byteLength / transformBytes;
+    if (!Number.isInteger(count) || count < 1) {
+      throw new OperationError('INVALID_PARAMETERS', 'Send one or more 40-byte transform records.');
+    }
+    return addInstances(id, unpackTransforms(bytes), count, signal, definitions.addInstances.parameters.properties.instances.items);
+  });
+
+  mutate(definitions.updateInstances, async ({ id, instances }, signal) => {
+    const current = lookupCollection(id);
+    const found = selectInstances(current.rows, instances.map(instance => instance.id));
+    const rows = new Map(current.rows);
+    const updated = new Map();
+    for (const { id: instanceId, ...changes } of instances) {
+      const transform = prepareInstance(changes, found.get(instanceId));
+      rows.set(instanceId, transform);
+      updated.set(instanceId, transform);
+    }
+    return saveInstances(id, { ...current, rows }, {}, signal, packInstances(updated));
+  });
+
+  mutate(definitions.removeInstances, async ({ id, instanceIds }, signal) => {
+    const current = lookupCollection(id);
+    selectInstances(current.rows, instanceIds);
+    const rows = new Map(current.rows);
+    for (const instanceId of instanceIds) rows.delete(instanceId);
+    return saveInstances(id, { ...current, rows }, { removed: instanceIds }, signal);
+  });
+
+  registry.registerDefinition(definitions.getInstances, ({ id, instanceIds, offset = 0, limit }) => {
+    const { rows } = lookupCollection(id);
+    const collection = lookup(id);
+    if (!instanceIds && limit === undefined) return { collection };
+    const entries = instanceIds ? selectInstances(rows, instanceIds) : rows;
+    const instances = [];
+    for (const [instanceId, transform] of entries) {
+      if (offset-- > 0) continue;
+      instances.push({ id: instanceId, ...transform });
+      if (instances.length === limit) break;
+    }
+    return { collection, instances };
   });
 
   mutate(definitions.update, async ({ id, ...changes }, signal) => {
     const previous = lookup(id);
-    if (changes.meshId && previous.type !== 'mesh') {
+    if (changes.meshId && !previous.meshId) {
       throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
     }
     const data = prepare(changes, previous);
@@ -175,18 +239,28 @@ export function createSceneState(limits, {
     lookup(id);
     const next = new Map(objects);
     next.delete(id);
-    await commit(next, nextId, { type: 'scene.delete', id }, signal);
+    const nextCollections = new Map(collections);
+    nextCollections.delete(id);
+    await commit(next, nextId, { type: 'scene.delete', id }, signal, nextCollections);
     return { id, deleted: true };
   });
   mutate(definitions.clear, async (_, signal) => {
     const removed = objects.size;
-    await commit(new Map(), nextId, { type: 'scene.clear' }, signal);
+    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map());
     return { removed };
   });
 
   return {
     operations,
-    snapshot: () => ({ type: 'scene.snapshot', objects: [...objects.values()] }),
+    *snapshot() {
+      yield [{ type: 'scene.snapshot', objects: [...objects.values()] }];
+      for (const [id, { rows }] of collections) {
+        if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];
+      }
+    },
+    addPacked(id, bytes, signal) {
+      return registry.dispatch({ requestId: randomUUID(), operation: packedOperation, params: { id, bytes } }, signal);
+    },
     execute(operation, params, signal) {
       return registry.dispatch({ requestId: randomUUID(), operation, params }, signal);
     },

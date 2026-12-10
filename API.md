@@ -10,6 +10,7 @@ Send requests to the loopback URL printed by the launcher. The default is `http:
 | `GET /assets/<id>` | Serves the raw PNG or JPEG bytes for a registered texture. |
 | `POST /mesh/uploads` | Registers raw VRBM mesh bytes and returns a reusable `meshId`. |
 | `GET /mesh/uploads/<meshId>` | Downloads the original bytes of a registered mesh. |
+| `POST /instances/<id>/transforms` | Appends packed binary transforms to an instance collection. |
 
 ## Operation protocol
 
@@ -48,14 +49,14 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 
 ## Scene operations
 
-The server owns one scene and saves it in the Git-ignored `scene-data/scene.json`. Reads, deletion, clearing, and edits with absolute positions work without a connected viewer. Device- and mark-relative edits query the active viewer once and save the resulting world position.
+The server owns one scene and saves its metadata, instance transforms, meshes, and textures in the Git-ignored `scene-data/` directory. Reads, deletion, clearing, and edits with absolute positions work without a connected viewer. Device- and mark-relative edits query the active viewer once and save the resulting world position.
 
 A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
 | Operation | Parameters and result |
 | --- | --- |
 | `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `material`, and `visible`. Returns the complete object. |
-| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `meshId` to replace a mesh object’s geometry. Returns the complete object. |
+| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `meshId` to replace a mesh object or instance collection’s geometry. Returns the complete object. |
 | `scene.get` | Takes `id` and returns the complete object. |
 | `scene.list` | Returns an array of all managed objects. |
 | `scene.delete` | Takes `id`, removes the object from the saved scene, and returns `{id, deleted: true}`. |
@@ -86,7 +87,7 @@ Both catalog operations use `POST /execute` and work while the browser is discon
 
 | Operation | Parameters and result |
 | --- | --- |
-| `texture.upload` | Takes a `name` and an absolute Mac file `path`. Copies the image into the Git-ignored `uploads/` directory and returns `id`, `name`, `mimeType`, `width`, and `height`. |
+| `texture.upload` | Takes a `name` and an absolute Mac file `path`. Copies the image into `scene-data/textures/` and returns `id`, `name`, `mimeType`, `width`, and `height`. |
 | `texture.list` | Takes no parameters. Returns all registered textures, including unused textures, sorted by name. |
 
 Names are unique regardless of case. Use PNG or JPEG images up to 8 MiB and 2048 pixels per side. The catalog and image copies persist across server restarts. The source file can be moved or removed after upload.
@@ -128,7 +129,7 @@ Send a binary file from the Mac using the loopback URL.
 curl -sS -H 'Content-Type: application/octet-stream' --data-binary @arch.vrbm http://localhost:8080/mesh/uploads
 ```
 
-The operation envelope returns `result.meshId`, `vertexCount`, `triangleCount`, `hasNormals`, and `hasUvs`. Identical bytes produce the same SHA-256 ID. Uploads are stored under `uploads/meshes/` and survive restarts. Call `mesh.list` via `POST /execute` to list registered meshes, including unused ones.
+The operation envelope returns `result.meshId`, `vertexCount`, `triangleCount`, `hasNormals`, and `hasUvs`. Identical bytes produce the same SHA-256 ID. Uploads are stored under `scene-data/meshes/` and survive restarts. Call `mesh.list` via `POST /execute` to list registered meshes, including unused ones.
 
 Use the ID with `scene.create` to place an independent instance, or with `scene.update` to replace the geometry of an existing mesh object.
 
@@ -164,3 +165,38 @@ Immediately after the header, write these contiguous arrays in order with no pad
 4. Three uint32 vertex indices per triangle. Indices are zero-based and must refer to declared vertices. Use counterclockwise winding as viewed from the front.
 
 The maximum upload is 3,297,168 bytes. Binary requests use a separate limit from JSON commands.
+
+## Explicit mesh instancing
+
+Use `instances.create` with a registered `meshId` and optional `name`, `position`, `rotation`, `scale`, `material`, `visible`, and `instances`. The collection starts at the world origin by default and uses the same material fields as `scene.create`. Each instance uses that mesh and material. Ordinary mesh objects can use the same uploaded mesh and texture IDs. Deleting scene objects leaves uploaded assets available for reuse.
+
+Each instance accepts a local `position` in meters, a unit `rotation` quaternion in `[x,y,z,w]` order, and a positive `scale`. Omitted values default to the identity transform when creating or appending. Instance IDs are positive integers scoped to the collection. Assignment begins at 1 and proceeds in input order. The bridge preserves IDs across deletion of other instances, reconnects, and restarts. It never reuses a removed ID within the same collection.
+
+| Operation | Parameters and result |
+| --- | --- |
+| `instances.create` | Requires `meshId`. Returns the managed collection descriptor with `type: "instanced"` and `instanceCount`. |
+| `instances.add` | Requires collection `id` and an `instances` array of local transforms. Returns `id`, `instanceCount`, and the inclusive `firstId` and `lastId` of the assigned range. |
+| `instances.update` | Requires collection `id` and an `instances` array of patches, each with its own numeric `id`. Omitted fields keep their values. Returns the collection ID and count. |
+| `instances.remove` | Requires collection `id` and an `instanceIds` array. Returns the collection ID and remaining count. |
+| `instances.get` | Requires collection `id`. Returns `collection` metadata. Pass `instanceIds` to read selected transforms, or `limit` and optional zero-based `offset` to page through surviving instances in insertion order. Each read returns up to 256 requested transforms. |
+
+Use `scene.list` or `scene.get` for compact metadata. Use `scene.update` for the world transform, mesh, material, name, or visibility of the entire collection, and `scene.delete` to remove it. `scene.clear` includes collections. Individual transforms are always collection-local and use Float32 precision. Treat batches as a unit. Invalid transforms, unknown IDs, and duplicate IDs in mutation batches cause the whole batch to fail.
+
+Example calls to `POST /execute`:
+
+```json
+{"operation":"instances.create","params":{"name":"Chairs","meshId":"<uploaded mesh ID>","instances":[{},{"position":[1,0,0]}]}}
+{"operation":"instances.add","params":{"id":"object-1","instances":[{"position":[0,0,-2]},{"position":[1,0,-2]}]}}
+{"operation":"instances.update","params":{"id":"object-1","instances":[{"id":3,"rotation":[0,1,0,0]}]}}
+{"operation":"scene.update","params":{"id":"object-1","position":[0,0,-2]}}
+```
+
+JSON mutation batches support up to 1,000 entries and the configured `/execute` request size still applies. For large appends, create an empty collection and submit a local binary upload. Use `application/octet-stream` with consecutive 40-byte little-endian records without a header. Each record contains ten Float32 values in this order: position XYZ, rotation XYZW, scale XYZ. The route assigns IDs and returns the same envelope as `instances.add`.
+
+```sh
+curl -sS -H 'Content-Type: application/octet-stream' --data-binary @transforms.bin http://localhost:8080/instances/object-1/transforms
+```
+
+The scene-wide instance limit defaults to 100,000. Set `VRBRIDGE_MAX_INSTANCES` to an integer from 1 to 1,000,000 to change it before launch. If a write loses its response, inspect the collection and its last page before retrying, since a successful retry of an append adds another batch.
+
+The scene manifest stores collection descriptors and binary asset references. The binary file adds a four-byte ID to each transform for 44 bytes per instance, or 4.4 MB for 100,000 instances. Binary transform files live under `scene-data/instances/`. Stop the bridge and back up the whole `scene-data/` directory to capture the scene and its asset library. A viewer reconnect receives a full snapshot. Subsequent instance edits send just the affected records or removed IDs. On disk, each batch that changes instance transforms writes a new binary file for the affected collection before replacing the manifest. Updating the overall collection transform leaves the instance file in place.

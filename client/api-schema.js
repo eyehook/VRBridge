@@ -42,15 +42,45 @@ export function sceneOperations(limits) {
   const id = { type: 'string', maxLength: 64 };
   const byId = object({ id }, ['id']);
   const mesh = { type: { enum: ['mesh'] }, meshId: meshIdSchema };
+  const count = { type: 'integer', minimum: 0, maximum: 1000000 };
+  const instanceId = { type: 'integer', minimum: 1, maximum: 0xffffffff };
+  const collection = { ...mesh, type: { enum: ['instanced'] }, instanceCount: count };
   const describeObject = shape => object({
     ...transforms, id, ...shape, position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
   const descriptor = { oneOf: [
     ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: dimensions(type, true) })),
     describeObject(mesh),
+    describeObject(collection),
   ] };
 
+  const collectionDescriptor = describeObject(collection);
+  const local = {
+    position: tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 }),
+    rotation, scale: tuple(3, { type: 'number', minimum: 2 ** -23, maximum: limits.maxScale }),
+  };
+  const batch = (items, maxItems = 1000) => ({ type: 'array', minItems: 1, maxItems, items });
+  const rows = batch(object(local));
+  const instance = object({ id: instanceId, ...local }, ['id', ...Object.keys(local)]);
+  const changes = object({ id, instanceCount: count }, ['id', 'instanceCount']);
+  const pagination = { type: 'integer', minimum: 0, maximum: 1000000 };
   return {
+    createInstances: operation('instances.create', 'Create a collection using an uploaded mesh and one shared material. Instance transforms are collection-local and default to identity. The collection position defaults to the world origin.',
+      object({ ...transforms, meshId: meshIdSchema, instances: rows }, ['meshId']), collectionDescriptor),
+    addInstances: operation('instances.add', 'Append a JSON batch of local transforms and return the assigned stable ID range, inclusive. For large batches, POST packed little-endian Float32 transforms (position, quaternion, scale) to /instances/<id>/transforms.',
+      object({ id, instances: rows }, ['id', 'instances']),
+      object({ id, instanceCount: count, firstId: instanceId, lastId: instanceId }, ['id', 'instanceCount', 'firstId', 'lastId'])),
+    updateInstances: operation('instances.update', 'Patch individual local transforms by stable ID.',
+      object({ id, instances: batch(object({ id: instanceId, ...local }, ['id'])) }, ['id', 'instances']), changes),
+    removeInstances: operation('instances.remove', 'Remove instances by stable ID.',
+      object({ id, instanceIds: batch(instanceId) }, ['id', 'instanceIds']), changes),
+    getInstances: operation('instances.get', 'Read collection metadata and a subset of transforms. Select by instanceIds or page in insertion order using offset and limit. With no selector, return metadata alone.',
+      { oneOf: [
+        byId,
+        object({ id, instanceIds: batch(instanceId, 256) }, ['id', 'instanceIds']),
+        object({ id, offset: pagination, limit: { type: 'integer', minimum: 1, maximum: 256 } }, ['id', 'limit']),
+      ] },
+      object({ collection: collectionDescriptor, instances: { type: 'array', items: instance } }, ['collection'])),
     create: operation('scene.create', 'Create a managed box, sphere, cylinder, cone, plane or mesh. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.textureId to a texture.list ID to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: [
       ...Object.keys(geometryDefaults).map(type => object({
@@ -58,7 +88,7 @@ export function sceneOperations(limits) {
       }, ['type'])),
       object({ ...transforms, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch a managed object by ID. Set meshId to replace a mesh object’s geometry. Omitted fields and material fields retain their values. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry. Omitted fields and material fields retain their values. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     object({ id, ...transforms, meshId: meshIdSchema }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed object by public ID.', byId, descriptor),
     list: operation('scene.list', 'List all managed objects with their public IDs and absolute world transforms.',

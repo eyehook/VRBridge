@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
+import { allocateInstances, applyInstances } from './instance-renderer.js';
+import { instanceBytes } from './instance-format.js';
+
 const primitive = {
   box: g => new THREE.BoxGeometry(g.width, g.height, g.depth),
   sphere: g => new THREE.SphereGeometry(g.radius, 24, 16),
@@ -47,6 +50,7 @@ export function createSceneRenderer(scene) {
     if (!entry) return;
     const { mesh, texture, geometryAsset } = entry;
     mesh.removeFromParent();
+    if (mesh.isInstancedMesh) mesh.dispose();
     if (geometryAsset) geometryAsset.release();
     else mesh.geometry.dispose();
     mesh.material.dispose();
@@ -71,6 +75,10 @@ export function createSceneRenderer(scene) {
       if (entry) {
         if (geometryAsset) {
           entry.mesh.geometry = uploadedGeometry;
+          if (entry.mesh.isInstancedMesh) {
+            entry.mesh.boundingSphere = null;
+            entry.mesh.boundingBox = null;
+          }
           entry.geometryAsset.release();
           entry.geometryAsset = geometryAsset;
         }
@@ -82,13 +90,19 @@ export function createSceneRenderer(scene) {
         apply(entry.mesh, data);
         entry.data = data;
       } else {
-        const mesh = new THREE.Mesh(uploadedGeometry ?? primitive[data.type](data.geometry), new THREE.MeshStandardMaterial({
+        const material = new THREE.MeshStandardMaterial({
           side: data.type === 'plane' ? THREE.DoubleSide : THREE.FrontSide,
-        }));
+        });
+        const instanced = data.type === 'instanced';
+        const mesh = instanced ? allocateInstances(uploadedGeometry, material, Math.max(1, data.instanceCount))
+          : new THREE.Mesh(uploadedGeometry ?? primitive[data.type](data.geometry), material);
         apply(mesh, data);
         setTexture(mesh, map ?? null);
         scene.add(mesh);
-        managed.set(data.id, { data, mesh, texture, geometryAsset });
+        managed.set(data.id, {
+          data, mesh, texture, geometryAsset,
+          ...(instanced ? { ids: [], slots: new Map() } : {}),
+        });
       }
       errors.delete(data.id);
     } catch (error) {
@@ -98,6 +112,30 @@ export function createSceneRenderer(scene) {
       console.warn('VRBridge could not render a scene object:', data.id, error);
       errors.set(data.id, error);
     }
+  }
+
+  function changeInstances(id, bytes, removed) {
+    const entry = managed.get(id);
+    if (!entry) return;
+    const { mesh } = entry;
+    // Treat a delta as a possible append. Updates to existing IDs do not consume slots.
+    let needed = mesh.count;
+    if (bytes) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let offset = 0; offset < bytes.byteLength; offset += instanceBytes) {
+        if (!entry.slots.has(view.getUint32(offset, true))) needed++;
+      }
+    }
+    if (needed > mesh.instanceMatrix.count) {
+      const replacement = allocateInstances(mesh.geometry, mesh.material, Math.max(needed, mesh.instanceMatrix.count * 2));
+      replacement.instanceMatrix.array.set(mesh.instanceMatrix.array.subarray(0, mesh.count * 16));
+      apply(replacement, entry.data);
+      mesh.removeFromParent();
+      mesh.dispose();
+      scene.add(replacement);
+      entry.mesh = replacement;
+    }
+    applyInstances(entry, bytes, removed);
   }
 
   return async function render(message, signal) {
@@ -111,11 +149,23 @@ export function createSceneRenderer(scene) {
         for (const object of message.objects) {
           if (signal?.aborted) return;
           await upsert(object, signal);
+          const entry = managed.get(object.id);
+          if (entry?.slots) {
+            entry.ids.length = 0;
+            entry.slots.clear();
+            entry.mesh.count = 0;
+            entry.mesh.boundingSphere = null;
+            entry.mesh.boundingBox = null;
+          }
         }
         break;
       }
       case 'scene.upsert':
         await upsert(message.object, signal);
+        if (!signal?.aborted && message.instances) changeInstances(message.object.id, message.instances);
+        break;
+      case 'scene.instances':
+        changeInstances(message.id, message.instances, message.removed);
         break;
       case 'scene.delete':
         remove(message.id);

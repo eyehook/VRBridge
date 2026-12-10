@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { createTransport, isLocal, readRequest, sendJson, statusFor } from './transport.js';
+import { createTransport, isLocal, readBody, readRequest, sendJson, statusFor } from './transport.js';
+import { transformBytes } from '../client/instance-format.js';
 import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
 import { createTranscriptReader } from './transcript.js';
@@ -9,6 +10,7 @@ import { createScreenshots } from './screenshots.js';
 import { handleMesh } from './meshes.js';
 import { serveTexture } from './textures.js';
 import { createApi } from './api.js';
+import { migrateSceneAssets } from './scene-paths.js';
 import { openScene } from './scene.js';
 
 function integer(name, fallback, minimum, maximum) {
@@ -42,7 +44,9 @@ const readTranscript = createTranscriptReader(process.env.VRBRIDGE_TRANSCRIPT_FI
 const transport = createTransport(server, {
   version, timeoutMs, maxResponseBytes: 8 * 1024 * 1024, sceneSnapshot: () => scene.snapshot(),
 });
+const finishMigration = await migrateSceneAssets();
 const scene = await openScene(limits, transport);
+await finishMigration();
 const screenshots = createScreenshots(transport);
 const execute = createApi(scene, screenshots);
 
@@ -50,6 +54,26 @@ async function handle(request, response) {
   const path = request.url.split('?')[0];
   if (!isLocal(request)) {
     sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use a loopback URL.'));
+    return;
+  }
+  const instanceUpload = /^\/instances\/(object-[1-9]\d{0,15})\/transforms$/.exec(path);
+  if (instanceUpload) {
+    if (request.headers.origin || request.headers['sec-fetch-site']) {
+      return sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use the local HTTP API from the Mac.'));
+    }
+    if (request.method !== 'POST') {
+      response.setHeader('Allow', 'POST');
+      return sendJson(response, 405, failure(null, 'METHOD_NOT_ALLOWED', 'Method not allowed.'));
+    }
+    if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') {
+      return sendJson(response, 415, failure(null, 'UNSUPPORTED_CONTENT_TYPE', 'Use application/octet-stream.'));
+    }
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    const bytes = await readBody(request, response, limits.maxInstances * transformBytes);
+    if (!bytes || response.destroyed) return;
+    const result = await scene.addPacked(instanceUpload[1], bytes, controller.signal);
+    if (!response.destroyed) sendJson(response, statusFor(result, applicationStatuses), result);
     return;
   }
   if (path.startsWith('/screenshot/')) {

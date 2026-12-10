@@ -24,6 +24,7 @@ export const diagnostics = new Map([
 ]);
 
 export const applicationLimits = integer => ({
+  maxInstances: integer('VRBRIDGE_MAX_INSTANCES', 100000, 1, 1000000),
   maxObjects: integer('VRBRIDGE_MAX_OBJECTS', 128, 1, 1024),
   maxDimension: integer('VRBRIDGE_MAX_DIMENSION', 10, 1, 1000),
   maxScale: integer('VRBRIDGE_MAX_SCALE', 20, 1, 1000),
@@ -31,7 +32,7 @@ export const applicationLimits = integer => ({
 
 export const applicationStatuses = new Map([
   ['OBJECT_NOT_FOUND', 404], ['OBJECT_LIMIT', 409], ['TRACKING_UNAVAILABLE', 503], ['MARK_UNAVAILABLE', 503], ['CAPTURE_NOT_FOUND', 404],
-  ['MESH_NOT_FOUND', 404],
+  ['MESH_NOT_FOUND', 404], ['INSTANCE_NOT_FOUND', 404], ['INSTANCE_LIMIT', 409],
   ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
 ]);
 
@@ -42,7 +43,7 @@ async function readPage(fileUrl, version) {
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
-  ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache'].map(
+  ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
   ['/style.css', ['../client/style.css', 'text/css']],
   ...['three.module', 'three.core'].map(name => [

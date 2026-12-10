@@ -40,11 +40,17 @@ curl --silent --show-error --fail-with-body http://localhost:8080/execute \
   --data '{"operation":"scene.create","params":{"type":"sphere","material":{"color":"#ff0000"},"position":{"relativeTo":"headset","offset":[0,0,-1]}}}'
 ```
 
-Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The bridge saves the scene in the Git-ignored `scene-data/scene.json`. Reloading the viewer or restarting the bridge restores saved objects. Run `scene.clear` to empty the saved scene. For details, see the [API reference](API.md).
+Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The bridge saves the scene in the Git-ignored `scene-data/` directory. Reloading the viewer or restarting the bridge restores saved objects. Run `scene.clear` to empty the saved scene. For details, see the [API reference](API.md).
 
 Ask Codex to take a screenshot to capture a PNG from the centered headset view or desktop camera. The browser uploads the PNG to the Mac, and Codex can retrieve its local path through `diagnostics.captureStatus`. Captures are saved in the Git-ignored `screenshots/` directory. See the [screenshot API](API.md#screenshots).
 
-Give Codex a PNG or JPEG and ask it to upload the image as a named texture, apply the texture to a scene object, or list the available textures. VRBridge saves its own copy and the catalog in the Git-ignored `uploads/` directory. See the [texture API](API.md#textures).
+Give Codex a PNG or JPEG and ask it to upload the image as a named texture, apply the texture to a scene object, or list the available textures. VRBridge saves its own copy and the catalog under `scene-data/textures/`. See the [texture API](API.md#textures).
+
+To back up the scene, stop VRBridge and copy the entire `scene-data/` directory. To restore it, put that directory back before starting the bridge. Move or delete the directory while the bridge is stopped to start with an empty scene and asset library. Screenshots stay in `screenshots/`. On startup, VRBridge 0.2.2 moves legacy meshes and textures into `scene-data/` and preserves their IDs.
+
+## Repeated meshes
+
+Use `instances.create` to make a collection from an uploaded mesh and `instances.add` to append explicit local transforms. Move the collection with `scene.update` or edit individual instances by stable ID. See the [instancing API](API.md#explicit-mesh-instancing) for bulk binary uploads and scene inspection.
 
 ## Architecture
 

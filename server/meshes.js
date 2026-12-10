@@ -1,14 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { meshIdSchema } from '../client/api-schema.js';
 import { decodeMesh, maxMeshBytes, MeshFormatError } from '../client/mesh-format.js';
+import { meshDirectory as directory } from './scene-paths.js';
 import { object } from '../client/operations.js';
 import { failure } from '../client/protocol.js';
 import { readBody, sendJson } from './transport.js';
 
-const directory = fileURLToPath(new URL('../uploads/meshes/', import.meta.url));
 const validId = new RegExp(meshIdSchema.pattern);
 const contentType = 'application/octet-stream';
 const fields = {

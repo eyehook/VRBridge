@@ -84,14 +84,17 @@ export function createTransport(server, { version, timeoutMs, maxResponseBytes, 
         if (request.socket === socket) request.finish(failure(id, 'INTERRUPTED', 'The application disconnected during execution.'));
       }
     });
-    publishScene(sceneSnapshot());
+    for (const [message, binary] of sceneSnapshot()) publishScene(message, binary);
   });
 
-  function publishScene(message) {
+  function publishScene(message, binary) {
     const socket = active;
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message), error => {
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    const onSend = error => {
       if (error) socket.terminate();
-    });
+    };
+    socket.send(JSON.stringify(binary ? { ...message, binaryBytes: binary.byteLength } : message), onSend);
+    if (binary) socket.send(binary, onSend);
   }
 
   function execute(operation, params, signal, captureId) {

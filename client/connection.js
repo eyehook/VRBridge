@@ -23,12 +23,32 @@ export function connectApplication({ version, registry, renderScene, onStatus })
       return;
     }
 
+    socket.binaryType = 'arraybuffer';
+    let binaryHeader;
     let sceneQueue = Promise.resolve();
     const active = new Map();
     const session = new AbortController();
     socket.addEventListener('open', () => onStatus(true, 'Loading scene…'));
     socket.addEventListener('message', async event => {
-      const command = JSON.parse(event.data);
+      let command;
+      if (event.data instanceof ArrayBuffer) {
+        if (!binaryHeader || binaryHeader.binaryBytes !== event.data.byteLength) {
+          socket.close();
+          return;
+        }
+        command = { ...binaryHeader, instances: new Uint8Array(event.data) };
+        binaryHeader = undefined;
+      } else {
+        if (binaryHeader) {
+          socket.close();
+          return;
+        }
+        command = JSON.parse(event.data);
+        if (command.binaryBytes !== undefined) {
+          binaryHeader = command;
+          return;
+        }
+      }
       const { requestId } = command;
       if (command.type === 'cancel') {
         active.get(requestId)?.abort();
