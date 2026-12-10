@@ -79,6 +79,38 @@ test('all primitives are managed independently of infrastructure and disposed', 
   assert.deepEqual(scene.children, [infrastructure]);
 });
 
+test('numeric primitives render with bounded, editable tessellation', async () => {
+  const { call, scene } = setup();
+  const types = [
+    'circle', 'ring', 'capsule', 'torus', 'torusKnot', 'tetrahedron', 'octahedron',
+    'dodecahedron', 'icosahedron', 'roundedBox', 'teapot',
+  ];
+  for (const type of types) {
+    const { result } = await call('scene.create', { type });
+    assert.equal(result.type, type);
+    const geometry = scene.children.at(-1).geometry;
+    assert.ok(geometry.getAttribute('position').array.every(Number.isFinite), type);
+    assert.equal((await call('scene.delete', { id: result.id })).success, true);
+  }
+
+  const { result: initial } = await call('scene.create', { type: 'torus', geometry: { radius: 0.4 } });
+  const previousMesh = scene.children.at(-1);
+  let disposed = false;
+  previousMesh.geometry.addEventListener('dispose', () => { disposed = true; });
+  for (const geometry of [{ tubularSegments: 97 }, { radialSegments: 8.5 }, { outerRadius: 0.9 }]) {
+    assert.equal((await call('scene.update', { id: initial.id, geometry })).error.code, 'INVALID_PARAMETERS');
+  }
+  assert.equal(disposed, false);
+  const { result: changed } = await call('scene.update', { id: initial.id, geometry: { tubularSegments: 48 } });
+  assert.deepEqual(changed.geometry, { ...initial.geometry, tubularSegments: 48 });
+  assert.equal(disposed, true);
+  assert.equal(scene.children.at(-1).geometry.index.count, 2 * previousMesh.geometry.index.count);
+  assert.equal((await call('scene.create', { type: 'ring', geometry: { innerRadius: 0.2 } })).error.code,
+    'INVALID_PARAMETERS');
+  assert.equal((await call('scene.create', { type: 'roundedBox', geometry: { radius: 0.2 } })).error.code,
+    'INVALID_PARAMETERS');
+});
+
 test('invalid inputs have no side effects and partial material updates merge', async () => {
   const { call } = setup();
   for (const params of [

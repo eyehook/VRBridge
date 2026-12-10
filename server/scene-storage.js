@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { sceneOperations } from '../client/api-schema.js';
+import { geometryIssue, sceneOperations } from '../client/api-schema.js';
 import { instanceBytes, maxInstanceCount, packInstances, unpackInstances } from '../client/instance-format.js';
 import { invalid } from '../client/operations.js';
 
@@ -30,6 +30,7 @@ export async function openSceneStorage() {
       const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {} } = JSON.parse(bytes);
       if (![1, 2].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) ||
+          objects.some(({ type, geometry }) => geometry && geometryIssue(type, geometry)) ||
           new Set(objects.map(object => object.id)).size !== objects.length ||
           objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
         throw new Error('Invalid saved scene contents.');

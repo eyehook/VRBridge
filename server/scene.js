@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Quaternion, Vector3 } from 'three';
-import { geometryDefaults, markOperation, poseOperation, sceneOperations } from '../client/api-schema.js';
+import { geometryDefaults, geometryIssue, markOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
 import { createRegistry, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
@@ -128,9 +128,8 @@ export function createSceneState(limits, {
 
   async function create({ type, geometry, meshId, instances, recipe, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
-    if (type === 'cylinder' && size.radiusTop === 0 && size.radiusBottom === 0) {
-      throw new OperationError('INVALID_PARAMETERS', 'At least one cylinder radius must be positive.');
-    }
+    const issue = geometryIssue(type, size);
+    if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     if (objects.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
     const counter = nextId + 1;
     const data = prepare(changes, {
@@ -255,12 +254,22 @@ export function createSceneState(limits, {
     return { collection, instances };
   });
 
-  mutate(definitions.update, async ({ id, ...changes }, signal) => {
+  mutate(definitions.update, async ({ id, geometry, ...changes }, signal) => {
     const previous = lookup(id);
     if (changes.meshId && !previous.meshId) {
       throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
     }
     const data = prepare(changes, previous);
+    if (geometry) {
+      if (!previous.geometry || !Object.keys(geometry).length) {
+        throw new OperationError('INVALID_PARAMETERS', 'Supply a nonempty geometry patch for a primitive object.');
+      }
+      const patchError = invalid(geometry, primitiveGeometrySchema(previous.type, limits), 'params.geometry');
+      if (patchError) throw new OperationError('INVALID_PARAMETERS', patchError);
+      data.geometry = { ...previous.geometry, ...geometry };
+      const issue = geometryIssue(previous.type, data.geometry);
+      if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
+    }
     await validateAssets(data, previous);
     if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
     await commit(new Map(objects).set(id, data), nextId, { type: 'scene.upsert', object: data }, signal);

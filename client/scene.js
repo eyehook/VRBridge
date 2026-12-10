@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { TeapotGeometry } from 'three/addons/geometries/TeapotGeometry.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -11,7 +13,20 @@ const primitive = {
   cylinder: g => new THREE.CylinderGeometry(g.radiusTop, g.radiusBottom, g.height, 24),
   cone: g => new THREE.ConeGeometry(g.radius, g.height, 24),
   plane: g => new THREE.PlaneGeometry(g.width, g.height),
+  circle: g => new THREE.CircleGeometry(g.radius, g.segments),
+  ring: g => new THREE.RingGeometry(g.innerRadius, g.outerRadius, g.segments),
+  capsule: g => new THREE.CapsuleGeometry(g.radius, g.height, g.capSegments, g.radialSegments),
+  torus: g => new THREE.TorusGeometry(g.radius, g.tube, g.radialSegments, g.tubularSegments),
+  torusKnot: g => new THREE.TorusKnotGeometry(g.radius, g.tube, g.tubularSegments, g.radialSegments),
+  tetrahedron: g => new THREE.TetrahedronGeometry(g.radius, g.detail),
+  octahedron: g => new THREE.OctahedronGeometry(g.radius, g.detail),
+  dodecahedron: g => new THREE.DodecahedronGeometry(g.radius, g.detail),
+  icosahedron: g => new THREE.IcosahedronGeometry(g.radius, g.detail),
+  roundedBox: g => new RoundedBoxGeometry(g.width, g.height, g.depth, g.segments, g.radius),
+  teapot: g => new TeapotGeometry(g.size, g.segments),
 };
+
+const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 
 export function createSceneRenderer(scene) {
   const managed = new Map();
@@ -31,7 +46,7 @@ export function createSceneRenderer(scene) {
     surface.metalness = data.material.metalness;
     surface.opacity = data.material.opacity;
     const transparent = surface.opacity < 1;
-    const doubleSided = data.material.doubleSided ?? (data.type === 'plane');
+    const doubleSided = data.material.doubleSided ?? twoSidedPrimitives.has(data.type);
     const side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
     if (surface.transparent !== transparent || surface.side !== side) {
       surface.side = side;

@@ -56,13 +56,13 @@ A viewer receives the full scene when it connects or reconnects, then receives c
 | Operation | Parameters and result |
 | --- | --- |
 | `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `material`, and `visible`. Returns the complete object. |
-| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `meshId` to replace a mesh object or instance collection’s geometry. Returns the complete object. |
+| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Returns the complete object. |
 | `scene.get` | Takes `id` and returns the complete object. |
 | `scene.list` | Returns an array of all managed objects. |
 | `scene.delete` | Takes `id`, removes the object from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
 
-Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Built-in planes are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry is centered on the object origin and uses fixed tessellation. Raw meshes use their authored local coordinates.
+Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Planes, circles, rings, and teapots are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry uses local shape coordinates. Raw meshes use their authored local coordinates.
 
 | Type | Default geometry in meters | Orientation |
 | --- | --- | --- |
@@ -71,6 +71,31 @@ Object IDs persist across viewer reloads and bridge restarts. Names are optional
 | `cylinder` | `radiusTop: 0.15, radiusBottom: 0.15, height: 0.3` | Axis along Y, top at positive Y. Either radius can be zero if the other is positive. |
 | `cone` | `radius: 0.15, height: 0.3` | Axis along Y, tip at positive Y. |
 | `plane` | `width: 0.3, height: 0.3` | Double-sided XY plane, normal along positive Z. |
+
+### Configurable primitive tessellation
+
+Pass the fields below inside `geometry` to override defaults. Segment counts and polyhedron detail are integers. The upper limits bound the mesh generated for one object.
+
+| Type | Dimensions in meters and defaults | Tessellation defaults and accepted ranges |
+| --- | --- | --- |
+| `circle` | `radius: 0.15` | `segments: 24` (3–96) |
+| `ring` | `innerRadius: 0.08, outerRadius: 0.15` | `segments: 24` (3–96) |
+| `capsule` | `radius: 0.12, height: 0.3` between cap centers | `capSegments: 4` (1–12), `radialSegments: 12` (3–48) |
+| `torus` | `radius: 0.15, tube: 0.04` | `radialSegments: 8` (3–24), `tubularSegments: 24` (3–96) |
+| `torusKnot` | `radius: 0.15, tube: 0.025` | `radialSegments: 6` (3–16), `tubularSegments: 48` (12–128) |
+| `tetrahedron`, `octahedron`, `dodecahedron`, `icosahedron` | `radius: 0.15` | `detail: 0` (0–4) |
+| `roundedBox` | `width: 0.3, height: 0.3, depth: 0.3, radius: 0.04` | `segments: 1` (1–6) |
+| `teapot` | `size: 0.15` (half its height) | `segments: 4` (2–8) |
+
+Circles and rings lie in the local XY plane. A ring's inner radius must be smaller than its outer radius. A rounded box's corner radius may be at most half the shortest side.
+
+```json
+{"operation":"scene.create","params":{"type":"torus","geometry":{"radius":0.4,"tubularSegments":32}}}
+{"operation":"scene.update","params":{"id":"object-1","geometry":{"tubularSegments":48}}}
+```
+
+Use a primitive's geometry fields to tune individual objects. To repeat one of these shapes through the instancing or scatter API, generate it as triangle geometry and upload it once as a reusable `meshId`.
+
 
 Scene transforms and XR poses use the same right-handed application world. The XR renderer uses the browser's active `local-floor` reference space plus the player's locomotion transform, with Y up and initial forward along negative Z. Headset and controller poses include the same locomotion transform, so relative placements remain aligned with the world after walking or turning. Positions and offsets are meters in `[x,y,z]` order. Scale uses three positive values. Rotations are unit quaternions in `[x,y,z,w]` order. Browser recentering follows WebXR's active reference space. Each pose sample reads the same space used to render the scene.
 

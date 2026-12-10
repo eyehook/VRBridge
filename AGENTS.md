@@ -36,3 +36,9 @@ In VR, press right-controller **A** to enter Spatial Mark Mode. Aim the target r
 For “Where is the mark?”, call `player.getMarkedPosition` without params. Read `available` and `position` from the result. It returns the confirmed world position while a replacement is in progress. For “Create a red sphere at the mark,” “Move the blue box to the mark,” or “Create a cube half a meter above the mark,” use `{"relativeTo":"markedPosition","offset":[0,0,0]}` directly in `scene.create` or `scene.update`. Use world offset `[0,0.5,0]` for the cube. Query coordinates when needed for a calculation, such as deriving the height and center for “Create a cylinder extending from the ground to the mark.”
 
 Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.
+
+## Repeated meshes
+
+Reuse one uploaded `meshId` for all copies that share geometry and material. For an area fill such as a field of grass, use `scatter.create` with a seed, area, and density. For specified placements such as a row of chairs, use `instances.create` or append placements to an existing collection with `instances.add`. Use `scene.update` to move or rotate the entire collection. Set `material.doubleSided` to `true` for thin meshes that should be visible from both sides.
+
+Use `scene.list` or `scene.get` to check the managed collection and its instance count. Request individual transforms through `instances.get` only when needed. See the [procedural scatter](API.md#procedural-scatter) and [explicit instancing](API.md#explicit-mesh-instancing) examples.

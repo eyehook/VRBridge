@@ -618,4 +618,17 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       globalThis.fetch = previousFetch;
     }
   });
+
+  await t.test('native geometry addons are served and shape parameters survive restart', async () => {
+    for (const name of ['RoundedBoxGeometry', 'TeapotGeometry']) {
+      const module = await fetch(base + '/three-geometries/' + name + '.js');
+      assert.equal(module.status, 200);
+      assert.match(await module.text(), new RegExp('export.*' + name));
+    }
+    const { result: box } = await call('scene.create', { type: 'roundedBox', geometry: { segments: 2 } });
+    assert.equal(box.geometry.segments, 2);
+    await stopBridge();
+    base = await startBridge();
+    assert.deepEqual((await call('scene.get', { id: box.id })).result, box);
+  });
 });

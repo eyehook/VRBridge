@@ -20,17 +20,59 @@ export const geometryDefaults = {
   cylinder: { radiusTop: 0.15, radiusBottom: 0.15, height: 0.3 },
   cone: { radius: 0.15, height: 0.3 },
   plane: { width: 0.3, height: 0.3 },
+  circle: { radius: 0.15, segments: 24 },
+  ring: { innerRadius: 0.08, outerRadius: 0.15, segments: 24 },
+  capsule: { radius: 0.12, height: 0.3, capSegments: 4, radialSegments: 12 },
+  torus: { radius: 0.15, tube: 0.04, radialSegments: 8, tubularSegments: 24 },
+  torusKnot: { radius: 0.15, tube: 0.025, radialSegments: 6, tubularSegments: 48 },
+  tetrahedron: { radius: 0.15, detail: 0 },
+  octahedron: { radius: 0.15, detail: 0 },
+  dodecahedron: { radius: 0.15, detail: 0 },
+  icosahedron: { radius: 0.15, detail: 0 },
+  roundedBox: { width: 0.3, height: 0.3, depth: 0.3, radius: 0.04, segments: 1 },
+  teapot: { size: 0.15, segments: 4 },
 };
 
-export function sceneOperations(limits) {
-  const dimensions = (type, required = false) => {
-    const keys = Object.keys(geometryDefaults[type]);
-    return object(Object.fromEntries(keys.map(key => [key, {
+const tessellation = {
+  circle: { segments: [3, 96] },
+  ring: { segments: [3, 96] },
+  capsule: { capSegments: [1, 12], radialSegments: [3, 48] },
+  torus: { radialSegments: [3, 24], tubularSegments: [3, 96] },
+  torusKnot: { radialSegments: [3, 16], tubularSegments: [12, 128] },
+  tetrahedron: { detail: [0, 4] },
+  octahedron: { detail: [0, 4] },
+  dodecahedron: { detail: [0, 4] },
+  icosahedron: { detail: [0, 4] },
+  roundedBox: { segments: [1, 6] },
+  teapot: { segments: [2, 8] },
+};
+
+export function primitiveGeometrySchema(type, limits, required = false) {
+  const fields = Object.entries(geometryDefaults[type]).map(([key, value]) => {
+    const range = tessellation[type]?.[key];
+    const schema = range ? { type: 'integer', minimum: range[0], maximum: range[1] } : {
       ...number, maximum: limits.maxDimension,
-      ...(key.startsWith('radius') && type === 'cylinder' ? { minimum: 0 } : { exclusiveMinimum: 0 }),
-      default: geometryDefaults[type][key],
-    }])), required ? keys : []);
-  };
+      ...(type === 'cylinder' && key.startsWith('radius') ? { minimum: 0 } : { exclusiveMinimum: 0 }),
+    };
+    return [key, { ...schema, default: value }];
+  });
+  return object(Object.fromEntries(fields), required ? fields.map(([key]) => key) : []);
+}
+
+export function geometryIssue(type, geometry) {
+  if (type === 'cylinder' && geometry.radiusTop === 0 && geometry.radiusBottom === 0) {
+    return 'At least one cylinder radius must be positive.';
+  }
+  if (type === 'ring' && geometry.innerRadius >= geometry.outerRadius) {
+    return 'The inner radius must be smaller than the outer radius.';
+  }
+  if (type === 'roundedBox' && geometry.radius > Math.min(geometry.width, geometry.height, geometry.depth) / 2) {
+    return 'The corner radius must be at most half the shortest side.';
+  }
+  return null;
+}
+
+export function sceneOperations(limits) {
   const scale = tuple(3, { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale });
   const transforms = {
     name: { type: 'string', maxLength: 120 },
@@ -50,7 +92,7 @@ export function sceneOperations(limits) {
     ...transforms, id, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
   const descriptor = { oneOf: [
-    ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: dimensions(type, true) })),
+    ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits, true) })),
     describeObject(mesh),
     describeObject(collection),
   ] };
@@ -98,15 +140,17 @@ export function sceneOperations(limits) {
         object({ id, offset: pagination, limit: { type: 'integer', minimum: 1, maximum: 256 } }, ['id', 'limit']),
       ] },
       object({ collection: collectionDescriptor, instances: { type: 'array', items: instance } }, ['collection'])),
-    create: operation('scene.create', 'Create a managed box, sphere, cylinder, cone, plane or mesh. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    create: operation('scene.create', 'Create a managed primitive or uploaded mesh. The geometry schema lists dimensions and bounded tessellation controls for each primitive. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: [
       ...Object.keys(geometryDefaults).map(type => object({
-        ...transforms, type: { enum: [type] }, geometry: dimensions(type),
+        ...transforms, type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits),
       }, ['type'])),
       object({ ...transforms, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    object({ id, ...transforms, meshId: meshIdSchema }, ['id']), descriptor),
+    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    object({ id, ...transforms, meshId: meshIdSchema, geometry: {
+      type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
+    } }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed object by public ID.', byId, descriptor),
     list: operation('scene.list', 'List all managed objects with their public IDs and absolute world transforms.',
     object(), { type: 'array', items: descriptor }),

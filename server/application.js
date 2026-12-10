@@ -45,6 +45,9 @@ export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
   ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
+  ...['RoundedBoxGeometry', 'TeapotGeometry'].map(name => [
+    `/three-geometries/${name}.js`, [`../node_modules/three/examples/jsm/geometries/${name}.js`, 'text/javascript'],
+  ]),
   ['/style.css', ['../client/style.css', 'text/css']],
   ...['three.module', 'three.core'].map(name => [
     `/${name}.js`, [`../node_modules/three/build/${name}.js`, 'text/javascript'],
