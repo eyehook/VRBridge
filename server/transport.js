@@ -17,7 +17,7 @@ const errorStatuses = new Map([
 export const statusFor = (result, applicationStatuses) => result.success ? 200 :
   errorStatuses.get(result.error.code) ?? applicationStatuses.get(result.error.code) ?? 500;
 
-export function createTransport(server, { version, timeoutMs, maxResponseBytes, onConnect }) {
+export function createTransport(server, { version, timeoutMs, maxResponseBytes, sceneSnapshot }) {
   const token = randomBytes(32).toString('base64url');
   const clients = new WebSocketServer({ noServer: true, maxPayload: maxResponseBytes });
   const pending = new Map();
@@ -84,8 +84,15 @@ export function createTransport(server, { version, timeoutMs, maxResponseBytes, 
         if (request.socket === socket) request.finish(failure(id, 'INTERRUPTED', 'The application disconnected during execution.'));
       }
     });
-    onConnect?.(socket);
+    publishScene(sceneSnapshot());
   });
+
+  function publishScene(message) {
+    const socket = active;
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message), error => {
+      if (error) socket.terminate();
+    });
+  }
 
   function execute(operation, params, signal, captureId) {
     const requestId = randomUUID();
@@ -120,10 +127,7 @@ export function createTransport(server, { version, timeoutMs, maxResponseBytes, 
   }
 
   return {
-    execute, connected, token,
-    publish(message) {
-      if (connected()) active.send(message);
-    },
+    execute, connected, token, publishScene,
     close() {
       for (const socket of clients.clients) socket.terminate();
       clients.close();

@@ -1,7 +1,6 @@
 import { failure } from './protocol.js';
 
-export function connectApplication({ version, registry, configure, onStatus, onEvent }) {
-  let configured = false;
+export function connectApplication({ version, registry, renderScene, onStatus }) {
   async function connect() {
     let socket;
     try {
@@ -13,11 +12,7 @@ export function connectApplication({ version, registry, configure, onStatus, onE
         return;
       }
       if (!response.ok) throw new Error('Session bootstrap failed.');
-      const { token, limits } = await response.json();
-      if (!configured) {
-        configure?.(limits);
-        configured = true;
-      }
+      const { token } = await response.json();
       const url = new URL('/live', location.href);
       url.searchParams.set('version', version);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -28,8 +23,10 @@ export function connectApplication({ version, registry, configure, onStatus, onE
       return;
     }
 
+    let sceneQueue = Promise.resolve();
     const active = new Map();
-    socket.addEventListener('open', () => onStatus(true));
+    const session = new AbortController();
+    socket.addEventListener('open', () => onStatus(true, 'Loading scene…'));
     socket.addEventListener('message', async event => {
       const command = JSON.parse(event.data);
       const { requestId } = command;
@@ -38,13 +35,26 @@ export function connectApplication({ version, registry, configure, onStatus, onE
         return;
       }
       if (!requestId) {
-        onEvent?.(command);
+        if (!command.type?.startsWith('scene.')) return;
+        sceneQueue = sceneQueue.then(async () => {
+          if (session.signal.aborted) return;
+          const errors = await renderScene(command, session.signal);
+          if (!session.signal.aborted) {
+            onStatus(true, errors ? `Connected · ${errors} scene object(s) could not load` : undefined);
+          }
+        }).catch(error => {
+          if (!session.signal.aborted) {
+            console.error('VRBridge scene sync failed:', error);
+            onStatus(true, 'Connected · scene could not load');
+          }
+        });
         return;
       }
       const controller = new AbortController();
       active.set(requestId, controller);
       const timer = setTimeout(() => controller.abort(), command.timeoutMs);
       try {
+        if (command.operation === 'diagnostics.capture') await sceneQueue;
         const result = await registry.dispatch(command, controller.signal);
         if (!controller.signal.aborted && socket.readyState === WebSocket.OPEN) {
           let payload;
@@ -61,6 +71,7 @@ export function connectApplication({ version, registry, configure, onStatus, onE
       }
     });
     socket.addEventListener('close', () => {
+      session.abort();
       for (const controller of active.values()) controller.abort();
       onStatus(false);
       setTimeout(connect, 1000);

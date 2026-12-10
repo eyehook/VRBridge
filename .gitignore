@@ -3,3 +3,5 @@ certs/
 .DS_Store
 /screenshots/
 /uploads/
+
+/scene-data/

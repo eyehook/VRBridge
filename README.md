@@ -40,7 +40,7 @@ curl --silent --show-error --fail-with-body http://localhost:8080/execute \
   --data '{"operation":"scene.create","params":{"type":"sphere","material":{"color":"#ff0000"},"position":{"relativeTo":"headset","offset":[0,0,-1]}}}'
 ```
 
-Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The [API reference](API.md) documents the wire format, operation results, defaults, and errors.
+Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The bridge saves the scene in the Git-ignored `scene-data/scene.json`. Reloading the viewer or restarting the bridge restores saved objects. Run `scene.clear` to empty the saved scene. For details, see the [API reference](API.md).
 
 Ask Codex to take a screenshot to capture a PNG from the centered headset view or desktop camera. The browser uploads the PNG to the Mac, and Codex can retrieve its local path through `diagnostics.captureStatus`. Captures are saved in the Git-ignored `screenshots/` directory. See the [screenshot API](API.md#screenshots).
 
@@ -48,9 +48,9 @@ Give Codex a PNG or JPEG and ask it to upload the image as a named texture, appl
 
 ## Architecture
 
-- The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.
+- The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It delivers viewer commands, an initial scene snapshot, and subsequent scene changes.
 - The server owns the operation list, validates parameters, and answers `api.describe`. The server and browser use shared schemas for browser operations. The browser dispatches those operations to its local handlers.
-- The sandbox registers scene, tracking, and spatial mark handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose HTTP adapter. Future apps can use the same transport and register other handlers.
+- The server owns and saves scene objects. The viewer renders those objects, manages GPU resources, and supplies live tracking and the spatial mark. A separate application module supplies static assets and the legacy pose HTTP adapter. Future apps can use the same transport and register other handlers.
 
 The server adds `requestId` and `timeoutMs` when forwarding each HTTP request. The browser returns the same ID in a success or error envelope. The transport routes the response back to that HTTP caller. It sends a cancellation message if the caller disconnects or the deadline expires. The browser retries connections with a fresh bootstrap and never replays operations.
 
@@ -87,4 +87,4 @@ Remote requests can invoke only registered operations with validated data. The d
 - If a mutation times out or the connection drops, inspect with `scene.list` or `scene.get` before trying again. The mutation may have completed before its response was lost.
 - Run `npm test` for registry, scene, tracking, and loopback transport tests. Follow the Quest steps in [HANDOFF.md](HANDOFF.md) for physical-device verification.
 
-The dedicated transcript view mirrors the latest modified Codex rollout from today's local sessions directory. It clears when no matching rollout is available and can include chats from any project. Set `VRBRIDGE_TRANSCRIPT_FILE` before launch to use a specific local rollout.
+The browser fetches the transcript when the panel opens and refreshes it once a second while visible. The dedicated transcript view mirrors the latest modified Codex rollout from today's local sessions directory. It clears when no matching rollout is available and can include chats from any project. Set `VRBRIDGE_TRANSCRIPT_FILE` before launch to use a specific local rollout.

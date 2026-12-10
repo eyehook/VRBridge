@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { createRegistry } from './operations.js';
-import { registerScene } from './scene.js';
+import { createSceneRenderer } from './scene.js';
 import { createTracking } from './tracking.js';
 import { connectApplication } from './connection.js';
-import { createTranscriptPanel, placeTranscript } from './transcript.js';
+import { createTranscriptPanel, placeTranscript, pollTranscript } from './transcript.js';
 import { createLocomotion } from './locomotion.js';
 import { createHandMarkers } from './hand-markers.js';
 import { createSpatialMark } from './spatial-mark.js';
@@ -55,11 +55,20 @@ const transcriptAnchor = new THREE.Group();
 transcriptAnchor.add(transcript.mesh);
 transcriptScene.add(transcriptAnchor);
 let transcriptOpen = false;
+let stopTranscriptPolling;
+const version = document.querySelector('main').dataset.version;
 
 function toggleTranscript() {
   transcriptOpen = !transcriptOpen;
   transcriptAnchor.visible = false;
   controls.hidden = transcriptOpen;
+  if (transcriptOpen) {
+    stopTranscriptPolling = pollTranscript(version, transcript.update);
+  } else {
+    stopTranscriptPolling();
+    stopTranscriptPolling = undefined;
+    transcript.update([]);
+  }
 }
 
 window.addEventListener('keydown', event => {
@@ -139,18 +148,14 @@ renderer.setAnimationLoop((time, frame) => {
   renderer.render(transcriptOpen ? transcriptScene : scene, frame ? xrCamera : desktopCamera);
 });
 
-const tracking = createTracking(registry, renderer.xr, rig);
+createTracking(registry, renderer.xr, rig);
 registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => transcriptOpen ? transcriptScene : scene });
 connectApplication({
-  version: document.querySelector('main').dataset.version,
+  version,
   registry,
-  configure: limits => registerScene(registry, scene, tracking, limits, spatialMark.readPosition),
+  renderScene: createSceneRenderer(scene),
   onStatus(connected, message) {
     connection.textContent = message ?? (connected ? 'Connected' : 'Disconnected · retrying');
-    if (!connected) transcript.update([]);
-  },
-  onEvent(message) {
-    if (message.type === 'transcript') transcript.update(message.messages);
   },
 });
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Object3D, Quaternion, Scene, Vector3 } from 'three';
 import { createRegistry } from '../client/operations.js';
-import { registerScene } from '../client/scene.js';
+import { createSceneState } from '../server/scene.js';
 import { createSpatialMark } from '../client/spatial-mark.js';
 
 function setup() {
@@ -12,9 +12,17 @@ function setup() {
   rig.position.set(1, 0, -1);
   rig.updateMatrixWorld();
   const mark = createSpatialMark(registry, scene, rig);
-  registerScene(registry, scene, () => assert.fail('A mark requires no tracking sample'),
-    { maxObjects: 5, maxDimension: 10, maxScale: 10 }, mark.readPosition);
-  const call = (operation, params = {}) => registry.dispatch({ requestId: 'mark', operation, params });
+  const callViewer = (operation, params = {}) => registry.dispatch({ requestId: 'mark', operation, params });
+  const state = createSceneState({ maxObjects: 5, maxDimension: 10, maxScale: 10 }, {
+    initial: { objects: [], nextId: 0 },
+    save: async () => {}, publish() {},
+    queryViewer(operation, params) {
+      assert.equal(operation, 'player.getMarkedPosition');
+      return callViewer(operation, params);
+    },
+  });
+  const call = (operation, params = {}) =>
+    operation.startsWith('scene.') ? state.execute(operation, params) : callViewer(operation, params);
   const buttons = Array.from({ length: 6 }, () => ({ pressed: false }));
   const input = { gamepad: { buttons }, targetRayMode: 'tracked-pointer', targetRaySpace: {} };
   const forward = new Vector3(0, 0, -1);

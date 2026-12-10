@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Scene, Object3D, Euler, Quaternion, Vector3 } from 'three';
 import { createHandMarkers } from '../client/hand-markers.js';
-import { placeTranscript } from '../client/transcript.js';
+import { placeTranscript, pollTranscript } from '../client/transcript.js';
 import { createLocomotion } from '../client/locomotion.js';
 import { createRegistry, object } from '../client/operations.js';
-import { registerScene } from '../client/scene.js';
+import { createSceneRenderer } from '../client/scene.js';
+import { createSceneState } from '../server/scene.js';
 import { createTracking } from '../client/tracking.js';
 
 const dispatch = registry => (operation, params = {}, signal) =>
@@ -13,12 +14,32 @@ const dispatch = registry => (operation, params = {}, signal) =>
 const limits = { maxObjects: 5, maxDimension: 10, maxScale: 20 };
 
 function setup(sample = async () => ({ headset: { available: false } })) {
-  const registry = createRegistry();
   const scene = new Scene();
   const infrastructure = new Object3D();
   scene.add(infrastructure);
-  registerScene(registry, scene, sample, limits);
-  return { call: dispatch(registry), scene, infrastructure };
+  const render = createSceneRenderer(scene);
+  let rendered;
+  const state = createSceneState(limits, {
+    initial: { objects: [], nextId: 0 },
+    save: async () => {},
+    publish(change) { rendered = render(change); },
+    async queryViewer() {
+      return { success: true, result: {
+        referenceSpace: 'local-floor', timestamp: 0,
+        leftController: { available: false, position: null, orientation: null },
+        rightController: { available: false, position: null, orientation: null },
+        ...await sample(),
+      } };
+    },
+  });
+  return {
+    async call(operation, params = {}) {
+      const result = await state.execute(operation, params);
+      await rendered;
+      return result;
+    },
+    scene, infrastructure,
+  };
 }
 
 test('registry discovers custom operations and checks their inputs', async () => {
@@ -78,7 +99,7 @@ test('invalid inputs have no side effects and partial material updates merge', a
 });
 
 test('relative placement resolves world coordinates once and unavailable tracking rejects', async () => {
-  const headset = { available: true, position: [0, 2, 0], orientation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] };
+  const headset = { available: true, position: [0, 2, 0], orientation: [0, Math.SQRT1_2, 0, Math.SQRT1_2], emulatedPosition: false };
   const { call } = setup(async () => ({ headset }));
   const target = { relativeTo: 'headset', offset: [0, 0, -1] };
   const { result } = await call('scene.create', { type: 'box', position: target });
@@ -88,7 +109,8 @@ test('relative placement resolves world coordinates once and unavailable trackin
   assert.deepEqual((await call('scene.get', { id: result.id })).result.position, result.position);
   const { result: updated } = await call('scene.update', { id: result.id, position: target });
   assert.ok(Math.abs(updated.position[0] - 2) < 1e-12);
-  headset.available = false;
+  Object.assign(headset, { available: false, position: null, orientation: null });
+  delete headset.emulatedPosition;
   assert.equal((await call('scene.update', { id: result.id, position: target })).error.code, 'TRACKING_UNAVAILABLE');
 });
 
@@ -209,4 +231,42 @@ test('hand markers follow individual grips through locomotion and disappear when
   assert.equal(right.visible, true);
   update();
   assert.equal(right.visible, false);
+});
+
+test('transcript polling stops on close and discards a late response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (url, { signal }) => new Promise(resolve => {
+    requests.push({ url, signal, resolve });
+  }));
+  const updates = [];
+  const update = messages => updates.push(messages);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const respond = (request, messages) => request.resolve({
+    ok: true, text: async () => JSON.stringify({ messages }),
+  });
+
+  const close = pollTranscript('test', update);
+  assert.equal(requests[0].url, '/transcript');
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 1);
+  respond(requests[0], [{ role: 'user', text: 'First' }]);
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 2);
+  close();
+  assert.equal(requests[1].signal.aborted, true);
+  respond(requests[1], [{ role: 'user', text: 'Late' }]);
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(updates, [[{ role: 'user', text: 'First' }]]);
+
+  const closeReopened = pollTranscript('test', update);
+  assert.equal(requests.length, 3);
+  respond(requests[2], []);
+  await settle();
+  closeReopened();
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 3);
 });

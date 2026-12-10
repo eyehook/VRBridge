@@ -39,66 +39,51 @@ async function findLatestTranscript() {
   return latest?.path;
 }
 
-export function watchTranscript({ path: configuredPath }, publish) {
-  let previousFile;
-  let previousMessages;
+export function createTranscriptReader(configuredPath) {
+  let cached;
   let warned = false;
-  let stopped = false;
-  let timer;
-  function clearTranscript() {
-    previousFile = undefined;
-    if (!stopped && previousMessages !== undefined) {
-      publish(JSON.stringify({ type: 'transcript', messages: [] }));
-      previousMessages = undefined;
-    }
-  }
 
-  async function poll() {
+  return async function readTranscript() {
     try {
       const path = configuredPath ?? await findLatestTranscript();
-      if (!path) {
-        clearTranscript();
-        return;
-      }
-      const file = await open(path, 'r');
-      try {
-        const { size, mtimeMs, ino } = await file.stat();
-        const version = `${path}:${ino}:${mtimeMs}:${size}`;
-        if (version === previousFile) return;
-        const offset = Math.max(0, size - maxReadBytes);
-        const buffer = Buffer.alloc(size - offset);
-        const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
-        const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
-        if (offset > 0) lines.shift();
-        const completeLines = lines.slice(0, -1);
-        const messages = [];
-        for (let index = completeLines.length - 1; index >= 0 && messages.length < maxMessages; index--) {
-          const message = readMessage(completeLines[index]);
-          if (message) messages.push(message);
+      if (path) {
+        const file = await open(path, 'r');
+        try {
+          const { size, mtimeMs, ino } = await file.stat();
+          const version = `${path}:${ino}:${mtimeMs}:${size}`;
+          if (version === cached?.version) return cached.messages;
+          const messages = await readTail(file, size);
+          cached = { version, messages };
+          warned = false;
+          return messages;
+        } finally {
+          await file.close();
         }
-        const snapshot = JSON.stringify({ type: 'transcript', messages: messages.reverse() });
-        if (!stopped && snapshot !== previousMessages) publish(snapshot);
-        previousMessages = snapshot;
-        previousFile = version;
-        warned = false;
-      } finally {
-        await file.close();
       }
     } catch (error) {
-      if (!warned && !stopped && (configuredPath || error.code !== 'ENOENT')) {
+      if (!warned && (configuredPath || error.code !== 'ENOENT')) {
         console.warn('VRBridge transcript could not be read:', error.code ?? error.name);
         warned = true;
       }
-      clearTranscript();
-    } finally {
-      if (!stopped) timer = setTimeout(poll, 1000).unref();
     }
-  }
-  void poll();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
+    cached = undefined;
+    return [];
   };
+}
+
+async function readTail(file, size) {
+  const offset = Math.max(0, size - maxReadBytes);
+  const buffer = Buffer.alloc(size - offset);
+  const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
+  const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
+  if (offset > 0) lines.shift();
+  lines.pop(); // Ignore the potentially incomplete final line.
+  const messages = [];
+  for (let index = lines.length - 1; index >= 0 && messages.length < maxMessages; index--) {
+    const message = readMessage(lines[index]);
+    if (message) messages.push(message);
+  }
+  return messages.reverse();
 }
 
 function readMessage(line) {

@@ -4,11 +4,12 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createTransport, isLocal, readRequest, sendJson, statusFor } from './transport.js';
 import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
-import { watchTranscript } from './transcript.js';
+import { createTranscriptReader } from './transcript.js';
 import { createScreenshots } from './screenshots.js';
 import { handleMesh } from './meshes.js';
 import { serveTexture } from './textures.js';
 import { createApi } from './api.js';
+import { openScene } from './scene.js';
 
 function integer(name, fallback, minimum, maximum) {
   const value = Number(process.env[name] ?? fallback);
@@ -37,15 +38,13 @@ const listener = (request, response) => {
 };
 const server = cert ? createHttpsServer({ cert: readFileSync(cert), key: readFileSync(key) }, listener)
   : createHttpServer(listener);
-let transcript;
+const readTranscript = createTranscriptReader(process.env.VRBRIDGE_TRANSCRIPT_FILE);
 const transport = createTransport(server, {
-  version, timeoutMs, maxResponseBytes: 8 * 1024 * 1024,
-  onConnect(socket) {
-    if (transcript) socket.send(transcript);
-  },
+  version, timeoutMs, maxResponseBytes: 8 * 1024 * 1024, sceneSnapshot: () => scene.snapshot(),
 });
+const scene = await openScene(limits, transport);
 const screenshots = createScreenshots(transport);
-const execute = createApi(limits, screenshots);
+const execute = createApi(scene, screenshots);
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
@@ -65,11 +64,11 @@ async function handle(request, response) {
     await serveTexture(request, response, path.slice('/assets/'.length));
     return;
   }
-  if (path === '/session') {
+  if (path === '/session' || path === '/transcript') {
     if (request.method !== 'GET' || request.headers.origin ||
         request.headers['x-vrbridge-client'] !== '1' ||
         ![undefined, 'same-origin'].includes(request.headers['sec-fetch-site'])) {
-      sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use the same-origin application bootstrap.'));
+      sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use the same-origin application request.'));
       return;
     }
     const viewerVersion = request.headers['x-vrbridge-version'];
@@ -78,6 +77,11 @@ async function handle(request, response) {
         ...failure(null, 'VERSION_MISMATCH', 'Reload the viewer to match the running bridge version.'),
         serverVersion: version, viewerVersion: viewerVersion ?? null,
       });
+      return;
+    }
+    if (path === '/transcript') {
+      const messages = await readTranscript();
+      if (!response.destroyed) sendJson(response, 200, { messages });
       return;
     }
     sendJson(response, 200, { token: transport.token, limits });
@@ -127,22 +131,16 @@ async function handle(request, response) {
   response.end(data);
 }
 
-let stopTranscript;
 server.on('error', error => {
   console.error('VRBridge startup failed:', error.message);
   process.exitCode = 1;
 });
 server.listen(port, '127.0.0.1', () => {
-  stopTranscript = watchTranscript({ path: process.env.VRBRIDGE_TRANSCRIPT_FILE }, snapshot => {
-    transcript = snapshot;
-    transport.publish(snapshot);
-  });
   console.log('Codex API:', `${cert ? 'https' : 'http'}://localhost:${server.address().port}`);
   console.log('Press Ctrl+C to stop VRBridge.');
 });
 
 function shutdown() {
-  stopTranscript?.();
   transport.close();
   server.close();
   server.closeAllConnections();

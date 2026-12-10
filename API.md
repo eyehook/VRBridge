@@ -21,7 +21,7 @@ The viewer reports its page version during session bootstrap and WebSocket conne
 {"operation":"scene.update","params":{"id":"object-1","material":{"metalness":0.75}}}
 ```
 
-Over WebSocket, the bridge adds a unique `requestId` and a relative `timeoutMs` budget. The application uses the same ID in its reply. The HTTP response contains that reply.
+For operations that query the viewer over WebSocket, the bridge adds a unique `requestId` and a relative `timeoutMs` budget. The application uses the same ID in its reply. The HTTP response contains that reply.
 
 ```json
 {"requestId":"809cee42-b330-4386-bb41-8c8aaaf3cad4","success":true,"result":{"id":"object-1","deleted":true}}
@@ -43,10 +43,14 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
 | 500 | `EXECUTION_FAILED`, `INTERNAL_ERROR` |
 | 502 | `INVALID_RESPONSE` |
-| 503 | `DISCONNECTED`, `INTERRUPTED`, `BUSY`, `TRACKING_UNAVAILABLE` |
+| 503 | `DISCONNECTED`, `INTERRUPTED`, `BUSY`, `TRACKING_UNAVAILABLE`, `MARK_UNAVAILABLE` |
 | 504 | `TIMEOUT` |
 
 ## Scene operations
+
+The server owns one scene and saves it in the Git-ignored `scene-data/scene.json`. Reads, deletion, clearing, and edits with absolute positions work without a connected viewer. Device- and mark-relative edits query the active viewer once and save the resulting world position.
+
+A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
 | Operation | Parameters and result |
 | --- | --- |
@@ -54,10 +58,10 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `meshId` to replace a mesh object’s geometry. Returns the complete object. |
 | `scene.get` | Takes `id` and returns the complete object. |
 | `scene.list` | Returns an array of all managed objects. |
-| `scene.delete` | Takes `id`, disposes the object, and returns `{id, deleted: true}`. |
-| `scene.clear` | Disposes all managed objects and returns `{removed}`. The grid, lights, and diagnostics belong to the application. |
+| `scene.delete` | Takes `id`, removes the object from the saved scene, and returns `{id, deleted: true}`. |
+| `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
 
-IDs are stable within the loaded application. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Material values are between 0 and 1. Primitive geometry is centered on the object origin and uses fixed tessellation. Raw meshes use their authored local coordinates.
+Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Material values are between 0 and 1. Primitive geometry is centered on the object origin and uses fixed tessellation. Raw meshes use their authored local coordinates.
 
 | Type | Default geometry in meters | Orientation |
 | --- | --- | --- |
@@ -93,7 +97,7 @@ Apply the returned ID by passing `material.textureId` to `scene.create` or `scen
 {"operation":"scene.update","params":{"id":"object-1","material":{"textureId":"<id from texture.list>"}}}
 ```
 
-The browser fetches the raw image separately from the JSON command and uses it as an sRGB color map with the primitive's existing texture coordinates. The material's color multiplies the image color. Use white for an untinted result. Pass `textureId: null` to remove the map, or omit it to leave the current map in place. If the new image cannot be loaded before the command finishes, the scene change is left unapplied.
+The browser fetches the raw image separately from the JSON command and uses it as an sRGB color map with the primitive's existing texture coordinates. The material's color multiplies the image color. Use white for an untinted result. Pass `textureId: null` to remove the map, or omit it to leave the current map in place. The server checks that the texture is registered before saving. If the viewer cannot load it, an existing rendered object retains its previous appearance and the viewer reports a scene loading error.
 
 ## Tracking
 
@@ -136,7 +140,7 @@ Use the ID with `scene.create` to place an independent instance, or with `scene.
 {"operation":"scene.update","params":{"id":"object-1","meshId":"<revised mesh ID>"}}
 ```
 
-Replacement preserves the object's ID, transforms, visibility, name, and material unless the same update changes them. A failed replacement leaves the current object intact. Instances sharing the old geometry keep it. A color texture requires UVs. When replacing a textured mesh with geometry that has no UVs, include `"material":{"textureId":null}` in the same update.
+Replacement preserves the object's ID, transforms, visibility, name, and material unless the same update changes them. An invalid replacement leaves the saved object intact. If the viewer cannot load the saved replacement, it retains the currently rendered geometry and reports a scene loading error. Instances sharing the old geometry keep it. A color texture requires UVs. When replacing a textured mesh with geometry that has no UVs, include `"material":{"textureId":null}` in the same update.
 
 Use the `meshId` returned by `scene.get` or `scene.list` to download a mesh object's source geometry. Geometry stays in local coordinates. The scene object descriptor provides its transform and material separately.
 

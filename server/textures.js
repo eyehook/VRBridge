@@ -57,7 +57,7 @@ function imageInfo(bytes) {
   return null;
 }
 
-async function metadata(id) {
+export async function readTextureMetadata(id) {
   try {
     return JSON.parse(await readFile(join(directory, id, 'texture.json'), 'utf8'));
   } catch (error) {
@@ -71,7 +71,7 @@ async function list() {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const textures = await Promise.all(ids.filter(id => validId.test(id)).map(metadata));
+  const textures = await Promise.all(ids.filter(id => validId.test(id)).map(readTextureMetadata));
   return textures.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -84,7 +84,7 @@ async function upload({ path, name }, requestId, signal) {
   }
   const id = createHash('sha256').update(name.normalize('NFC').toLowerCase()).digest('hex');
   const conflict = () => failure(requestId, 'TEXTURE_NAME_EXISTS', 'A texture with that name is already registered.');
-  if (await metadata(id)) return conflict();
+  if (await readTextureMetadata(id)) return conflict();
 
   let bytes;
   try {
@@ -140,7 +140,7 @@ export async function serveTexture(request, response, id) {
     response.setHeader('Allow', 'GET');
     return sendJson(response, 405, failure(null, 'METHOD_NOT_ALLOWED', 'Use GET to fetch a texture.'));
   }
-  const info = validId.test(id) && await metadata(id);
+  const info = validId.test(id) && await readTextureMetadata(id);
   if (!info) return sendJson(response, 404, failure(null, 'TEXTURE_NOT_FOUND', 'No uploaded texture has that ID.'));
   const bytes = await readFile(join(directory, id, 'image'));
   response.writeHead(200, {

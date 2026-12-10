@@ -34,14 +34,19 @@ async function readStored(file) {
   }
 }
 
+export async function readMeshMetadata(id) {
+  const bytes = await readStored(join(directory, id, 'mesh.json'));
+  return bytes && JSON.parse(bytes);
+}
+
 export async function listMeshes() {
   const names = await readdir(directory).catch(error => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
   const entries = await Promise.all(names.filter(id => validId.test(id)).sort()
-    .map(id => readStored(join(directory, id, 'mesh.json'))));
-  return { requestId: randomUUID(), success: true, result: entries.filter(Boolean).map(bytes => JSON.parse(bytes)) };
+    .map(readMeshMetadata));
+  return { requestId: randomUUID(), success: true, result: entries.filter(Boolean) };
 }
 
 async function upload(request, response) {

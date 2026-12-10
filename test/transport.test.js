@@ -8,8 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { ExtrudeGeometry, Scene, Shape } from 'three';
-import { createRegistry } from '../client/operations.js';
-import { registerScene } from '../client/scene.js';
+import { createSceneRenderer } from '../client/scene.js';
 
 function archBytes(halfWidth, includeAttributes = true) {
   const shape = new Shape();
@@ -49,32 +48,49 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     ...['server', 'client', 'package.json', 'VERSION'].map(name => cp(source(name), join(checkout, name), { recursive: true })),
     symlink(source('node_modules'), join(checkout, 'node_modules'), 'dir'),
   ]);
-  const processHandle = spawn(process.execPath, ['server/index.js'], {
-    cwd: checkout,
-    env: { ...process.env, PORT: '0', VRBRIDGE_TIMEOUT_MS: '800', VRBRIDGE_MAX_REQUEST_BYTES: '256' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  const transcriptPath = join(checkout, 'transcript.jsonl');
+  const transcriptMessage = (role, text) => JSON.stringify({
+    type: 'realtime_item', payload: { type: 'transcript_segment', role, text },
   });
-  t.after(async () => {
-    if (processHandle.exitCode === null && processHandle.signalCode === null) {
+  await writeFile(transcriptPath, transcriptMessage('user', 'Hello') + '\n');
+
+  let processHandle;
+  async function startBridge() {
+    processHandle = spawn(process.execPath, ['server/index.js'], {
+      cwd: checkout,
+      env: {
+        ...process.env, PORT: '0', VRBRIDGE_TIMEOUT_MS: '800', VRBRIDGE_MAX_REQUEST_BYTES: '256',
+        VRBRIDGE_TRANSCRIPT_FILE: transcriptPath,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return new Promise((resolve, reject) => {
+      let output = '';
+      processHandle.stderr.on('data', chunk => { output += chunk; });
+      processHandle.stdout.on('data', chunk => {
+        const match = chunk.toString().match(/http:\/\/localhost:\d+/);
+        if (match) resolve(match[0].replace('localhost', '127.0.0.1'));
+      });
+      processHandle.once('exit', code => reject(new Error(`Bridge exited (${code}): ${output}`)));
+    });
+  }
+  async function stopBridge() {
+    if (processHandle?.exitCode === null && processHandle.signalCode === null) {
       const exited = once(processHandle, 'exit');
       processHandle.kill();
       await exited;
     }
+  }
+  t.after(async () => {
+    await stopBridge();
     await rm(checkout, { recursive: true, force: true });
   });
-  const base = await new Promise((resolve, reject) => {
-    let output = '';
-    processHandle.stderr.on('data', chunk => { output += chunk; });
-    processHandle.stdout.on('data', chunk => {
-      const match = chunk.toString().match(/http:\/\/localhost:\d+/);
-      if (match) resolve(match[0].replace('localhost', '127.0.0.1'));
-    });
-    processHandle.once('exit', code => reject(new Error(`Bridge exited (${code}): ${output}`)));
-  });
+  let base = await startBridge();
   const post = body => fetch(base + '/execute', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const state = async () => (await fetch(base + '/state')).json();
+  const call = async (operation, params = {}) => (await post({ operation, params })).json();
   const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim();
   const page = await fetch(base + '/');
   assert.equal(page.headers.get('cache-control'), 'no-store');
@@ -120,7 +136,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.equal(asset.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await asset.arrayBuffer()), woodPng);
   assert.equal((await fetch(base + '/assets/' + wood.id, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
-  await t.test('raw arch upload, download, marked placement and isolated replacement', async t => {
+  await t.test('raw arch upload, download, offline placement and isolated replacement', async t => {
     const uploadMesh = bytes => fetch(base + '/mesh/uploads', {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes,
     });
@@ -158,14 +174,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const nativeFetch = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', (url, options) => nativeFetch(new URL(url, base), options));
     const scene = new Scene();
-    const registry = createRegistry();
-    registerScene(registry, scene, async () => ({}), { maxObjects: 5, maxScale: 20, maxDimension: 10 }, () => [1, 0, -3]);
-    const call = (operation, params) => registry.dispatch({ requestId: 'mesh-test', operation, params });
+    const render = createSceneRenderer(scene);
     const { result: first } = await call('scene.create', {
       type: 'mesh', meshId: original.meshId, name: 'Arch', material: { color: '#334455' },
-      position: { relativeTo: 'markedPosition', offset: [0, 0, 0] },
+      position: [1, 0, -3],
     });
     const { result: second } = await call('scene.create', { type: 'mesh', meshId: original.meshId });
+    await render({ type: 'scene.snapshot', objects: [first, second] });
     assert.deepEqual(first.position, [1, 0, -3]);
     const [firstObject, secondObject] = scene.children;
     const shared = firstObject.geometry;
@@ -180,6 +195,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const expected = { ...first, meshId: wider.meshId };
     assert.deepEqual((await call('scene.update', { id: first.id, meshId: wider.meshId })).result, expected);
     assert.deepEqual((await call('scene.get', { id: first.id })).result, expected);
+    await render({ type: 'scene.upsert', object: expected });
     assert.equal(firstObject.geometry.hasAttribute('normal'), true);
     assert.equal(firstObject.geometry.hasAttribute('uv'), false);
     firstObject.geometry.computeBoundingBox();
@@ -187,6 +203,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(secondObject.geometry, shared);
     assert.equal(disposals, 0);
     await call('scene.delete', { id: second.id });
+    await render({ type: 'scene.delete', id: second.id });
     assert.equal(disposals, 1);
   });
   const screenshot = await fetch(base + '/screenshot', { method: 'POST' });
@@ -195,7 +212,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const pose = await fetch(base + '/pose');
   assert.equal(pose.status, 503);
   assert.deepEqual(await pose.json(), { pose: null, reason: 'disconnected' });
-  assert.equal((await (await post({ operation: 'scene.list' })).json()).error.code, 'DISCONNECTED');
+  const { result: [savedArch] } = await call('scene.list');
+  assert.equal(savedArch.name, 'Arch');
+  assert.equal((await call('scene.create', {
+    type: 'box', position: { relativeTo: 'markedPosition', offset: [0, 0, 0] },
+  })).error.code, 'DISCONNECTED');
   assert.equal((await post({ operation: 'test.echo' })).status, 404);
   assert.equal((await post({ operation: 'scene.create', params: { type: 'unknown' } })).status, 400);
   const discovery = await (await post({ operation: 'api.describe' })).json();
@@ -215,6 +236,21 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       ...(viewerVersion ? { 'X-VRBridge-Version': viewerVersion } : {}),
     },
   });
+  const getTranscript = (viewerVersion, headers = {}) => fetch(base + '/transcript', {
+    headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': viewerVersion, ...headers },
+  });
+  assert.equal((await fetch(base + '/transcript')).status, 403);
+  assert.equal((await getTranscript(version, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await getTranscript('999.0.0')).status, 409);
+  const initialTranscript = await getTranscript(version);
+  assert.equal(initialTranscript.headers.get('cache-control'), 'no-store');
+  const hello = { role: 'user', text: 'Hello' };
+  const reply = { role: 'assistant', text: 'Fresh reply' };
+  assert.deepEqual(await initialTranscript.json(), { messages: [hello] });
+  await writeFile(transcriptPath, [transcriptMessage('user', 'Hello'),
+    transcriptMessage('assistant', 'Fresh reply'), transcriptMessage('user', 'Incomplete')].join('\n'));
+  assert.deepEqual(await (await getTranscript(version)).json(), { messages: [hello, reply] });
+
   const stale = await bootstrap('999.0.0');
   assert.equal(stale.status, 409);
   const mismatch = await stale.json();
@@ -231,26 +267,34 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.match((await once(wrong, 'error'))[0].message, /403/);
   const socket = new WebSocket(wsUrl, token, { origin: base });
   t.after(() => socket.terminate());
-  await once(socket, 'open');
+  const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+  assert.deepEqual(snapshot, { type: 'scene.snapshot', objects: [savedArch] });
   assert.deepEqual(await state(), { connected: true });
   const standby = new WebSocket(wsUrl, token, { origin: base });
   assert.match((await once(standby, 'error'))[0].message, /409/);
 
   const commands = [];
   let interrupt;
+  let waitForInterrupt = false;
   const interrupted = new Promise(resolve => { interrupt = resolve; });
   socket.on('message', data => {
     const message = JSON.parse(data);
-    if (message.operation === 'scene.get') {
+    if (message.operation === 'player.getMarkedPosition') {
       commands.push(message);
       if (commands.length === 2) {
         socket.send(JSON.stringify({ requestId: 'unmatched', success: true, result: 999 }));
-        for (const command of commands.toReversed()) {
-          socket.send(JSON.stringify({ requestId: command.requestId, success: true, result: command.params.id }));
+        for (const [index, command] of [...commands.entries()].reverse()) {
+          socket.send(JSON.stringify({
+            requestId: command.requestId, success: true, result: { available: true, position: [index, 0, 0] },
+          }));
         }
+      } else if (commands.length > 2) {
+        socket.send(JSON.stringify({
+          requestId: message.requestId, success: true, result: { available: true, position: [5, 1, -6] },
+        }));
       }
     }
-    if (message.operation === 'scene.clear') interrupt();
+    if (message.operation === 'player.getPose' && waitForInterrupt) interrupt();
     if (message.operation === 'diagnostics.capture') {
       socket.send(JSON.stringify({ requestId: message.requestId, success: true, result: {} }));
     }
@@ -286,26 +330,52 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.equal(report.status, 200);
   assert.equal((await status(failedCapture.captureId)).status, 'failed');
 
-  const echoed = await Promise.all(['object-1', 'object-2'].map(async id =>
-    (await post({ operation: 'scene.get', params: { id } })).json()));
-  assert.deepEqual(echoed.map(result => result.result), ['object-1', 'object-2']);
+  const echoed = await Promise.all([call('player.getMarkedPosition'), call('player.getMarkedPosition')]);
+  assert.deepEqual(echoed.map(reply => reply.result.position), [[0, 0, 0], [1, 0, 0]]);
   assert.notEqual(echoed[0].requestId, echoed[1].requestId);
-  const timeout = await post({ operation: 'scene.list' });
+
+  const delta = new Promise(resolve => {
+    function receive(data) {
+      const message = JSON.parse(data);
+      if (message.type !== 'scene.upsert') return;
+      socket.off('message', receive);
+      resolve(message);
+    }
+    socket.on('message', receive);
+  });
+  const { result: movedArch } = await call('scene.update', {
+    id: savedArch.id, position: { relativeTo: 'markedPosition', offset: [0, 0.25, 0] },
+  });
+  assert.deepEqual(movedArch.position, [5, 1.25, -6]);
+  assert.deepEqual(await delta, { type: 'scene.upsert', object: movedArch });
+
+  const timeout = await post({ operation: 'player.getPose' });
   assert.equal(timeout.status, 504);
   assert.equal((await timeout.json()).error.code, 'TIMEOUT');
 
-  const pending = post({ operation: 'scene.clear' });
+  waitForInterrupt = true;
+  const pending = call('player.getPose');
   await interrupted;
   socket.close();
-  assert.equal((await (await pending).json()).error.code, 'INTERRUPTED');
+  assert.equal((await pending).error.code, 'INTERRUPTED');
+
   const reconnect = new WebSocket(wsUrl, token, { origin: base });
   t.after(() => reconnect.terminate());
-  const replay = [];
-  reconnect.on('message', data => {
-    const msg = JSON.parse(data);
-    if (msg.operation) replay.push(msg.operation);
+  assert.deepEqual(JSON.parse((await once(reconnect, 'message'))[0]), {
+    type: 'scene.snapshot', objects: [movedArch],
   });
-  await once(reconnect, 'open');
-  assert.deepEqual(await state(), { connected: true });
-  assert.deepEqual(replay, []);
+
+  await stopBridge();
+  await writeFile(join(checkout, 'VERSION'), version + '\n');
+  base = await startBridge();
+  assert.deepEqual(await state(), { connected: false });
+  assert.deepEqual((await call('scene.get', { id: movedArch.id })).result, movedArch);
+  assert.deepEqual((await call('scene.clear')).result, { removed: 1 });
+
+  await stopBridge();
+  base = await startBridge();
+  assert.deepEqual((await call('scene.list')).result, []);
+  const concurrent = await Promise.all([call('scene.create', { type: 'box' }), call('scene.create', { type: 'sphere' })]);
+  assert.deepEqual(concurrent.map(({ result }) => result.id).sort(), ['object-3', 'object-4']);
+  assert.equal((await call('scene.list')).result.length, 2);
 });

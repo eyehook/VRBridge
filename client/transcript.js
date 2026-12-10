@@ -76,3 +76,38 @@ function wrap(text) {
   }
   return lines;
 }
+
+export function pollTranscript(version, update) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer;
+  let previous;
+
+  async function refresh() {
+    try {
+      const response = await fetch('/transcript', {
+        headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      });
+      if (!response.ok) throw new Error('Transcript request failed.');
+      const snapshot = await response.text();
+      if (!signal.aborted && snapshot !== previous) {
+        update(JSON.parse(snapshot).messages);
+        previous = snapshot;
+      }
+    } catch {
+      if (!signal.aborted && previous !== undefined) {
+        update([]);
+        previous = undefined;
+      }
+    } finally {
+      if (!signal.aborted) timer = setTimeout(refresh, 1000);
+    }
+  }
+
+  void refresh();
+  return () => {
+    controller.abort();
+    clearTimeout(timer);
+  };
+}
