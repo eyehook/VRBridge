@@ -3,30 +3,30 @@ import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invalid, object } from '../client/operations.js';
+import { object } from '../client/operations.js';
+import { textureIdSchema } from '../client/api-schema.js';
 import { failure } from '../client/protocol.js';
 import { sendJson } from './transport.js';
 
 const directory = fileURLToPath(new URL('../uploads/', import.meta.url));
 const maxBytes = 8 * 1024 * 1024;
 const maxDimension = 2048;
-const idPattern = '^[a-f0-9]{64}$';
-const validId = new RegExp(idPattern);
+const validId = new RegExp(textureIdSchema.pattern);
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 const pngEnd = Buffer.from('0000000049454e44ae426082', 'hex');
 const nameSchema = { type: 'string', pattern: '^[^\\u0000-\\u001f\\u007f]+$', maxLength: 120 };
 const fields = {
-  id: { type: 'string', pattern: idPattern }, name: nameSchema, mimeType: { enum: ['image/png', 'image/jpeg'] },
+  id: textureIdSchema, name: nameSchema, mimeType: { enum: ['image/png', 'image/jpeg'] },
   width: { type: 'integer' }, height: { type: 'integer' },
 };
 const descriptor = object(fields, Object.keys(fields));
-const uploadOperation = {
+export const uploadOperation = {
   name: 'texture.upload',
   description: 'Copy a PNG or JPEG from an absolute Mac file path and register it under a unique texture name.',
   parameters: object({ name: nameSchema, path: { type: 'string', maxLength: 4096 } }, ['name', 'path']),
   response: descriptor,
 };
-const listOperation = {
+export const listOperation = {
   name: 'texture.list',
   description: 'List uploaded textures, including unused textures. Pass an ID as material.textureId in a scene command.',
   parameters: object(),
@@ -124,20 +124,12 @@ async function upload({ path, name }, requestId, signal) {
   return { requestId, success: true, result };
 }
 
-export async function executeWithTextures(operation, params, signal, execute) {
-  if (operation === uploadOperation.name || operation === listOperation.name) {
-    const requestId = randomUUID();
-    const schema = operation === uploadOperation.name ? uploadOperation : listOperation;
-    const error = invalid(params, schema.parameters);
-    if (error) return failure(requestId, 'INVALID_PARAMETERS', error);
-    if (operation === uploadOperation.name) return upload(params, requestId, signal);
-    return { requestId, success: true, result: await list() };
-  }
-  const result = await execute(operation, params, signal);
-  if (operation === 'api.describe' && result.success && Array.isArray(result.result?.operations)) {
-    result.result.operations.push(uploadOperation, listOperation);
-  }
-  return result;
+export function uploadTexture(params, signal) {
+  return upload(params, randomUUID(), signal);
+}
+
+export async function listTextures() {
+  return { requestId: randomUUID(), success: true, result: await list() };
 }
 
 export async function serveTexture(request, response, id) {

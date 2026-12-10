@@ -1,9 +1,8 @@
+import { markOperation } from './api-schema.js';
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, EdgesGeometry, Line, LineBasicMaterial,
   LineSegments, Vector3,
 } from 'three';
-import { object } from './operations.js';
-import { tuple } from './scene.js';
 
 const NORMAL = 'NORMAL';
 const MARK_HORIZONTAL = 'MARK_HORIZONTAL';
@@ -59,11 +58,7 @@ export function createSpatialMark(registry, scene, rig) {
     return confirmed?.toArray() ?? null;
   }
 
-  registry.register('player.getMarkedPosition', 'Read the confirmed world-space mark in meters.',
-    object(), { oneOf: [
-      object({ available: { enum: [true] }, position: tuple(3) }, ['available', 'position']),
-      object({ available: { enum: [false] }, position: { type: 'null' } }, ['available', 'position']),
-    ] }, () => ({ available: confirmed !== null, position: readPosition() }));
+  registry.registerDefinition(markOperation, () => ({ available: confirmed !== null, position: readPosition() }));
 
   function finish() {
     mode = NORMAL;

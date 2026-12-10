@@ -1,8 +1,6 @@
 import { SRGBColorSpace, Texture } from 'three';
 import { OperationError } from './operations.js';
 
-export const textureIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
-
 async function loadTexture(id, signal) {
   try {
     const response = await fetch(`/assets/${id}`, { signal });

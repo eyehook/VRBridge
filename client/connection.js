@@ -1,11 +1,17 @@
 import { failure } from './protocol.js';
 
-export function connectApplication({ registry, configure, onStatus, onEvent }) {
+export function connectApplication({ version, registry, configure, onStatus, onEvent }) {
   let configured = false;
   async function connect() {
     let socket;
     try {
-      const response = await fetch('/session', { headers: { 'X-VRBridge-Client': '1' } });
+      const response = await fetch('/session', {
+        headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
+      });
+      if (response.status === 409) {
+        onStatus(false, 'Reload to match bridge version');
+        return;
+      }
       if (!response.ok) throw new Error('Session bootstrap failed.');
       const { token, limits } = await response.json();
       if (!configured) {
@@ -13,6 +19,7 @@ export function connectApplication({ registry, configure, onStatus, onEvent }) {
         configured = true;
       }
       const url = new URL('/live', location.href);
+      url.searchParams.set('version', version);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       socket = new WebSocket(url, token);
     } catch {

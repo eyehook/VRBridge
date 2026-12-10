@@ -34,19 +34,14 @@ export const applicationStatuses = new Map([
   ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
 ]);
 
-async function readPage(fileUrl) {
-  const [page, versionFile] = await Promise.all([
-    readFile(fileUrl, 'utf8'),
-    readFile(new URL('../VERSION', import.meta.url), 'utf8'),
-  ]);
-  const version = versionFile.trim();
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('VERSION must use major.minor.patch format.');
-  return page.replace('{{VERSION}}', version);
+async function readPage(fileUrl, version) {
+  const page = await readFile(fileUrl, 'utf8');
+  return page.replaceAll('{{VERSION}}', version);
 }
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
-  ...['client', 'transcript', 'operations', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache'].map(
+  ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
   ['/style.css', ['../client/style.css', 'text/css']],
   ...['three.module', 'three.core'].map(name => [
@@ -54,5 +49,5 @@ export const applicationFiles = new Map([
   ]),
 ].map(([path, [file, type]]) => {
   const fileUrl = new URL(file, import.meta.url);
-  return [path, { type, load: () => path === '/' ? readPage(fileUrl) : readFile(fileUrl) }];
+  return [path, { type, load: version => path === '/' ? readPage(fileUrl, version) : readFile(fileUrl) }];
 }));

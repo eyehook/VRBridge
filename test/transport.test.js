@@ -64,7 +64,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(asset.headers.get('cache-control'), 'no-store');
     const body = await asset.text();
     assert.ok(body.includes(text));
-    if (url === '/') assert.ok(body.includes('v999.0.0'));
+    if (url === '/') assert.ok(body.includes(`v${version}`));
   }
   assert.deepEqual(await state(), { connected: false });
   const woodPng = Buffer.from(
@@ -92,13 +92,38 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const pose = await fetch(base + '/pose');
   assert.equal(pose.status, 503);
   assert.deepEqual(await pose.json(), { pose: null, reason: 'disconnected' });
-  assert.equal((await (await post({ operation: 'test.echo' })).json()).error.code, 'DISCONNECTED');
+  assert.equal((await (await post({ operation: 'scene.list' })).json()).error.code, 'DISCONNECTED');
+  assert.equal((await post({ operation: 'test.echo' })).status, 404);
+  assert.equal((await post({ operation: 'scene.create', params: { type: 'unknown' } })).status, 400);
+  const discovery = await (await post({ operation: 'api.describe' })).json();
+  assert.equal(discovery.success, true);
+  assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
+    'api.describe', 'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
+    'player.getPose', 'player.getMarkedPosition', 'diagnostics.capture', 'diagnostics.captureStatus',
+    'texture.upload', 'texture.list',
+  ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
   assert.equal((await post({ operation: 'test.echo', params: { value: 'x'.repeat(256) } })).status, 413);
   assert.equal((await fetch(base + '/session')).status, 403);
   assert.equal((await fetch(base + '/state', { headers: { Origin: 'https://other.example' } })).status, 403);
-  const { token } = await (await fetch(base + '/session', { headers: { 'X-VRBridge-Client': '1' } })).json();
-  const wsUrl = base.replace('http', 'ws') + '/live';
+  const bootstrap = viewerVersion => fetch(base + '/session', {
+    headers: {
+      'X-VRBridge-Client': '1',
+      ...(viewerVersion ? { 'X-VRBridge-Version': viewerVersion } : {}),
+    },
+  });
+  const stale = await bootstrap('999.0.0');
+  assert.equal(stale.status, 409);
+  const mismatch = await stale.json();
+  assert.equal(mismatch.error.code, 'VERSION_MISMATCH');
+  assert.equal(mismatch.serverVersion, version);
+  assert.equal(mismatch.viewerVersion, '999.0.0');
+  assert.equal((await bootstrap()).status, 409);
+  const { token } = await (await bootstrap(version)).json();
+  const liveUrl = base.replace('http', 'ws') + '/live';
+  const mismatchedSocket = new WebSocket(liveUrl + '?version=999.0.0', token, { origin: base });
+  assert.match((await once(mismatchedSocket, 'error'))[0].message, /409/);
+  const wsUrl = liveUrl + '?version=' + version;
   const wrong = new WebSocket(wsUrl, 'wrong-token', { origin: base });
   assert.match((await once(wrong, 'error'))[0].message, /403/);
   const socket = new WebSocket(wsUrl, token, { origin: base });
@@ -113,29 +138,22 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const interrupted = new Promise(resolve => { interrupt = resolve; });
   socket.on('message', data => {
     const message = JSON.parse(data);
-    if (message.operation === 'test.echo') {
+    if (message.operation === 'scene.get') {
       commands.push(message);
       if (commands.length === 2) {
         socket.send(JSON.stringify({ requestId: 'unmatched', success: true, result: 999 }));
         for (const command of commands.toReversed()) {
-          socket.send(JSON.stringify({ requestId: command.requestId, success: true, result: command.params.value }));
+          socket.send(JSON.stringify({ requestId: command.requestId, success: true, result: command.params.id }));
         }
       }
     }
-    if (message.operation === 'test.interrupt') interrupt();
+    if (message.operation === 'scene.clear') interrupt();
     if (message.operation === 'diagnostics.capture') {
       socket.send(JSON.stringify({ requestId: message.requestId, success: true, result: {} }));
     }
-    if (message.operation === 'api.describe') {
-      socket.send(JSON.stringify({ requestId: message.requestId, success: true, result: {
-        operations: [{ name: 'diagnostics.capture' }],
-      } }));
-    }
   });
 
-  const discovery = await (await post({ operation: 'api.describe' })).json();
-  assert.ok(discovery.result.operations.some(operation => operation.name === 'diagnostics.captureStatus'));
-  assert.ok(discovery.result.operations.some(operation => operation.name === 'texture.upload'));
+  assert.deepEqual((await (await post({ operation: 'api.describe' })).json()).result, discovery.result);
   const capture = async () => (await (await post({ operation: 'diagnostics.capture' })).json()).result;
   const status = async captureId => (await (await post({
     operation: 'diagnostics.captureStatus', params: { captureId },
@@ -165,15 +183,15 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.equal(report.status, 200);
   assert.equal((await status(failedCapture.captureId)).status, 'failed');
 
-  const echoed = await Promise.all([1, 2].map(async value =>
-    (await post({ operation: 'test.echo', params: { value } })).json()));
-  assert.deepEqual(echoed.map(result => result.result), [1, 2]);
+  const echoed = await Promise.all(['object-1', 'object-2'].map(async id =>
+    (await post({ operation: 'scene.get', params: { id } })).json()));
+  assert.deepEqual(echoed.map(result => result.result), ['object-1', 'object-2']);
   assert.notEqual(echoed[0].requestId, echoed[1].requestId);
-  const timeout = await post({ operation: 'test.timeout' });
+  const timeout = await post({ operation: 'scene.list' });
   assert.equal(timeout.status, 504);
   assert.equal((await timeout.json()).error.code, 'TIMEOUT');
 
-  const pending = post({ operation: 'test.interrupt' });
+  const pending = post({ operation: 'scene.clear' });
   await interrupted;
   socket.close();
   assert.equal((await (await pending).json()).error.code, 'INTERRUPTED');

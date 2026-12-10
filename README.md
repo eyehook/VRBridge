@@ -22,7 +22,7 @@ For “Create a red sphere at the mark,” “Move the blue box to the mark,” 
 
 For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop transcript preview. Tracked poses and device-relative placement require an immersive session.
 
-Reload the page to pick up changes to the browser files or version label. Restart the bridge after changing server code. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
+Reload the page to pick up browser file changes. Restart the bridge after changing server code or `VERSION`, then reload the viewer. The server rejects viewers whose page version differs from the running bridge. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
 
 ## Discover and run operations
 
@@ -49,27 +49,29 @@ Give Codex a PNG or JPEG and ask it to upload the image as a named texture, appl
 ## Architecture
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It forwards operation names and JSON objects without inspecting application parameters.
-- The browser registry validates parameters and dispatches explicitly registered operations. The built-in `api.describe` reads the same registry used for execution, including metadata and JSON Schemas.
+- The server owns the operation list, validates parameters, and answers `api.describe`. The server and browser use shared schemas for browser operations. The browser dispatches those operations to its local handlers.
 - The sandbox registers scene, tracking, and spatial mark handlers. It owns the meshes and their resources. A separate application module supplies static assets and the legacy pose HTTP adapter. Future apps can use the same transport and register other handlers.
 
 The server adds `requestId` and `timeoutMs` when forwarding each HTTP request. The browser returns the same ID in a success or error envelope. The transport routes the response back to that HTTP caller. It sends a cancellation message if the caller disconnects or the deadline expires. The browser retries connections with a fresh bootstrap and never replays operations.
 
 ### Register a custom operation
 
-In the application, register handlers on the same instance passed to `connectApplication`. Keep handlers local and return JSON-serializable data. The registry supports object properties, required keys, additional property restrictions, arrays and item counts, strings and patterns, finite numbers and bounds, booleans, null, enums, and `oneOf`. Response schemas describe the returned data. Asynchronous handlers can use their second argument, an `AbortSignal`, to stop work before applying a mutation.
+Define the operation in `client/api-schema.js` and include it in the server catalog in `server/api.js`. Register the handler with the browser registry passed to `connectApplication`. Keep handlers local and return JSON-serializable data. Asynchronous handlers can use their second argument, an `AbortSignal`, to stop work before applying a mutation.
 
 ```js
-registry.register(
-  'demo.echo',
-  'Return the supplied text.',
-  { type: 'object', properties: { text: { type: 'string', maxLength: 100 } },
+export const echoOperation = {
+  name: 'demo.echo',
+  description: 'Return the supplied text.',
+  parameters: { type: 'object', properties: { text: { type: 'string', maxLength: 100 } },
     required: ['text'], additionalProperties: false },
-  { type: 'string' },
-  ({ text }) => text,
-);
+  response: { type: 'string' },
+};
+
+// In the browser application, import echoOperation and attach its handler.
+registry.registerDefinition(echoOperation, ({ text }) => text);
 ```
 
-After loading the updated application, `api.describe` automatically advertises `demo.echo`. The transport requires no changes.
+After the server restarts, `api.describe` advertises `demo.echo`. Reload the viewer to enable its handler.
 
 ## Security and limits
 

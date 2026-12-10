@@ -17,7 +17,7 @@ const errorStatuses = new Map([
 export const statusFor = (result, applicationStatuses) => result.success ? 200 :
   errorStatuses.get(result.error.code) ?? applicationStatuses.get(result.error.code) ?? 500;
 
-export function createTransport(server, { timeoutMs, maxResponseBytes, onConnect }) {
+export function createTransport(server, { version, timeoutMs, maxResponseBytes, onConnect }) {
   const token = randomBytes(32).toString('base64url');
   const clients = new WebSocketServer({ noServer: true, maxPayload: maxResponseBytes });
   const pending = new Map();
@@ -26,9 +26,13 @@ export function createTransport(server, { timeoutMs, maxResponseBytes, onConnect
 
   server.on('upgrade', (request, socket, head) => {
     const origin = `${request.socket.encrypted ? 'https' : 'http'}://${request.headers.host}`;
-    if (request.url !== '/live' || !isLocal(request) || request.headers.origin !== origin ||
+    if (request.url?.split('?')[0] !== '/live' || !isLocal(request) || request.headers.origin !== origin ||
         request.headers['sec-websocket-protocol'] !== token) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    if (request.url !== `/live?version=${version}`) {
+      socket.end('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
       return;
     }
     if (active) {

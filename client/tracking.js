@@ -1,15 +1,7 @@
+import { devices, poseOperation } from './api-schema.js';
 import { Quaternion, Vector3 } from 'three';
-import { object } from './operations.js';
-import { devices, tuple } from './scene.js';
 
 const unavailable = Object.freeze({ available: false, position: null, orientation: null });
-const deviceSchema = { oneOf: [
-  object({ available: { enum: [false] }, position: { type: 'null' }, orientation: { type: 'null' } },
-    ['available', 'position', 'orientation']),
-  object({ available: { enum: [true] }, position: tuple(3), orientation: tuple(4),
-    emulatedPosition: { type: 'boolean' } }, ['available', 'position', 'orientation', 'emulatedPosition']),
-] };
-
 export function sampleFrame(xr, signal, readPose) {
   signal?.throwIfAborted();
   const session = xr.getSession();
@@ -79,11 +71,6 @@ export function createTracking(registry, xr, rig) {
 
   const sampleTracking = signal => sampleFrame(xr, signal, readTracking);
 
-  registry.register('player.getPose',
-    'Sample headset and controller grip poses on the next immersive frame in the scene world, including player locomotion from a local-floor reference. Timestamp is Unix epoch milliseconds at sampling. Unavailable devices have null transforms.',
-    object(), object({
-      timestamp: { type: 'integer' }, referenceSpace: { enum: ['local-floor'] },
-      ...Object.fromEntries(devices.map(device => [device, deviceSchema])),
-    }, ['timestamp', 'referenceSpace', ...devices]), (_, signal) => sampleTracking(signal));
+  registry.registerDefinition(poseOperation, (_, signal) => sampleTracking(signal));
   return sampleTracking;
 }

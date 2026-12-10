@@ -10,6 +10,16 @@ export class OperationError extends Error {
 export const object = (properties = {}, required = []) =>
   ({ type: 'object', properties, required, additionalProperties: false });
 
+export const describeOperation = {
+  name: 'api.describe',
+  description: 'Discover the operations and JSON Schemas supported by VRBridge.',
+  parameters: object(),
+  response: object({ operations: { type: 'array', items: object({
+    name: { type: 'string' }, description: { type: 'string' },
+    parameters: { type: 'object' }, response: { type: 'object' },
+  }, ['name', 'description', 'parameters', 'response']) } }, ['operations']),
+};
+
 export function invalid(value, schema, path = 'params') {
   if (schema.oneOf) {
     return schema.oneOf.filter(option => !invalid(value, option, path)).length === 1
@@ -63,15 +73,16 @@ export function createRegistry() {
   const operations = new Map();
 
   function register(name, description, parameters, response, handler) {
-    if (!operationName.test(name) || operations.has(name)) throw new Error(`Invalid or duplicate operation ${name}`);
-    operations.set(name, { metadata: { name, description, parameters, response }, handler });
+    registerDefinition({ name, description, parameters, response }, handler);
   }
 
-  register('api.describe', 'Discover the operations and JSON Schemas registered by this application.',
-    object(), object({ operations: { type: 'array', items: object({
-      name: { type: 'string' }, description: { type: 'string' },
-      parameters: { type: 'object' }, response: { type: 'object' },
-    }, ['name', 'description', 'parameters', 'response']) } }, ['operations']),
+  function registerDefinition(metadata, handler) {
+    const { name } = metadata;
+    if (!operationName.test(name) || operations.has(name)) throw new Error(`Invalid or duplicate operation ${name}`);
+    operations.set(name, { metadata, handler });
+  }
+
+  registerDefinition(describeOperation,
     () => ({ operations: [...operations.values()].map(({ metadata }) => metadata) }));
 
   async function dispatch({ requestId, operation, params, captureId }, signal) {
@@ -92,5 +103,5 @@ export function createRegistry() {
     }
   }
 
-  return { register, dispatch };
+  return { register, registerDefinition, dispatch };
 }

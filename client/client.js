@@ -142,10 +142,11 @@ renderer.setAnimationLoop((time, frame) => {
 const tracking = createTracking(registry, renderer.xr, rig);
 registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => transcriptOpen ? transcriptScene : scene });
 connectApplication({
+  version: document.querySelector('main').dataset.version,
   registry,
   configure: limits => registerScene(registry, scene, tracking, limits, spatialMark.readPosition),
-  onStatus(connected) {
-    connection.textContent = connected ? 'Connected' : 'Disconnected · retrying';
+  onStatus(connected, message) {
+    connection.textContent = message ?? (connected ? 'Connected' : 'Disconnected · retrying');
     if (!connected) transcript.update([]);
   },
   onEvent(message) {

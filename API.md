@@ -11,7 +11,9 @@ Send requests to the loopback URL printed by the launcher. The default is `http:
 
 ## Operation protocol
 
-Send JSON with `operation` and optional `params`, which defaults to `{}`. Use `api.describe` to discover each registered operation's `name`, `description`, `parameters`, and `response` JSON Schemas. Discovery queries the running application.
+Send JSON with `operation` and optional `params`, which defaults to `{}`. Use `api.describe` to discover the server's API, including each operation's `name`, `description`, `parameters`, and `response` JSON Schemas. Discovery works with or without a connected viewer. Browser operations still require a connected viewer.
+
+The viewer reports its page version during session bootstrap and WebSocket connection. The server rejects a mismatch with HTTP 409. Reload the viewer to load the running server's version.
 
 ```json
 {"operation":"scene.update","params":{"id":"object-1","material":{"metalness":0.75}}}

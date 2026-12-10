@@ -6,7 +6,8 @@ import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
 import { watchTranscript } from './transcript.js';
 import { createScreenshots } from './screenshots.js';
-import { executeWithTextures, serveTexture } from './textures.js';
+import { serveTexture } from './textures.js';
+import { createApi } from './api.js';
 
 function integer(name, fallback, minimum, maximum) {
   const value = Number(process.env[name] ?? fallback);
@@ -20,6 +21,8 @@ const port = integer('PORT', 8080, 0, 65535);
 const maxRequestBytes = integer('VRBRIDGE_MAX_REQUEST_BYTES', 16384, 256, 1048576);
 const timeoutMs = integer('VRBRIDGE_TIMEOUT_MS', 3000, 100, 30000);
 const limits = applicationLimits(integer);
+const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('VERSION must use major.minor.patch format.');
 
 const { VRBRIDGE_TLS_CERT: cert, VRBRIDGE_TLS_KEY: key } = process.env;
 if (Boolean(cert) !== Boolean(key)) throw new Error('Set both VRBRIDGE_TLS_CERT and VRBRIDGE_TLS_KEY for HTTPS.');
@@ -35,12 +38,13 @@ const server = cert ? createHttpsServer({ cert: readFileSync(cert), key: readFil
   : createHttpServer(listener);
 let transcript;
 const transport = createTransport(server, {
-  timeoutMs, maxResponseBytes: 8 * 1024 * 1024,
+  version, timeoutMs, maxResponseBytes: 8 * 1024 * 1024,
   onConnect(socket) {
     if (transcript) socket.send(transcript);
   },
 });
 const screenshots = createScreenshots(transport);
+const execute = createApi(limits, screenshots);
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
@@ -61,6 +65,14 @@ async function handle(request, response) {
         request.headers['x-vrbridge-client'] !== '1' ||
         ![undefined, 'same-origin'].includes(request.headers['sec-fetch-site'])) {
       sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use the same-origin application bootstrap.'));
+      return;
+    }
+    const viewerVersion = request.headers['x-vrbridge-version'];
+    if (viewerVersion !== version) {
+      sendJson(response, 409, {
+        ...failure(null, 'VERSION_MISMATCH', 'Reload the viewer to match the running bridge version.'),
+        serverVersion: version, viewerVersion: viewerVersion ?? null,
+      });
       return;
     }
     sendJson(response, 200, { token: transport.token, limits });
@@ -88,7 +100,7 @@ async function handle(request, response) {
     response.once('close', () => controller.abort());
     const data = diagnostic ? { operation: diagnostic.operation } : await readRequest(request, response, maxRequestBytes);
     if (!data || response.destroyed) return;
-    const result = await executeWithTextures(data.operation, data.params ?? {}, controller.signal, screenshots.execute);
+    const result = await execute(data.operation, data.params ?? {}, controller.signal);
     if (response.destroyed) return;
     if (diagnostic) {
       const { status, body } = await diagnostic.respond(result);
@@ -104,7 +116,7 @@ async function handle(request, response) {
     sendJson(response, 404, failure(null, 'NOT_FOUND', 'Not found.'));
     return;
   }
-  const data = await file.load();
+  const data = await file.load(version);
   response.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Cross-Origin-Resource-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
   response.end(data);

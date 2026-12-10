@@ -13,7 +13,7 @@ const statusLifetime = 10 * 60_000;
 const signature = Buffer.from('89504e470d0a1a0a', 'hex');
 const endChunk = Buffer.from('0000000049454e44ae426082', 'hex');
 
-const statusOperation = {
+export const statusOperation = {
   name: 'diagnostics.captureStatus',
   description: 'Read screenshot status and get the absolute Mac path when saved.',
   parameters: {
@@ -53,22 +53,12 @@ export function createScreenshots(transport) {
     if (operation === statusOperation.name) {
       const requestId = randomUUID();
       const { captureId } = params;
-      if (Object.keys(params).length !== 1 || typeof captureId !== 'string' || !validId.test(captureId)) {
-        return failure(requestId, 'INVALID_PARAMETERS', 'Provide a valid captureId.');
-      }
       prune();
       const job = jobs.get(captureId);
       return job ? { requestId, success: true, result: job.status }
         : failure(requestId, 'CAPTURE_NOT_FOUND', 'No screenshot has that capture ID.');
     }
-    if (operation !== 'diagnostics.capture') {
-      const result = await transport.execute(operation, params, signal);
-      if (operation === 'api.describe' && result.success && Array.isArray(result.result?.operations) &&
-          result.result.operations.some(entry => entry?.name === 'diagnostics.capture')) {
-        result.result.operations.push(statusOperation);
-      }
-      return result;
-    }
+    if (operation !== 'diagnostics.capture') return transport.execute(operation, params, signal);
 
     prune();
     const pending = [...jobs.values()].filter(job => job.status.status === 'pending').length;

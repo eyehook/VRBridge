@@ -1,5 +1,6 @@
+import { captureOperation } from './api-schema.js';
 import { PerspectiveCamera, WebGLRenderer } from 'three';
-import { object, OperationError } from './operations.js';
+import { OperationError } from './operations.js';
 import { sampleFrame } from './tracking.js';
 
 export function registerScreenshot(registry, { renderer, rig, desktopCamera, getScene }) {
@@ -39,8 +40,7 @@ export function registerScreenshot(registry, { renderer, rig, desktopCamera, get
     }
   }
 
-  registry.register('diagnostics.capture', 'Start a PNG capture from the centered headset view or desktop camera.',
-    object(), object({ captureId: { type: 'string' }, status: { enum: ['pending'] } }, ['captureId', 'status']),
+  registry.registerDefinition(captureOperation,
     (_, signal, captureId) => {
       if (!captureId) throw new OperationError('EXECUTION_FAILED', 'The bridge did not allocate a screenshot.');
       setTimeout(() => {
