@@ -58,6 +58,8 @@ Use `scatter.create` for deterministic procedural placement of an uploaded mesh 
 
 Ask Codex to spin an object once every five seconds, move it to a spatial mark, or make an entire instance collection sway. Position, rotation, and scale tracks can play together. Set a custom pivot for a hinge, a clock hand, or growth from the base of an object. Pause or seek to inspect a pose. Delete a track to remove it from the scene and reveal the authored value.
 
+Use a linear or Catmull–Rom path to move a mesh, group, or instance collection at a fixed speed, slow down for a stop and dwell, or reach points at exact times. Follow the path in 3D or keep the target upright. Routes can stay in world coordinates or move with a parent group. See the [path animation examples](API.md#path-animation).
+
 VRBridge saves track definitions automatically. Restarting the bridge restores all tracks paused at the first keyframe. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](API.md#transform-animation).
 
 ## Architecture

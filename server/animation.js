@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
 import { tuple } from '../client/api-schema.js';
+import { compilePath } from '../client/path-animation.js';
 import { playbackAt } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
 
@@ -23,17 +24,43 @@ const keyframes = items => ({ type: 'array', minItems: 2, maxItems: 256, items }
 const frame = object({ time, value: { oneOf: [vector, quaternion, angle] }, easing }, ['time', 'value']);
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
 const options = { name, easing, loop, speed };
-const definition = { id, targetId: id, property, name, axis: vector, space, easing, loop, speed,
-  keyframes: keyframes(frame), duration: time };
-const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'keyframes', 'duration'];
+const path = object({
+  points: { type: 'array', items: vector, minItems: 2, maxItems: 128 },
+  interpolation: { enum: ['linear', 'catmull-rom'] },
+  closed: { type: 'boolean' },
+}, ['points', 'interpolation', 'closed']);
+const pathSpace = { enum: ['world', 'parent'] };
+const orientation = object({ mode: { enum: ['independent', 'tangent', 'upright'] }, forward: vector, up: vector }, ['mode']);
+const distance = { type: 'number', minimum: 0 };
+const units = { enum: ['meters', 'normalized'] };
+const travelSpeed = { type: 'number', exclusiveMinimum: 0 };
+const motion = { oneOf: [
+  object({ mode: { enum: ['constant-speed'] }, speed: travelSpeed }, ['mode', 'speed']),
+  object({ mode: { enum: ['spatial-speed'] }, units,
+    points: keyframes(object({ distance, speed: distance, dwell: time }, ['distance', 'speed'])),
+  }, ['mode', 'points']),
+  object({ mode: { enum: ['distance-time'] }, units,
+    keyframes: keyframes(object({ time, distance, easing }, ['time', 'distance'])),
+  }, ['mode', 'keyframes']),
+] };
+const common = { id, targetId: id, ...options, duration: time };
+const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'duration'];
+const transformTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame) };
+const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance };
+const transformRequired = [...required, 'keyframes'];
+const pathRequired = [...required, 'space', 'path', 'motion', 'length'];
 const transformSchema = object({
-  position: tuple(3), rotation: tuple(4), scale: tuple(3),
+  position: tuple(3), rotation: tuple(4), scale: { oneOf: [{ type: 'number', exclusiveMinimum: 0 }, tuple(3)] },
 }, ['position', 'rotation', 'scale']);
 const worldPose = object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']);
-const savedTrack = object(definition, required);
-const info = object({ ...definition, playback: object({
+const savedTrack = { oneOf: [object(transformTrack, transformRequired), object(pathTrack, pathRequired)] };
+const playbackSchema = object({
   status: { enum: ['playing', 'paused', 'completed'] }, time, direction: { enum: [-1, 1] },
-}, ['status', 'time', 'direction']) }, [...required, 'playback']);
+}, ['status', 'time', 'direction']);
+const info = { oneOf: [
+  object({ ...transformTrack, playback: playbackSchema }, [...transformRequired, 'playback']),
+  object({ ...pathTrack, playback: playbackSchema }, [...pathRequired, 'playback']),
+] };
 const list = { type: 'array', items: info };
 const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference }, ['targetId']),
   object({ all: { enum: [true] } }, ['all'])] };
@@ -41,11 +68,15 @@ const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
 const definitions = {
   create: { name: 'animation.create',
-    description: 'Create a paused relative transform track. Position values are offsets. Position destinations resolve to offsets once. Rotation uses relative quaternions or signed radians with an axis. Scale values are factors.',
-    parameters: object({ ...options, targetId: reference, property, axis: vector, space, keyframes: keyframes(inputFrame) },
-      ['targetId', 'property', 'keyframes']), response: info },
-  update: { name: 'animation.update', description: 'Edit a track name, easing, speed, loop mode, or replace its keyframes.',
-    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame) }, ['id']), response: info },
+    description: 'Create a paused animation track. Position takes relative keyframes or an absolute world or parent path with a motion profile. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets.',
+    parameters: { oneOf: [
+      object({ ...options, targetId: reference, property, axis: vector, space, keyframes: keyframes(inputFrame) },
+        ['targetId', 'property', 'keyframes']),
+      object({ ...options, targetId: reference, property: pathTrack.property, space: pathSpace, path, motion, orientation },
+        ['targetId', 'property', 'path', 'motion']),
+    ] }, response: info },
+  update: { name: 'animation.update', description: 'Edit playback options or replace keyframes, path geometry, motion, or orientation.',
+    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame), path, motion, orientation }, ['id']), response: info },
   get: { name: 'animation.get', description: 'Inspect a definition and its live playback state.',
     parameters: object({ id }, ['id']), response: info },
   list: { name: 'animation.list', description: 'List definitions and live playback states, optionally by target.',
@@ -69,7 +100,7 @@ function reject(message) {
   throw new OperationError('INVALID_PARAMETERS', message);
 }
 
-function validateFrames(track) {
+function validateFrames(track, target) {
   const { property, axis, keyframes: frames } = track;
   if (axis && (property !== 'rotation' || Math.abs(Math.hypot(...axis) - 1) > 0.001)) reject('Axis must be a unit rotation axis.');
   if (frames[0].time !== 0 || frames.at(-1).time !== track.duration ||
@@ -79,6 +110,10 @@ function validateFrames(track) {
   for (const { value } of frames) {
     if (property === 'rotation' && axis) {
       if (typeof value !== 'number') reject('Axis rotation requires signed radians.');
+    } else if (property === 'scale' && target.type === 'group') {
+      if (typeof value !== 'number' || value <= 0 || value > 1000) {
+        reject('Group scale keyframes require a single positive factor at most 1000.');
+      }
     } else if (!Array.isArray(value) || value.length !== (property === 'rotation' ? 4 : 3)) {
       reject('Keyframe value does not match the property.');
     } else if (property === 'rotation' && Math.abs(Math.hypot(...value) - 1) > 0.001) {
@@ -89,22 +124,77 @@ function validateFrames(track) {
   }
 }
 
+function withPathMetrics(track) {
+  try {
+    const { length, duration } = compilePath(track);
+    return { ...track, length, duration };
+  } catch (error) {
+    reject(error.message);
+  }
+}
+
+function propertiesOf(track) {
+  return track.path && track.orientation && track.orientation.mode !== 'independent'
+    ? ['position', 'rotation'] : [track.property];
+}
+
+function checkConflicts(track, others) {
+  const properties = propertiesOf(track);
+  if (others.some(other => other.id !== track.id && propertiesOf(other).some(value => properties.includes(value)))) {
+    reject('The target already has a track controlling one of these properties.');
+  }
+}
+
 export function restoreAnimations(saved, objects) {
   if (!Array.isArray(saved) || saved.length > 3 * objects.length) reject('Invalid saved animations.');
-  const ids = new Set(objects.map(object => object.id));
+  const targets = new Map(objects.map(object => [object.id, object]));
   const tracks = new Map();
-  const properties = new Set();
-  for (const track of saved) {
-    if (invalid(track, savedTrack) || !ids.has(track.targetId) || tracks.has(track.id) ||
-        properties.has(`${track.targetId}:${track.property}`)) reject('Invalid saved animation.');
-    validateFrames(track);
-    properties.add(`${track.targetId}:${track.property}`);
+  const byTarget = new Map();
+  for (const savedDefinition of saved) {
+    if (!savedDefinition || typeof savedDefinition !== 'object' ||
+        (savedDefinition.path && invalid({ ...savedDefinition, length: 0, duration: 0 }, savedTrack))) {
+      reject('Invalid saved animation.');
+    }
+    const track = savedDefinition.path ? withPathMetrics(savedDefinition) : savedDefinition;
+    if (invalid(track, savedTrack) || !targets.has(track.targetId) || tracks.has(track.id)) reject('Invalid saved animation.');
+    if (!track.path) validateFrames(track, targets.get(track.targetId));
+    const others = byTarget.get(track.targetId) ?? [];
+    checkConflicts(track, others);
+    others.push(track);
+    byTarget.set(track.targetId, others);
     tracks.set(track.id, anchor(track, 0, 'paused', 0));
   }
   return tracks;
 }
 
-export const saveAnimations = tracks => [...tracks.values()].map(({ playback, ...track }) => track);
+export const saveAnimations = tracks => [...tracks.values()].map(({ playback, length, duration, ...track }) =>
+  track.path ? track : { ...track, duration });
+
+export function convertParentPath(track, previousParent, nextParent) {
+  if (!track.path || track.space !== 'parent') return track;
+  const matrix = nextParent.clone().invert().multiply(previousParent);
+  const factor = new Vector3().setFromMatrixColumn(matrix, 0).length();
+  const point = new Vector3();
+  const path = { ...track.path, points: track.path.points.map(value => point.fromArray(value).applyMatrix4(matrix).toArray()) };
+  const motion = { ...track.motion };
+  if (motion.mode === 'constant-speed') motion.speed *= factor;
+  if (motion.mode === 'spatial-speed') {
+    motion.points = motion.points.map(({ distance, speed, ...rest }) => ({
+      ...rest, distance: motion.units === 'normalized' ? distance : distance * factor, speed: speed * factor,
+    }));
+  }
+  if (motion.mode === 'distance-time' && motion.units !== 'normalized') {
+    motion.keyframes = motion.keyframes.map(frame => ({ ...frame, distance: frame.distance * factor }));
+  }
+  let { orientation } = track;
+  if (orientation?.mode === 'tangent') {
+    orientation = { ...orientation, up: point.fromArray(orientation.up ?? [0, 1, 0]).transformDirection(matrix).toArray() };
+  }
+  const { playback, ...definition } = track;
+  const next = withPathMetrics({ ...definition, path, motion, ...(orientation ? { orientation } : {}) });
+  if (invalid(next, savedTrack)) reject('The converted path exceeds supported limits.');
+  return { ...next, playback };
+}
 const anchor = (track, phase, status, now) => ({ ...track, playback: { phase, status, anchor: now, speed: track.speed } });
 function inspect({ playback, ...track }, now) {
   const { time, direction, status } = playbackAt({ ...track, playback }, now);
@@ -146,7 +236,7 @@ async function compile(track, object, resolve, parentFrame, signal) {
   }
   const issue = invalid(result, savedTrack);
   if (issue) reject(issue);
-  validateFrames(result);
+  validateFrames(result, object);
   if (result.property === 'rotation' && !result.axis) {
     for (const frame of frames) frame.value = new Quaternion().fromArray(frame.value).normalize().toArray();
   }
@@ -171,30 +261,59 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
   });
   registry.registerDefinition(definitions.transform, ({ id }) => transform(lookup(id), performance.now()));
 
+  function authorPath(track, target, orient) {
+    if (orient && track.space === 'parent' && track.orientation?.mode === 'tangent' && !track.orientation.up) {
+      const parent = parentFrame(target, performance.now());
+      if (parent) {
+        const up = new Vector3(0, 1, 0).applyQuaternion(parent.rotation.clone().invert()).toArray();
+        track = { ...track, orientation: { ...track.orientation, up } };
+      }
+    }
+    const result = withPathMetrics(track);
+    const issue = invalid(result, savedTrack);
+    if (issue) reject(issue);
+    return result;
+  }
+
   async function write(track, signal) {
     await commit(new Map(getTracks()).set(track.id, track), signal, [track]);
     return inspect(track, performance.now());
   }
   mutate(definitions.create, async (params, signal) => {
     const target = lookup(params.targetId);
-    if (select(params).some(track => track.property === params.property)) reject('The target already has a track for this property.');
-    const track = await compile({
-      id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id,
-    }, target, resolve, parentFrame, signal);
+    const definition = { id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id };
+    const track = definition.path ? authorPath({ space: 'world', ...definition }, target, true)
+      : await compile(definition, target, resolve, parentFrame, signal);
+    checkConflicts(track, select(params));
     return write(anchor(track, 0, 'paused', 0), signal);
   });
 
   mutate(definitions.update, async ({ id, ...changes }, signal) => {
     const { playback, ...previous } = find(id);
-    if ((changes.space || changes.axis) && !changes.keyframes) reject('Supply replacement keyframes to change their coordinate space or axis.');
-    if (previous.axis && changes.space && changes.space !== previous.space && !changes.axis) {
-      reject('Supply the rotation axis in the new coordinate space.');
+    let track;
+    if (previous.path) {
+      if (changes.axis || changes.keyframes || (changes.space && changes.space !== previous.space && !changes.path)) {
+        reject('Supply replacement path points to change path space. Use motion for distance-time keyframes.');
+      }
+      track = authorPath({ ...previous, ...changes }, lookup(previous.targetId), Boolean(changes.orientation));
+    } else {
+      if (changes.path || changes.motion || changes.orientation) reject('Create a path track to use path animation settings.');
+      if ((changes.space || changes.axis) && !changes.keyframes) reject('Supply replacement keyframes to change their coordinate space or axis.');
+      if (previous.axis && changes.space && changes.space !== previous.space && !changes.axis) {
+        reject('Supply the rotation axis in the new coordinate space.');
+      }
+      const next = { ...previous, ...changes };
+      track = changes.keyframes ? await compile(next, lookup(next.targetId), resolve, parentFrame, signal) : next;
     }
-    const next = { ...previous, ...changes };
-    const track = changes.keyframes ? await compile(next, lookup(next.targetId), resolve, parentFrame, signal) : next;
+    checkConflicts(track, select({ targetId: track.targetId }));
     const now = performance.now();
     const state = playbackAt({ ...previous, playback }, now);
-    const unchangedTiming = track.duration === previous.duration && track.loop === previous.loop;
+    let unchangedTiming = track.duration === previous.duration && track.loop === previous.loop;
+    if (unchangedTiming && track.path && track.loop === 'ping-pong') {
+      const before = compilePath(previous);
+      const after = compilePath(track);
+      unchangedTiming = before.reverseStart === after.reverseStart && before.reverseEnd === after.reverseEnd;
+    }
     const phase = unchangedTiming ? state.phase : Math.min(state.time, track.duration);
     const status = state.status === 'completed' && (!unchangedTiming || phase < track.duration)
       ? 'paused' : state.status;

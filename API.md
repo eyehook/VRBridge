@@ -109,7 +109,7 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 ## Object grouping
 
-A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, and a transform. Groups contain meshes, instance collections, and other groups. Each child has at most one parent. `scene.get` and `scene.list` include `parentId` for children and report authored positions, rotations, and scales in parent coordinates. A root entity uses world coordinates.
+A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, and a transform. Groups contain meshes, instance collections, and other groups. Each child has at most one parent. `scene.get` and `scene.list` include `parentId` for children and report authored positions, rotations, and scales in parent coordinates. A root entity uses world coordinates. Group scale is one positive number applied equally to all three axes and defaults to `1`. Meshes and instance collections use three scale components.
 
 | Operation | Parameters and result |
 | --- | --- |
@@ -122,43 +122,43 @@ A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, a
 
 For a group made from existing entities, `position` defaults to the center of the combined world-aligned bounds at creation time. VRBridge transforms each mesh's local bounding box into world space, including for each placed instance. The resulting bounds can be conservative for rotated shapes. With no geometry, the default is the scene origin. Supply `position` to set the pivot's world location and `pivot` to set its point in the group's local frame. Membership changes leave the pivot where it was authored.
 
-Adding, removing, and ungrouping preserve the affected child's world pivot at the current playhead. VRBridge preserves rotation and scale when the new local frame can represent them and drops shear when it cannot. If the affected child is a group, its descendants retain their local transforms and can shift in world space when shear is dropped. To switch groups, remove the child to the root and add it to the destination. Each step is a separate scene change. Duplicate children and circular hierarchies are rejected as a unit.
+Adding, removing, and ungrouping preserve the affected child's world pivot at the current playhead. VRBridge re-expresses the affected child's rotation and scale in the new parent frame at the same playhead. Descendants of a moved group retain their local transforms. To switch groups, remove the child to the root and add it to the destination. Each step is a separate scene change. Duplicate children and circular hierarchies are rejected as a unit.
 
-Rename a group via `scene.update` with `id` and `label`. IDs and animation targets survive a rename. `scene.update` treats positions, including mark- and device-relative positions, as world-space by default. Set `positionSpace` to `"local"` for parent-local position arrays. Rotation and scale edits use parent coordinates. Child and parent tracks play independently. Moving a child between frames keeps its playhead and re-expresses its authored transform so its current evaluated pivot is preserved. Subsequent samples follow the new frame.
+Rename a group via `scene.update` with `id` and `label`. To double its authored size, pass `scale: 2`. IDs and animation targets survive a rename. `scene.update` treats positions, including mark- and device-relative positions, as world-space by default. Set `positionSpace` to `"local"` for parent-local position arrays. Rotation and scale edits use parent coordinates. Child and parent tracks play independently. Moving a child between frames keeps its playhead and re-expresses its authored transform so its current evaluated pivot is preserved. Subsequent samples follow the new frame.
 
 ## Transform animation
 
-A **keyframe** specifies a relative value at a time in seconds. A **track** is a sequence of keyframes for one property of one object, group, or collection. The **playhead** is the current time within a track. Use up to one track each for position, rotation, and scale on a target. Tracks have independent timing, and their values combine in the evaluated transform.
+A **keyframe** specifies a value at a time in seconds. A **track** animates an object, group, or collection using transform keyframes or a path. The **playhead** is the current time within a track. Use up to one track each for position, rotation, and scale on a target. Tracks have independent timing, and their values combine in the evaluated transform.
 
 ### Pivots and authored transforms
 
 The optional `pivot` is a point in local geometry coordinates and defaults to `[0,0,0]`. The authored `position` places that pivot in the parent frame, which is world space for root entities. Rotation and scale act about the pivot, and a position track moves the pivot and its geometry together. An instance collection uses the same convention for its overall transform and keeps its instance transforms collection-local.
 
-Set `pivot` on creation or through `scene.update`. A pivot edit without a supplied `position` adjusts the authored position to preserve the visible placement at the pose sampled during the edit, including on an animated object. Subsequent motion uses the new pivot. Supplying `position` explicitly places the new pivot at that position.
+Set `pivot` on creation or through `scene.update`. A pivot edit without a supplied `position` adjusts the authored position to preserve visible placement at the sampled pose. An absolute path continues to place the new pivot on its route. Subsequent motion uses the new pivot. Supplying `position` explicitly places the new pivot at that position.
 
-`scene.get` returns the authored transform. `scene.getTransform` returns both authored and evaluated transforms. A position edit changes the authored pivot position and shifts the whole animation path without changing its playhead. A rotation edit changes the base orientation, and a scale edit changes the base size.
+`scene.get` returns the authored transform. `scene.getTransform` returns both authored and evaluated transforms. A position edit shifts relative position keyframes without changing their playhead. An absolute path track places the evaluated pivot at its sampled point. A rotation edit changes the base orientation, and a scale edit changes the base size.
 
 ### Keyframes and playback
 
 - Position values are offsets in meters. They default to parent coordinates. With `space: "local"`, offsets are rotated by the target's authored rotation. With `space: "world"`, offsets are converted to parent coordinates once when submitted. A keyframe can instead supply a world or tracked `destination`. VRBridge resolves it once into the parent frame and stores the offset from the authored position. Later position edits shift the path.
 - Rotation values are relative unit quaternions in `[x,y,z,w]` order, interpolated along the shortest arc. Supply an `axis` and signed radians for explicit direction and revolution count. Rotation defaults to object-local axes. Use `space: "parent"` for parent axes, or `space: "world"` to convert the axes using the parent's orientation when the keyframes are submitted. Parent rotation and scale continue to affect all samples.
-- Scale values are three positive factors, multiplied component by component with the authored scale.
+- Group scale keyframes use a single positive factor, such as `{"time":2,"value":1.5}`. Mesh and collection scale keyframes use three positive factors, multiplied component by component with the authored scale.
 - Tracks take 2 to 256 keyframes at strictly increasing times, starting at zero and ending within 86,400 seconds. The last time defines the duration. The HTTP request size limit also applies. For an authored starting pose, use a zero offset, identity quaternion or zero radians, and unit scale factors.
 - Track `easing` defaults to `linear`. A keyframe can override easing for its outgoing segment with `linear`, `ease-in`, `ease-out`, `ease-in-out`, or `step`. Step holds the starting value through the segment until the next keyframe. Repeat a value to hold it for any duration.
 - `loop` defaults to `once`, which holds the last value on completion. `repeat` starts over at zero, and `ping-pong` alternates direction. To make repeat seamless, match the endpoint poses. A signed turn of one full revolution can end at the same orientation as it started. Playback `speed` ranges from 0.01 to 100 and defaults to 1.
 
 | Operation | Parameters and behavior |
 | --- | --- |
-| `animation.create` | Requires `targetId`, `property` (`position`, `rotation`, or `scale`), and `keyframes`. Returns the track, paused at zero. |
-| `animation.update` | Takes `id` and can change `name`, `easing`, `speed`, `loop`, or replace all `keyframes`. A speed change preserves the current playhead. |
-| `animation.get` | Takes `id` and returns the definition, duration, and live playback state, time, and direction. |
+| `animation.create` | Requires `targetId`, `property`, and either `keyframes` or a position track with `path` and `motion`. Returns the track, paused at zero. |
+| `animation.update` | Takes `id` and can change `name`, `easing`, `speed`, `loop`, or replace `keyframes`, `path`, `motion`, or `orientation` as applicable. A speed change preserves the current playhead. |
+| `animation.get` | Takes `id` and returns the definition, duration, and live playback state, time, and direction. Path tracks also report their length. |
 | `animation.list` | Lists tracks in the scene or for a supplied `targetId`. |
 | `animation.play` | Starts or continues playback and restarts a completed track from zero. |
 | `animation.pause` / `animation.resume` | Hold the current pose or continue a paused track from its playhead. |
 | `animation.seek` | Takes a `time` in seconds. Playing tracks keep playing. Paused or completed tracks hold the requested pose. All selected tracks must contain the requested time. |
 | `animation.delete` | Takes `id`, removes the track from live and saved scene data, and reveals the authored property value. |
 
-Playback operations select one track with `id`, all tracks for an object with `targetId`, or all tracks in the scene with `all: true`. They return the selected tracks. To reset a track and hold it at its first keyframe, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
+Playback operations select one track with `id`, all tracks for an object with `targetId`, or all tracks in the scene with `all: true`. They return the selected tracks. To reset a track and hold it at its starting pose, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
 
 The server saves definitions automatically and restores every track paused at time zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
 
@@ -186,6 +186,64 @@ Move that same object's pivot to the confirmed mark in three seconds. Play both 
 
 ```json
 {"operation":"animation.pause","params":{"all":true}}
+```
+
+### Path animation
+
+A **path** is route geometry. A **motion profile** maps playhead time to distance traveled along that route. **Arc length** is the measured distance along the route, including through bends. A **dwell** is a timed hold at a stop.
+
+Create a path with `animation.create`, `property: "position"`, and `path` and `motion` objects. `path.points` takes 2 to 128 XYZ points. Use `interpolation: "linear"` for straight segments or `"catmull-rom"` for a smooth curve through the points. Closed Catmull–Rom paths require at least three points. Set `closed: true` to connect the last point to the first automatically. Closing the route controls its geometry. Set `loop: "repeat"` to repeat playback.
+
+- `space: "world"` is the default. The route stays fixed in world coordinates as a parent moves or scales.
+- `space: "parent"` attaches the route to the target's parent frame. Distances and speeds use that frame's units. Doubling the parent's scale doubles world travel speed and distance along the route while keeping arrival times fixed. Removing or adding the target converts the route, distances, and speeds through the current parent frames to preserve the route's world placement and timing at the point of the change.
+
+| Motion mode | Fields and behavior |
+| --- | --- |
+| `constant-speed` | `speed` is a positive distance per second in the path's coordinate space. Track-level `speed` is the separate playback multiplier. |
+| `spatial-speed` | Supply 2 to 256 `points` with increasing `distance` and nonnegative `speed`. Cover the full path from zero to its length. A zero-speed point accepts an optional `dwell` in seconds. Each interval needs positive speed at one or both ends. Speeds transition with constant acceleration per interval. On a closed path, match start and end speeds and specify the seam dwell at either end. VRBridge schedules that dwell at the end of the circuit. |
+| `distance-time` | Supply 2 to 256 `keyframes` with increasing `time` starting at zero and nondecreasing `distance`. Repeated distances hold the position. Track and outgoing-keyframe easing work as with transform keyframes. |
+
+Spatial speed and distance-time profiles accept `units: "normalized"` for distances from zero to one along the full route. The default is `"meters"` in path coordinates. Authored speeds use path units per second in either case. Ping-pong mirrors travel and interior dwells. An endpoint dwell lasts once per visit across the turnaround. A repeating open path jumps back to its start.
+
+Set `orientation.mode` to `independent` for translation alone, `tangent` to pitch and turn with the path, or `upright` to keep world Y up while turning with the horizontal heading. Vertical sections use a deterministic heading in upright mode. The local `forward` axis defaults to `[0,0,-1]`. For upright following, it must lie in the object's local XZ plane. Tangent following seeds its up direction from world Y and transports it along the curve. An optional `up` vector supplies the seed in path coordinates. Rotation holds its arrival heading through a dwell and faces the direction of travel on departure. Automatic orientation reserves the target's rotation. Animate a nested child group to add banking or roll.
+
+`animation.get` and `animation.list` report the authored profile, derived `length`, and forward traversal `duration`. Use `animation.update` to replace the relevant `path`, `motion`, or `orientation` object. Supply replacement points when changing space. Updates keep the current playhead time within the new duration, so editing a route or a dwell can change the current pose immediately.
+
+Send a group around a smooth circuit at five meters per second.
+
+```json
+{
+  "operation": "animation.create",
+  "params": {
+    "targetId": "Shuttle",
+    "property": "position",
+    "space": "world",
+    "loop": "repeat",
+    "path": {
+      "interpolation": "catmull-rom",
+      "closed": true,
+      "points": [[0, 0, 0], [10, 0, -15], [25, 0, -12], [20, 0, 4]]
+    },
+    "motion": { "mode": "constant-speed", "speed": 5 },
+    "orientation": { "mode": "upright" }
+  }
+}
+```
+
+To stop for ten seconds halfway around that route, replace `motion` with this profile. Then play the track by ID or target.
+
+```json
+{
+  "mode": "spatial-speed",
+  "units": "normalized",
+  "points": [
+    { "distance": 0, "speed": 5 },
+    { "distance": 0.4, "speed": 5 },
+    { "distance": 0.5, "speed": 0, "dwell": 10 },
+    { "distance": 0.6, "speed": 5 },
+    { "distance": 1, "speed": 5 }
+  ]
+}
 ```
 
 ## Textures

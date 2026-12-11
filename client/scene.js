@@ -21,35 +21,63 @@ export function createSceneRenderer(scene) {
   const byTarget = new Map();
   let clockOffset = 0;
 
-  function applyTransform(mesh, data, tracks, now) {
-    evaluator.evaluate(data, tracks, now);
+  function applyTransform(mesh, data, tracks, now, parentWorld) {
+    evaluator.evaluate(data, tracks, now, parentWorld);
     mesh.position.copy(evaluator.geometryPosition(data.pivot));
     mesh.quaternion.copy(evaluator.rotation);
     mesh.scale.copy(evaluator.scale);
   }
 
   const noTracks = [];
+  const evaluated = new Set();
+  const worldPaths = new Set();
+  function evaluateEntry(id, now) {
+    if (evaluated.has(id)) return;
+    evaluated.add(id);
+    const entry = managed.get(id);
+    if (!entry) return;
+    const { mesh, data } = entry;
+    const parent = managed.get(data.parentId);
+    if (parent) {
+      evaluateEntry(data.parentId, now);
+      if (worldPaths.has(id)) parent.mesh.updateWorldMatrix(true, false);
+    }
+    const tracks = byTarget.get(id);
+    if (tracks) applyTransform(mesh, data, tracks, now, parent?.mesh.matrixWorld);
+  }
+
   function tick() {
     const now = performance.now() + clockOffset;
-    for (const [id, tracks] of byTarget) {
-      const entry = managed.get(id);
-      if (entry) applyTransform(entry.mesh, entry.data, tracks, now);
-    }
+    evaluated.clear();
+    for (const id of byTarget.keys()) evaluateEntry(id, now);
   }
 
   function indexAnimations() {
     const oldTargets = [...byTarget.keys()];
     byTarget.clear();
+    worldPaths.clear();
     for (const track of animations.values()) {
       let tracks = byTarget.get(track.targetId);
       if (!tracks) byTarget.set(track.targetId, tracks = []);
       tracks.push(track);
+      if (track.path && (track.space === 'world' || track.orientation?.mode === 'upright')) worldPaths.add(track.targetId);
     }
     for (const id of oldTargets) {
       if (byTarget.has(id)) continue;
       const entry = managed.get(id);
       if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
     }
+  }
+
+  function storeAnimation(track) {
+    const previous = animations.get(track.id);
+    if (track.path && previous?.path) {
+      track = { ...track };
+      for (const field of ['path', 'motion', 'orientation']) {
+        if (JSON.stringify(track[field]) === JSON.stringify(previous[field])) track[field] = previous[field];
+      }
+    }
+    animations.set(track.id, track);
   }
 
   function apply(mesh, data) {
@@ -224,6 +252,8 @@ export function createSceneRenderer(scene) {
           for (const track of byTarget.get(id) ?? noTracks) animations.delete(track.id);
           byTarget.delete(id);
         }
+        for (const track of message.animations ?? []) animations.set(track.id, track);
+        if (message.animations?.length) indexAnimations();
         for (const object of message.objects) {
           const entry = managed.get(object.id);
           if (entry && object.type !== 'group') {
@@ -243,9 +273,16 @@ export function createSceneRenderer(scene) {
       case 'scene.instances':
         changeInstances(message.id, message.instances, message.removed);
         break;
+      case 'scene.playback':
+        for (const { id, playback } of message.tracks) {
+          const track = animations.get(id);
+          if (track) animations.set(id, { ...track, playback });
+        }
+        indexAnimations();
+        break;
       case 'scene.animations':
         for (const id of message.deleted) animations.delete(id);
-        for (const track of message.upsert) animations.set(track.id, track);
+        for (const track of message.upsert) storeAnimation(track);
         indexAnimations();
         break;
       case 'scene.delete':

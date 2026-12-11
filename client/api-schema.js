@@ -73,7 +73,8 @@ export function geometryIssue(type, geometry) {
 }
 
 export function sceneOperations(limits) {
-  const scale = tuple(3, { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale });
+  const uniformScale = { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale };
+  const scale = tuple(3, uniformScale);
   const transforms = {
     name: { type: 'string', maxLength: 120 },
     position: { oneOf: [position, object({
@@ -86,9 +87,9 @@ export function sceneOperations(limits) {
   const byId = object({ id }, ['id']);
   const label = { type: 'string', minLength: 1, maxLength: 120, pattern: '^(?!object-[0-9]+$)\\S(?:.*\\S)?$' };
   const reference = { type: 'string', minLength: 1, maxLength: 120 };
-  const groupSpec = { label, position: transforms.position, pivot: transforms.pivot, rotation, scale, visible: boolean };
+  const groupSpec = { label, position: transforms.position, pivot: transforms.pivot, rotation, scale: uniformScale, visible: boolean };
   const storedScale = tuple(3, { type: 'number', exclusiveMinimum: 0 });
-  const group = object({ ...groupSpec, id, parentId: id, position, scale: storedScale, type: { enum: ['group'] } },
+  const group = object({ ...groupSpec, id, parentId: id, position, scale: { type: 'number', exclusiveMinimum: 0 }, type: { enum: ['group'] } },
     ['id', 'type', 'label', 'position', 'rotation', 'scale', 'visible']);
   const mesh = { type: { enum: ['mesh'] }, meshId: meshIdSchema };
   const count = { type: 'integer', minimum: 0, maximum: 1000000 };
@@ -135,9 +136,9 @@ export function sceneOperations(limits) {
       object({ ...groupSpec, children: members }, ['label']), group),
     getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',
       groupRef, object({ group, children: { type: 'array', items: id } }, ['group', 'children'])),
-    addChildren: operation('group.add', 'Attach root entities while keeping their current world pivot positions. Shear is discarded.',
+    addChildren: operation('group.add', 'Attach root entities while keeping their current world pivot positions.',
       membership, hierarchyResult),
-    removeChildren: operation('group.remove', 'Move direct children to the scene root while keeping their current world pivot positions. Shear is discarded.',
+    removeChildren: operation('group.remove', 'Move direct children to the scene root while keeping their current world pivot positions.',
       membership, hierarchyResult),
     ungroup: operation('group.ungroup', 'Delete the group and move its direct children to the scene root while keeping their current world pivot positions.',
       groupRef, hierarchyResult),
@@ -172,8 +173,8 @@ export function sceneOperations(limits) {
       }, ['type'])),
       object({ ...transforms, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch an entity by ID or group label. For groups use label, visibility, and transform fields. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    object({ id: reference, ...transforms, label, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
+    update: operation('scene.update', 'Patch an entity by ID or group label. For groups use label, visibility, and transform fields. Group scale is a positive number applied equally to all axes. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    object({ id: reference, ...transforms, scale: { oneOf: [uniformScale, scale] }, label, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
       type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
     } }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed entity by ID or group label. Transforms are parent-local.', object({ id: reference }, ['id']), descriptor),

@@ -363,7 +363,7 @@ test('playback samples signed turns and ping-pong direction from anchored time',
     { time: 0, phase: 0, direction: 1, status: 'playing' });
 });
 
-test('grouping keeps evaluated pivots and playback while discarding shear', async () => {
+test('grouping preserves evaluated pivots, uniform group scale, and playback', async () => {
   const { call, scene } = setup();
   async function run(operation, params) {
     const reply = await call(operation, params);
@@ -380,7 +380,7 @@ test('grouping keeps evaluated pivots and playback while discarding shear', asyn
     keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 2, 0] }] });
   await run('animation.seek', { id: track.id, time: 1 });
   const outer = await run('group.create', { label: 'Outer', position: [5, 0, 0] });
-  const inner = await run('group.create', { label: 'Inner' });
+  const inner = await run('group.create', { label: 'Inner', scale: 3 });
   const getPivot = async () => (await run('scene.getTransform', { id: box.id })).world.evaluated.position;
   await run('group.add', { group: 'Inner', children: [box.id] });
   await run('group.add', { group: 'Outer', children: ['Inner'] });
@@ -389,22 +389,26 @@ test('grouping keeps evaluated pivots and playback while discarding shear', asyn
   assert.equal(mesh.parent.parent.name, 'Outer');
   assert.equal((await call('group.add', { group: 'Inner', children: [outer.id] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('group.create', { label: 'Outer' })).error.code, 'INVALID_PARAMETERS');
-  await run('scene.update', { id: 'Outer', scale: [2, 1, 1] });
+  assert.equal((await run('group.get', { group: 'Inner' })).group.scale, 3);
+  assert.equal((await call('group.create', { label: 'Invalid', scale: [1, 1, 1] })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('scene.update', { id: 'Outer', scale: [2, 1, 1] })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('scene.update', { id: box.id, scale: 2 })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await run('scene.update', { id: 'Outer', scale: 2 })).scale, 2);
   const before = await run('scene.getTransform', { id: box.id });
-  assert.notEqual(before.world.evaluated.matrix[0] * before.world.evaluated.matrix[4] +
-    before.world.evaluated.matrix[1] * before.world.evaluated.matrix[5], 0);
+  const matrix = before.world.evaluated.matrix;
+  assert.ok(Math.abs(matrix[0] * matrix[4] + matrix[1] * matrix[5]) < 1e-10);
   await run('group.ungroup', { group: 'Inner' });
   const after = await run('scene.getTransform', { id: box.id });
   near(after.world.evaluated.position, before.world.evaluated.position);
   near(mesh.localToWorld(new Vector3().fromArray(box.pivot)).toArray(), after.world.evaluated.position);
   assert.equal(mesh.parent, scene);
-  assert.ok(Math.abs(after.evaluated.position[1] - 1) < 1e-10);
+  assert.ok(Math.abs(after.evaluated.position[1] - 2) < 1e-10);
   assert.equal((await run('animation.get', { id: track.id })).playback.time, 1);
   await run('group.add', { group: 'Outer', children: [box.id] });
   await run('scene.update', { id: box.id, position: [11, 4, 0] });
-  near((await run('scene.getTransform', { id: box.id })).world.evaluated.position, [11, 5, 0]);
+  near((await run('scene.getTransform', { id: box.id })).world.evaluated.position, [11, 6, 0]);
   await run('scene.update', { id: box.id, position: [2, 1, 0], positionSpace: 'local' });
-  near(await getPivot(), [9, 2, 0]);
+  near(await getPivot(), [9, 4, 0]);
   await run('scene.update', { id: 'Outer', label: 'Renamed' });
   assert.deepEqual((await run('group.get', { group: 'Renamed' })).children, [box.id]);
   assert.equal((await run('group.get', { group: outer.id })).group.label, 'Renamed');
@@ -412,10 +416,65 @@ test('grouping keeps evaluated pivots and playback while discarding shear', asyn
   await run('animation.create', { targetId: 'Renamed', property: 'position',
     keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 0, 4] }] });
   await run('animation.seek', { targetId: 'Renamed', time: 1 });
-  near(await getPivot(), [9, 2, 2]);
+  near(await getPivot(), [9, 4, 2]);
   await run('animation.seek', { targetId: box.id, time: 2 });
-  near(await getPivot(), [9, 3, 2]);
+  near(await getPivot(), [9, 6, 2]);
   await run('group.delete', { group: 'Renamed' });
   assert.deepEqual(await run('scene.list', {}), []);
   assert.deepEqual(await run('animation.list', {}), []);
+});
+
+test('paths preserve time and world placement through scaled group changes', async () => {
+  const { call, scene } = setup();
+  async function run(operation, params) {
+    const reply = await call(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const near = (a, b) => assert.ok(new Vector3().fromArray(a).distanceTo(new Vector3().fromArray(b)) < 1e-8,
+    JSON.stringify({ a, b }));
+  const group = await run('group.create', { label: 'Train Assembly', scale: 2, position: [5, 0, 0],
+    rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] });
+  const box = await run('scene.create', { type: 'box', pivot: [0.1, 0, 0] });
+  const mesh = scene.children.at(-1);
+  const definition = {
+    targetId: box.id, property: 'position', space: 'parent',
+    path: { points: [[0, 0, 0], [10, 0, 0]], interpolation: 'linear', closed: false },
+    motion: { mode: 'constant-speed', speed: 2 }, orientation: { mode: 'tangent' },
+  };
+  const { id, duration } = await run('animation.create', definition);
+  assert.equal(duration, 5);
+  const spin = { targetId: box.id, property: 'rotation', axis: [1, 0, 0],
+    keyframes: [{ time: 0, value: 0 }, { time: 1, value: 1 }] };
+  assert.equal((await call('animation.create', spin)).error.code, 'INVALID_PARAMETERS');
+  await run('animation.seek', { id, time: 2 });
+  async function check(point, forward = [1, 0, 0]) {
+    const pose = await run('scene.getTransform', { id: box.id });
+    near(pose.world.evaluated.position, point);
+    near(mesh.localToWorld(new Vector3().fromArray(box.pivot)).toArray(), point);
+    near(new Vector3(0, 0, -1).applyQuaternion(mesh.getWorldQuaternion(new Quaternion())).toArray(), forward);
+  }
+  await check([4, 0, 0]);
+  await run('group.add', { group: group.id, children: [box.id] });
+  await check([4, 0, 0]);
+  const attached = await run('animation.get', { id });
+  assert.ok(Math.abs(attached.duration - 5) < 1e-8);
+  assert.ok(Math.abs(attached.motion.speed - 1) < 1e-8);
+  assert.equal(attached.playback.time, 2);
+  await run('scene.update', { id: group.id, scale: 4 });
+  await check([3, 0, 0]);
+  await run('group.remove', { group: group.id, children: [box.id] });
+  await check([3, 0, 0]);
+  await run('animation.update', { id, space: 'world', path: definition.path });
+  await run('animation.seek', { id, time: 1 });
+  await run('group.add', { group: group.id, children: [box.id] });
+  await run('scene.update', { id: group.id, scale: 8, position: [0, 2, 0] });
+  await check([4, 0, 0]);
+  const parentTrack = await run('animation.create', { targetId: group.id, property: 'position',
+    keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 5, 0] }] });
+  await run('animation.seek', { id: parentTrack.id, time: 1 });
+  await check([4, 0, 0]);
+  await run('animation.update', { id, orientation: { mode: 'independent' } });
+  await run('animation.create', spin);
+  assert.equal((await call('animation.update', { id, orientation: { mode: 'tangent' } })).error.code, 'INVALID_PARAMETERS');
 });

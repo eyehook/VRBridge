@@ -29,7 +29,7 @@ export async function openSceneStorage() {
     }
     try {
       const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, animations = [] } = JSON.parse(bytes);
-      if (![1, 2, 3].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
+      if (![1, 2, 3, 4].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) ||
           (format < 3 && objects.some(object => object.parentId || object.type === 'group')) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
@@ -108,7 +108,7 @@ export async function openSceneStorage() {
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 3, objects, nextId, instanceAssets, scatterRecipes, ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 4, objects, nextId, instanceAssets, scatterRecipes, ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

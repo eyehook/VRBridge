@@ -23,15 +23,18 @@ export function hierarchyIssue(objects) {
   }
 }
 
-export function entityMatrix(entity, evaluator, tracks, now) {
-  evaluator.evaluate(entity, tracks, now);
+export function entityMatrix(entity, evaluator, tracks, now, parentWorld) {
+  evaluator.evaluate(entity, tracks, now, parentWorld);
   return new Matrix4().compose(evaluator.geometryPosition(entity.pivot), evaluator.rotation, evaluator.scale);
 }
 
 export function worldMatrix(entity, objects, evaluator, tracksFor, now) {
+  const lineage = [];
+  for (let current = entity; current; current = objects.get(current.parentId)) lineage.push(current);
   const matrix = new Matrix4();
-  for (let current = entity; current; current = objects.get(current.parentId)) {
-    matrix.premultiply(entityMatrix(current, evaluator, tracksFor(current.id), now));
+  while (lineage.length) {
+    const current = lineage.pop();
+    matrix.multiply(entityMatrix(current, evaluator, tracksFor(current.id), now, matrix));
   }
   return matrix;
 }
@@ -73,7 +76,10 @@ export function changeParent(entity, parentId, oldWorld, parentWorld, evaluator,
   const delta = evaluator.rotation.clone().invert();
   if (tracks.some(track => track.property === 'rotation' && ['world', 'parent'].includes(track.space))) rotation.premultiply(delta);
   else rotation.multiply(delta);
-  const result = { ...entity, position: position.toArray(), rotation: rotation.normalize().toArray(), scale: scale.toArray() };
+  const result = {
+    ...entity, position: position.toArray(), rotation: rotation.normalize().toArray(),
+    scale: entity.type === 'group' ? scale.x : scale.toArray(),
+  };
   if (parentId) result.parentId = parentId;
   else delete result.parentId;
   return result;

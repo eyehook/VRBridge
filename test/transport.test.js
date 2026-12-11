@@ -672,22 +672,42 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const { result: collection } = await call('instances.create', {
       meshId, position: [5, 0, 0], instances: [{ position: [2, 0, 0] }],
     });
-    const groupParams = { label: 'Assembly', children: [collection.id] };
+    const groupParams = { label: 'Assembly', scale: 2, children: [collection.id] };
     const { result: group } = await call('group.create', groupParams);
     assert.equal(group.position[0], 7);
-    const { result: track } = await call('animation.create', {
+    const created = await call('animation.create', {
       targetId: 'Assembly', property: 'position',
-      keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [2, 0, 0] }],
+      path: { interpolation: 'catmull-rom', closed: false, points: [[7, 0, 0], [8, 0, -1], [9, 0, -4]] },
+      motion: { mode: 'constant-speed', speed: 2 },
     });
+    assert.equal(created.success, true, JSON.stringify(created.error));
+    const track = created.result;
     assert.equal(track.targetId, group.id);
+    assert.equal((await fetch(base + '/path-animation.js')).status, 200);
+    await call('animation.seek', { id: track.id, time: 1 });
+    assert.equal(group.scale, 2);
+    const { result: scaleTrack } = await call('animation.create', {
+      targetId: group.id, property: 'scale', keyframes: [{ time: 0, value: 1 }, { time: 2, value: 3 }],
+    });
+    assert.equal(scaleTrack.keyframes[1].value, 3);
+    const invalidScale = await call('animation.update', {
+      id: scaleTrack.id, keyframes: [{ time: 0, value: [1, 1, 1] }, { time: 2, value: [3, 3, 3] }],
+    });
+    assert.equal(invalidScale.error.code, 'INVALID_PARAMETERS');
     const { result: instances } = await call('instances.get', { id: collection.id, limit: 1 });
     await stopBridge();
     base = await startBridge();
     assert.deepEqual((await call('group.get', { group: 'Assembly' })).result, { group, children: [collection.id] });
     assert.deepEqual((await call('instances.get', { id: collection.id, limit: 1 })).result, instances);
-    assert.deepEqual((await call('animation.list', { targetId: 'Assembly' })).result, [track]);
+    assert.deepEqual((await call('animation.list', { targetId: 'Assembly' })).result, [track, scaleTrack]);
+    await call('animation.seek', { id: scaleTrack.id, time: 1 });
+    const { result: transform } = await call('scene.getTransform', { id: group.id });
+    assert.equal(transform.authored.scale, 2);
+    assert.equal(transform.evaluated.scale, 4);
+    await call('animation.seek', { id: scaleTrack.id, time: 0 });
+    const before = (await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position;
     assert.equal((await call('group.ungroup', { group: 'Assembly' })).success, true);
     assert.equal((await call('scene.get', { id: collection.id })).result.parentId, undefined);
-    assert.deepEqual((await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position, [5, 0, 0]);
+    assert.deepEqual((await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position, before);
   });
 });

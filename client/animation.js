@@ -1,24 +1,22 @@
 import { Quaternion, Vector3 } from 'three';
 
+import { compilePath, createPathEvaluator, easings } from './path-animation.js';
+
 const origin = [0, 0, 0];
-const easings = {
-  linear: t => t,
-  'ease-in': t => t * t,
-  'ease-out': t => t * (2 - t),
-  'ease-in-out': t => t * t * (3 - 2 * t),
-  step: () => 0,
-};
 
 export function playbackAt(track, now, result = {}) {
   const { duration, loop, playback } = track;
   const elapsed = playback.status === 'playing' ? Math.max(0, now - playback.anchor) * playback.speed / 1000 : 0;
   let phase = playback.phase + elapsed;
+  const path = track.path && loop === 'ping-pong' ? compilePath(track) : null;
+  const reverseSpan = path ? path.reverseStart - path.reverseEnd : duration;
   if (loop === 'repeat' && (phase > duration || (elapsed > 0 && phase === duration))) phase %= duration;
-  else if (loop === 'ping-pong') phase %= 2 * duration;
-  else if (loop === 'once') phase = Math.min(phase, duration);
-  const reverse = loop === 'ping-pong' && phase >= duration;
+  else if (loop === 'ping-pong' && (!path || phase > duration)) {
+    phase %= duration + reverseSpan;
+  } else if (loop === 'once') phase = Math.min(phase, duration);
+  const reverse = loop === 'ping-pong' && (phase > duration || (phase === duration && !path));
   result.phase = phase;
-  result.time = reverse ? 2 * duration - phase : phase;
+  result.time = reverse ? (path?.reverseStart ?? duration) - (phase - duration) : phase;
   result.direction = reverse ? -1 : 1;
   result.status = playback.status === 'playing' && loop === 'once' && phase >= duration
     ? 'completed' : playback.status;
@@ -34,14 +32,21 @@ export function createTransformEvaluator() {
   const turn = new Quaternion();
   const endpoint = new Quaternion();
   const playback = {};
+  const evaluatePath = createPathEvaluator();
   return {
     position, rotation, scale,
-    evaluate(object, tracks, now) {
+    evaluate(object, tracks, now, parentWorld) {
       position.fromArray(object.position);
       rotation.fromArray(object.rotation);
-      scale.fromArray(object.scale);
+      if (typeof object.scale === 'number') scale.setScalar(object.scale);
+      else scale.fromArray(object.scale);
       for (const track of tracks) {
-        const { time } = playbackAt(track, now, playback);
+        playbackAt(track, now, playback);
+        if (track.path) {
+          evaluatePath(track, playback, position, rotation, parentWorld);
+          continue;
+        }
+        const { time } = playback;
         const frames = track.keyframes;
         let low = 0;
         let high = frames.length - 1;
@@ -63,6 +68,8 @@ export function createTransformEvaluator() {
           }
           if (track.space === 'world' || track.space === 'parent') rotation.premultiply(turn);
           else rotation.multiply(turn);
+        } else if (track.property === 'scale' && typeof start.value === 'number') {
+          scale.multiplyScalar(start.value + (end.value - start.value) * fraction);
         } else {
           vector.fromArray(start.value).lerp(other.fromArray(end.value), fraction);
           if (track.property === 'position') position.add(vector);

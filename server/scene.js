@@ -1,6 +1,6 @@
 import { changeParent, entityMatrix, groupBounds, hierarchyIssue, invertFrame, orthogonalTransform, worldMatrix } from './hierarchy.js';
 import { createTransformEvaluator } from '../client/animation.js';
-import { animationOperations, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
+import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { geometryDefaults, geometryIssue, markOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
@@ -96,23 +96,33 @@ export function createSceneState(limits, {
   }
 
   function placeChildren(next, children, parentId, frame, now) {
-    return children.map(child => {
-      const changed = checkedEntity(changeParent(child, parentId, world(child, now), frame, evaluator, tracksFor(child.id), now));
-      next.set(child.id, changed);
-      return changed;
+    const animations = [];
+    const changed = children.map(child => {
+      const previousParent = child.parentId ? world(lookup(child.parentId), now) : new Matrix4();
+      const childTracks = tracksFor(child.id);
+      const transformTracks = childTracks.filter(track => !track.path);
+      const previous = previousParent.clone().multiply(entityMatrix(child, evaluator, transformTracks, now));
+      const moved = checkedEntity(changeParent(child, parentId, previous, frame, evaluator, transformTracks, now));
+      next.set(child.id, moved);
+      for (const track of childTracks) {
+        const converted = convertParentPath(track, previousParent, frame);
+        if (converted !== track) animations.push(converted);
+      }
+      return moved;
     });
+    return { changed, animations };
   }
 
-  async function commitHierarchy(next, counter, changed, deleted, signal) {
+  async function commitHierarchy(next, counter, changed, deleted, signal, animations = []) {
     checkHierarchy(next);
-    let nextCollections = collections;
-    let nextTracks = tracks;
-    if (deleted.length) {
-      const ids = new Set(deleted);
-      nextCollections = new Map([...collections].filter(([id]) => !ids.has(id)));
-      nextTracks = new Map([...tracks].filter(([, track]) => !ids.has(track.targetId)));
-    }
-    await commit(next, counter, { type: 'scene.hierarchy', objects: changed, deleted }, signal, nextCollections, undefined, nextTracks);
+    const ids = new Set(deleted);
+    const nextCollections = deleted.length
+      ? new Map([...collections].filter(([id]) => !ids.has(id))) : collections;
+    const nextTracks = deleted.length || animations.length
+      ? new Map([...tracks].filter(([, track]) => !ids.has(track.targetId))) : tracks;
+    for (const track of animations) nextTracks.set(track.id, track);
+    await commit(next, counter, { type: 'scene.hierarchy', objects: changed, deleted, animations }, signal,
+      nextCollections, undefined, nextTracks);
   }
 
   mutate(definitions.createGroup, async ({ children: values = [], ...changes }, signal) => {
@@ -120,7 +130,7 @@ export function createSceneState(limits, {
     const children = selectChildren(values);
     const counter = nextId + 1;
     const data = prepare(changes, {
-      id: `object-${counter}`, type: 'group', position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true,
+      id: `object-${counter}`, type: 'group', position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: 1, visible: true,
     });
     if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
     const now = performance.now();
@@ -130,8 +140,8 @@ export function createSceneState(limits, {
     }
     checkedEntity(data);
     const next = new Map(objects).set(data.id, data);
-    const changed = placeChildren(next, children, data.id, entityMatrix(data, evaluator, [], now), now);
-    await commitHierarchy(next, counter, [data, ...changed], [], signal);
+    const { changed, animations } = placeChildren(next, children, data.id, entityMatrix(data, evaluator, [], now), now);
+    await commitHierarchy(next, counter, [data, ...changed], [], signal, animations);
     return data;
   });
 
@@ -145,16 +155,16 @@ export function createSceneState(limits, {
     const children = selectChildren(values);
     const now = performance.now();
     const next = new Map(objects);
-    const changed = placeChildren(next, children, group.id, world(group, now), now);
-    await commitHierarchy(next, nextId, changed, [], signal);
+    const { changed, animations } = placeChildren(next, children, group.id, world(group, now), now);
+    await commitHierarchy(next, nextId, changed, [], signal, animations);
     return { id: group.id, children: changed.map(child => child.id) };
   });
 
   async function detach(group, children, deleteGroup, signal) {
     const next = new Map(objects);
-    const changed = placeChildren(next, children, undefined, new Matrix4(), performance.now());
+    const { changed, animations } = placeChildren(next, children, undefined, new Matrix4(), performance.now());
     if (deleteGroup) next.delete(group.id);
-    await commitHierarchy(next, nextId, changed, deleteGroup ? [group.id] : [], signal);
+    await commitHierarchy(next, nextId, changed, deleteGroup ? [group.id] : [], signal, animations);
     return { id: group.id, children: changed.map(child => child.id) };
   }
 
@@ -268,13 +278,15 @@ export function createSceneState(limits, {
       commit(objects, nextId, { type: 'scene.animations', upsert, deleted }, signal, collections, undefined, next),
     publishPlayback(next, upsert) {
       tracks = next;
-      publish({ type: 'scene.animations', upsert, deleted: [] });
+      publish({ type: 'scene.playback', tracks: upsert.map(({ id, playback }) => ({ id, playback })) });
     },
     transform(object, now) {
-      evaluator.evaluate(object, tracksFor(object.id), now);
+      const parentWorld = object.parentId ? world(lookup(object.parentId), now) : undefined;
+      evaluator.evaluate(object, tracksFor(object.id), now, parentWorld);
       const { id, pivot = [0, 0, 0], position, rotation, scale } = object;
       const evaluated = {
-        position: evaluator.position.toArray(), rotation: evaluator.rotation.toArray(), scale: evaluator.scale.toArray(),
+        position: evaluator.position.toArray(), rotation: evaluator.rotation.toArray(),
+        scale: object.type === 'group' ? evaluator.scale.x : evaluator.scale.toArray(),
       };
       const describeWorld = animated => {
         const matrix = world(object, now, animated);
@@ -421,6 +433,10 @@ export function createSceneState(limits, {
         previous.type !== 'group' && changes.label !== undefined) {
       throw new OperationError('INVALID_PARAMETERS', 'Groups use labels and transforms. Geometry and materials require a mesh entity.');
     }
+    if (changes.scale !== undefined && (typeof changes.scale === 'number') !== (previous.type === 'group')) {
+      throw new OperationError('INVALID_PARAMETERS', previous.type === 'group'
+        ? 'Group scale must be a single positive number.' : 'Object and collection scale must contain three positive factors.');
+    }
     if (positionSpace === 'local' && changes.position && !Array.isArray(changes.position)) {
       throw new OperationError('INVALID_PARAMETERS', 'Device and mark positions are always world-space.');
     }
@@ -445,7 +461,9 @@ export function createSceneState(limits, {
       data.position = new Vector3().fromArray(data.position).applyMatrix4(invertFrame(parentWorld)).toArray();
     }
     if (changes.pivot && changes.position === undefined) {
-      evaluator.evaluate(data, tracksFor(id), performance.now());
+      const now = performance.now();
+      const parentWorld = data.parentId ? world(lookup(data.parentId), now) : undefined;
+      evaluator.evaluate(data, tracksFor(id), now, parentWorld);
       data.position = new Vector3().fromArray(changes.pivot)
         .sub(new Vector3().fromArray(previous.pivot ?? [0, 0, 0]))
         .multiply(evaluator.scale).applyQuaternion(evaluator.rotation)
