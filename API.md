@@ -55,12 +55,12 @@ A viewer receives the full scene when it connects or reconnects, then receives c
 
 | Operation | Parameters and result |
 | --- | --- |
-| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Supply `parent` to author a local transform under a group or player reference. Returns the complete object. |
-| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Returns the complete entity. Groups accept `label`, visibility, and transforms. |
+| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Particle emitters accept `particles`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Supply `parent` to author a local transform under a group or player reference. Returns the complete object. |
+| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Use `particles` to patch an emitter’s configuration. Returns the complete entity. Groups accept `label`, visibility, and transforms. |
 | `scene.get` | Takes an ID or group label in `id` and returns the entity with authored parent-local transforms. |
 | `scene.list` | Returns an array of managed objects with their authored transforms. |
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
-| `scene.delete` | Takes `id`, removes a mesh or instance collection from the saved scene, and returns `{id, deleted: true}`. |
+| `scene.delete` | Takes `id`, removes a mesh, instance collection, or emitter from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
 
 Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Planes, circles, rings, and teapots are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry uses local shape coordinates. Raw meshes use their authored local coordinates.
@@ -119,6 +119,116 @@ A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, a
 | `group.delete` | Takes `group`. Deletes it and its descendants, including associated tracks and instance transforms. Returns its ID and all deleted IDs. |
 
 When grouping existing entities, the default pivot position is the center of their combined world-aligned bounds. VRBridge uses each mesh’s local bounding box and includes placed instances. Rotated shapes can produce conservative bounds. An empty group defaults to the origin of its parent frame. Supply `position` to place the pivot and `pivot` to choose its point in the group’s own geometry coordinates. Membership changes leave the group pivot where it was authored. Rename a group with `scene.update` using `id` and `label`. IDs and animation targets survive renaming.
+
+
+## Particle emitters
+
+Create an emitter through `scene.create` with `type: "particleEmitter"`. Supply ordinary entity fields such as `name`, `position`, `rotation`, `scale`, `visible`, `pivot`, and `parent`. Set emission, motion, and appearance in the `particles` object. `scene.get` and `scene.list` return the authored settings. `scene.update` merges the supplied fields of `particles` and replaces each supplied range, shape, turbulence object, or track in full. Use `scene.delete` to remove the emitter and release its viewer resources.
+
+| Fields | Interpretation |
+| --- | --- |
+| `enabled`, `emissionRate`, `capacity`, `prewarm`, `seed` | Births per second, fixed slot capacity, optional prewarm, and a uint32 random seed. Capacity is 1–50,000 per emitter and 200,000 across the scene. The default emitter is enabled with 1,024 slots and 100 births per second. |
+| `spawnShape` | `point`, `rectangle` with width and depth, `disk` with radius, or `box` with width, height, and depth. Shapes are centered on the emitter’s local geometry origin and sampled uniformly. Rectangles and disks lie in local XZ. Dimensions are in meters. |
+| `direction`, `spread`, `speed` | A nonzero local vector, a cone half-angle of 0–180 degrees sampled uniformly over solid angle, and initial speed in m/s. Shape and direction are independent. |
+| `lifetime`, `size`, `color`, `opacity` | Seconds, meter diameter, hex RGB, and alpha in [0,1]. These fields and `speed` take a fixed value or `{"min": value, "max": value}`. Color endpoints interpolate in linear RGB. Initial attributes are sampled independently at birth. |
+| `gravity`, `wind`, `drag` | Acceleration vector, ambient air velocity vector, and drag coefficient in inverse seconds. Motion solves `dv/dt = gravity + drag × (wind − v)`. At zero drag, wind has no effect and motion is ballistic. |
+| `turbulence` | `{"amplitude": 0.15, "frequency": 0.5}` applies smooth, seeded displacement in meters and cycles per second. Each axis can move by up to twice the amplitude from its base trajectory. Displacement starts at zero. |
+| `sizeTrack`, `colorTrack`, `opacityTrack` | Up to eight `{"time": number, "value": value}` keys per track. Times strictly increase from 0 to 1 in normalized particle age. Tracks linearly interpolate between keys and hold the first and last values outside their intervals. They multiply the birth size, linear RGB, and alpha. Empty tracks use a multiplier of one. |
+| `appearance`, `blending`, `depthTest`, `depthWrite` | `hard` or `soft` circles, `normal` or `additive` blending, and depth settings. Depth testing defaults to true and depth writing to false. |
+| `simulationSpace`, `velocityInheritance` | `local` or `world`. Velocity inheritance applies only to world births and ranges from zero (default) to one. |
+
+In **local space**, spawn positions, motion, gravity, wind, and turbulence are evaluated in emitter coordinates. The current world matrix transforms all local particles and scales their diameter by the geometric mean of its axis scales. In **world space**, each birth captures the evaluated emitter matrix including parenting and animation. The matrix transforms spawn positions and initial velocities, and its scale sets the birth diameter. Gravity, wind, and turbulence then use world axes and units. World births within one frame use the same evaluated transform.
+
+Velocity inheritance in world space uses the change in position of each sampled spawn point between consecutive evaluated matrices. This includes tangential velocity from rotation of the emitter or its parent. Spawn-point velocities above 30 m/s are ignored. Frame gaps, explicit emitter or hierarchy edits, session transitions, and reference-space resets invalidate the history. Tracked parents reuse their last valid pose during tracking loss, with velocity inheritance suspended until consecutive current samples are available. Emission waits for a first valid pose and begins without a backlog. Visibility affects rendering independently of birth scheduling.
+
+Birth settings apply to new particles. Motion fields, lifetime tracks, and render settings affect living particles immediately. Editing motion fields can jump their positions. Editing the seed restarts the random sequence for future births. Changing capacity or simulation space rebuilds the particle buffer and prewarms again if applicable. Prewarm runs when an enabled emitter with a positive rate first has a valid transform and is unpaused. It populates an approximate steady state using sampled ages, constrained by capacity. In world space all prewarmed births use the current transform.
+
+| Operation | Behavior |
+| --- | --- |
+| `scene.update` with `{"particles":{"enabled":false}}` | Stop births and let existing particles expire while unpaused. Re-enable to resume births. |
+| `particles.pause` with `{"id":"object-1"}` | Freeze particle age and births. Local particles continue following the emitter transform. |
+| `particles.play` or `particles.resume` with an ID | Continue the clock independently of enablement. |
+| `particles.reset` with an ID | Clear particles, clock, schedule, random sequence, and skipped count. Preserve pause and enabled state. Continuous emission restarts without prewarm. |
+| `particles.stats` with an ID | Read enablement, paused state, space, rate, capacity, skipped births, particle attribute buffer size, and submitted slots. The hardware point-size range in pixels appears after the first draw. Requires a connected viewer. |
+
+The saved scene contains emitter definitions and ordinary animation tracks. The bridge restores emitters unpaused on startup. A viewer reload starts a fresh particle population, and a socket reconnect in the same viewer can retain the population and bridge playback state. Ordinary animation loading remains unchanged.
+
+The viewer submits an emitter’s occupied buffer extent. The shader discards expired slots, so `submittedSlots` can exceed the living count. CPU scheduling probes up to eight slots for each birth and skips the birth if none is available. This can skip births while other slots are free. It limits continuous emission to 2,048 births per render frame and discards missed demand after gaps over 250 ms. The clock advances across those gaps while unpaused, so old particles can still expire. Each slot uses 56 bytes of vertex attributes in CPU storage and the matching GPU buffer. Draws cease once the last possible particle has expired.
+
+Points are sized independently for each XR eye and clamped to the WebGL context’s point-size range. Large or close particles can appear smaller than their authored meter size. Transparent points use emitter-level sorting, so overlapping alpha-blended points can show ordering artifacts. Soft circles and large projected points are particularly sensitive to fragment overdraw. Measure practical budgets on the target headset.
+
+### Example emitters
+
+Send one of these objects as the `params` for `scene.create`. Move or resize the effects with normal scene operations.
+
+**Player-following snow**
+
+```json
+{
+  "type": "particleEmitter",
+  "name": "Snowfall",
+  "position": [0, 7, 0],
+  "parent": {"kind": "reference", "reference": "player", "orientationInheritance": "none"},
+  "particles": {
+    "simulationSpace": "world", "capacity": 6000, "emissionRate": 650, "prewarm": true,
+    "spawnShape": {"type": "rectangle", "width": 14, "depth": 14},
+    "direction": [0, -1, 0], "spread": 8,
+    "lifetime": {"min": 6, "max": 9}, "speed": {"min": 0.65, "max": 1.1},
+    "size": {"min": 0.012, "max": 0.03}, "drag": 0.45, "wind": [0.45, -0.8, 0.1],
+    "turbulence": {"amplitude": 0.15, "frequency": 0.5},
+    "opacityTrack": [{"time": 0, "value": 0}, {"time": 0.12, "value": 1}, {"time": 0.85, "value": 1}, {"time": 1, "value": 0}]
+  }
+}
+```
+
+**Fountain**
+
+```json
+{
+  "type": "particleEmitter", "name": "Fountain", "position": [0, 0.15, -3],
+  "particles": {
+    "simulationSpace": "world", "spawnShape": {"type": "disk", "radius": 0.1},
+    "emissionRate": 400, "direction": [0, 1, 0], "spread": 20,
+    "speed": {"min": 4, "max": 6}, "gravity": [0, -9.81, 0], "lifetime": 1.05,
+    "size": 0.035, "color": {"min": "#58b8f0", "max": "#e6f8ff"}
+  }
+}
+```
+
+**Smoke on a moving group**
+
+Replace `Train` with the label of an existing animated group and adjust the local position for its chimney.
+
+```json
+{
+  "type": "particleEmitter", "name": "Train smoke", "position": [0, 2, 0],
+  "parent": {"kind": "group", "id": "Train", "orientationInheritance": "full"},
+  "particles": {
+    "simulationSpace": "world", "velocityInheritance": 0.5, "emissionRate": 55,
+    "spawnShape": {"type": "disk", "radius": 0.12}, "lifetime": {"min": 3, "max": 4},
+    "size": 0.16, "color": "#777777", "opacity": 0.32, "appearance": "soft",
+    "drag": 0.7, "wind": [0.7, 0.25, 0], "gravity": [0, 0.25, 0],
+    "turbulence": {"amplitude": 0.24, "frequency": 0.45},
+    "sizeTrack": [{"time": 0, "value": 0.5}, {"time": 1, "value": 5}],
+    "opacityTrack": [{"time": 0, "value": 0.65}, {"time": 0.2, "value": 1}, {"time": 1, "value": 0}]
+  }
+}
+```
+
+**Controller aura**
+
+```json
+{
+  "type": "particleEmitter", "name": "Grip aura", "position": [0, 0, -0.08],
+  "parent": {"kind": "reference", "reference": "rightController", "orientationInheritance": "full"},
+  "particles": {
+    "simulationSpace": "local", "spawnShape": {"type": "box", "width": 0.22, "height": 0.22, "depth": 0.22},
+    "appearance": "soft", "blending": "additive", "color": "#37d8ff",
+    "speed": 0.14, "spread": 180, "lifetime": 0.75, "size": 0.045,
+    "opacityTrack": [{"time": 0, "value": 0}, {"time": 0.25, "value": 1}, {"time": 1, "value": 0}]
+  }
+}
+```
 
 ## Parenting
 
@@ -439,3 +549,13 @@ The required recipe fields are a 32-bit unsigned `seed`, the local rectangle's `
 Use `scatter.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `scatter.update` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
 
 The server stores the versioned recipe and regenerates the same layout on restart. It streams generated transforms in binary to the viewer on connection and after a recipe edit. A collection-only transform edit sends just the updated collection metadata. The recipe needs no instance file on disk. Each generated transform still uses 44 bytes on the wire, including its instance ID.
+
+
+## Glossary
+
+- **Emitter** — A managed scene entity whose configuration determines when particles are born and how they move and render.
+- **Capacity** — Maximum number of allocated particle slots. The emission rate determines how frequently the emitter tries to fill them.
+- **Prewarm** — Initialize a population with distributed ages so an enabled effect can appear established immediately.
+- **Simulation space** — Coordinate system in which particles move between birth and expiration.
+- **Lifetime track** — Keyframes indexed by normalized particle age that scale size, color, or opacity.
+- **Submitted slots** — The vertex range sent to the GPU for the current draw, including any expired slots that the shader clips.

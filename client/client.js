@@ -1,3 +1,4 @@
+import { particleStatsOperation } from './particle-schema.js';
 import * as THREE from 'three';
 import { createRegistry } from './operations.js';
 import { createSceneRenderer } from './scene.js';
@@ -131,11 +132,25 @@ function updateXR(frame, reference, head, dt) {
 
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
 const renderScene = createSceneRenderer(scene, parentTracking.frames);
+registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
+let trackedReference;
+renderer.xr.addEventListener('sessionstart', () => renderScene.interruptParticles());
+renderer.xr.addEventListener('sessionend', () => {
+  trackedReference?.removeEventListener('reset', renderScene.interruptParticles);
+  trackedReference = undefined;
+  renderScene.interruptParticles();
+});
 renderer.setAnimationLoop((time, frame) => {
   if (frame) {
     const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
     lastFrame = time;
     const reference = renderer.xr.getReferenceSpace();
+    if (trackedReference !== reference) {
+      trackedReference?.removeEventListener('reset', renderScene.interruptParticles);
+      trackedReference = reference;
+      trackedReference?.addEventListener('reset', renderScene.interruptParticles);
+      renderScene.interruptParticles();
+    }
     const viewer = reference && frame.getViewerPose(reference);
     const right = updateXR(frame, reference, viewer?.transform, dt);
     parentTracking.update(frame, reference, viewer);

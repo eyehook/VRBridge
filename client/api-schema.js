@@ -1,3 +1,4 @@
+import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
 import { object } from './operations.js';
 
@@ -112,11 +113,16 @@ export function sceneOperations(limits) {
   const describeObject = shape => object({
     ...transforms, id, parent: storedParent, scale: storedScale, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
+  const { name, position: placement, pivot, visible } = transforms;
+  const emitterTransforms = { name, position: placement, pivot, visible, rotation, scale };
+  const emitter = { type: { enum: ['particleEmitter'] } };
   const descriptor = { oneOf: [
     ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits, true) })),
     describeObject(mesh),
     describeObject(collection),
     group,
+    object({ ...emitterTransforms, ...emitter, id, parent: storedParent, position, scale: storedScale, particles: particleDefinition },
+      ['id', 'type', 'position', 'rotation', 'scale', 'visible', 'particles']),
   ] };
 
   const collectionDescriptor = describeObject(collection);
@@ -181,15 +187,16 @@ export function sceneOperations(limits) {
         object({ id, offset: pagination, limit: { type: 'integer', minimum: 1, maximum: 256 } }, ['id', 'limit']),
       ] },
       object({ collection: collectionDescriptor, instances: { type: 'array', items: instance } }, ['collection'])),
-    create: operation('scene.create', 'Create a managed primitive or uploaded mesh. The geometry schema lists dimensions and bounded tessellation controls for each primitive. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    create: operation('scene.create', 'Create a managed primitive, uploaded mesh, or particleEmitter. Use the particles object for emission, motion, and appearance. The geometry schema lists dimensions and bounded tessellation controls for each primitive. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: [
       ...Object.keys(geometryDefaults).map(type => object({
         ...transforms, parent, type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits),
       }, ['type'])),
       object({ ...transforms, parent, ...mesh }, ['type', 'meshId']),
+      object({ ...emitterTransforms, parent, ...emitter, particles: particlePatch }, ['type']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch an entity by ID or group label. For groups use label, visibility, and transform fields. Group scale is a positive number applied equally to all axes. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    object({ id: reference, ...transforms, scale: { oneOf: [uniformScale, scale] }, label, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
+    update: operation('scene.update', 'Patch an entity by ID or group label. For an emitter, patch top-level fields of its particles configuration. For groups use label, visibility, and transform fields. Group scale is a positive number applied equally to all axes. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    object({ id: reference, ...transforms, scale: { oneOf: [uniformScale, scale] }, label, particles: particlePatch, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
       type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
     } }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed entity by ID or group label. Transforms are parent-local.', object({ id: reference }, ['id']), descriptor),

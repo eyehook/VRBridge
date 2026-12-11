@@ -1,3 +1,4 @@
+import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -36,6 +37,14 @@ export async function openSceneStorage() {
           new Set(objects.map(object => object.id)).size !== objects.length ||
           objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
         throw new Error('Invalid saved scene contents.');
+      }
+      let particleCapacity = 0;
+      for (const { particles } of objects) {
+        if (!particles) continue;
+        particleCapacity += particles.capacity;
+        if (particleCapacity > maxSceneParticleCapacity || particleIssue(particles)) {
+          throw new Error('Invalid saved particle configuration.');
+        }
       }
       const collections = new Map();
       let total = 0;

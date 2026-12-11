@@ -1,3 +1,4 @@
+import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { createTransformEvaluator } from '../client/animation.js';
 import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
@@ -51,7 +52,9 @@ export function createSceneState(limits, {
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
-  const operations = [...Object.values(definitions), ...animationOperations];
+  const operations = [...Object.values(definitions), ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
+  const particleSession = randomUUID();
+  const particlePlayback = new Map();
 
   function lookup(id) {
     const object = objects.get(id);
@@ -341,6 +344,7 @@ export function createSceneState(limits, {
     signal?.throwIfAborted();
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
       animations: saveAnimations(nextTracks) }, signal);
+    for (const id of particlePlayback.keys()) if (!nextObjects.has(id)) particlePlayback.delete(id);
     objects = nextObjects;
     nextId = nextCounter;
     collections = nextCollections;
@@ -397,18 +401,58 @@ export function createSceneState(limits, {
     },
   });
 
-  async function create({ type, geometry, meshId, instances, recipe, ...changes }, signal) {
+  function checkParticles(data) {
+    const issue = particleIssue(data.particles);
+    if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
+    let capacity = data.particles.capacity;
+    for (const other of objects.values()) if (other.id !== data.id) capacity += other.particles?.capacity ?? 0;
+    if (capacity > maxSceneParticleCapacity) {
+      throw new OperationError('OBJECT_LIMIT', 'The total scene particle capacity limit has been reached.');
+    }
+  }
+
+  function emitter(id) {
+    if (lookup(id).type !== 'particleEmitter') throw new OperationError('INVALID_PARAMETERS', 'The object must be a particle emitter.');
+  }
+
+  for (const [action, definition] of Object.entries(particleControls)) {
+    mutate(definition, ({ id }) => {
+      emitter(id);
+      const previous = particlePlayback.get(id);
+      const paused = action === 'reset' ? previous?.paused ?? false : action === 'pause';
+      const revision = action === 'reset' ? (previous?.revision ?? 0) + 1 : previous?.revision ?? 0;
+      const playback = { id, paused, revision };
+      particlePlayback.set(id, playback);
+      publish({ type: 'scene.particlePlayback', playback });
+      return { id, paused };
+    });
+  }
+
+  mutate(particleStatsOperation, async ({ id }, signal) => {
+    emitter(id);
+    const reply = await queryViewer(particleStatsOperation.name, { id }, signal);
+    if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
+    if (invalid(reply.result, particleStatsOperation.response) || reply.result.id !== id) {
+      throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid particle statistics.');
+    }
+    return reply.result;
+  });
+
+  async function create({ type, geometry, meshId, instances, recipe, particles, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
     const issue = geometryIssue(type, size);
     if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     if (objects.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
     const counter = nextId + 1;
     const data = prepare(changes, {
-      id: `object-${counter}`, type, ...(meshId ? { meshId } : { geometry: size }),
+      id: `object-${counter}`, type,
+      ...(type === 'particleEmitter' ? { particles: { ...particleDefaults, ...particles } } :
+        { ...(meshId ? { meshId } : { geometry: size }), material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 } }),
       position: type === 'instanced' ? [0, 0, 0] : [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
-      material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 }, visible: true,
+      visible: true,
     });
-    await validateAssets(data);
+    if (data.particles) checkParticles(data);
+    else await validateAssets(data);
     await prepareCreation(data, changes, signal);
     let nextCollections = collections;
     let binary;
@@ -526,7 +570,7 @@ export function createSceneState(limits, {
     return { collection, instances };
   });
 
-  mutate(definitions.update, async ({ id: value, geometry, positionSpace = 'world', ...changes }, signal) => {
+  mutate(definitions.update, async ({ id: value, geometry, particles, positionSpace = 'world', ...changes }, signal) => {
     const previous = reference(value);
     const { id } = previous;
     if (previous.type === 'group' && (geometry || changes.meshId || changes.material || changes.name !== undefined) ||
@@ -543,7 +587,14 @@ export function createSceneState(limits, {
     if (changes.meshId && !previous.meshId) {
       throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
     }
+    if ((particles && !previous.particles) || (previous.particles && (geometry || changes.material))) {
+      throw new OperationError('INVALID_PARAMETERS', 'Particle configuration requires an emitter. Geometry and materials require a mesh.');
+    }
     const data = prepare(changes, previous);
+    if (particles) {
+      data.particles = { ...previous.particles, ...particles };
+      checkParticles(data);
+    }
     if (geometry) {
       if (!previous.geometry || !Object.keys(geometry).length) {
         throw new OperationError('INVALID_PARAMETERS', 'Supply a nonempty geometry patch for a primitive object.');
@@ -554,7 +605,7 @@ export function createSceneState(limits, {
       const issue = geometryIssue(previous.type, data.geometry);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     }
-    if (data.type !== 'group') await validateAssets(data, previous);
+    if (data.type !== 'group' && !data.particles) await validateAssets(data, previous);
     if (changes.position && positionSpace === 'world') {
       const context = await placementContext(changes.position, data.parent, signal);
       if (!Array.isArray(changes.position)) data.position = await resolve(changes.position, signal, context);
@@ -608,6 +659,7 @@ export function createSceneState(limits, {
     operations,
     *snapshot() {
       yield [{ type: 'scene.snapshot', objects: [...objects.values()],
+        particleSession, ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size ? { animations: [...tracks.values()] } : {}) }];
       for (const [id, { rows }] of collections) {
         if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];

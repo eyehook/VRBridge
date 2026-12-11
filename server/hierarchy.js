@@ -124,7 +124,12 @@ export async function groupBounds(roots, objects, collections, matrixFor, meshBo
     }
     const matrix = matrixFor(entity);
     let local;
-    if (entity.meshId) {
+    if (entity.particles) {
+      const shape = entity.particles.spawnShape;
+      const half = position.set(shape.radius ?? (shape.width ?? 0) / 2,
+        (shape.height ?? 0) / 2, shape.radius ?? (shape.depth ?? 0) / 2);
+      local = new Box3(half.clone().negate(), half);
+    } else if (entity.meshId) {
       local = meshBoxes.get(entity.meshId);
       if (!local) {
         local = await meshBounds(entity.meshId);

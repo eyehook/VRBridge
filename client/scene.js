@@ -1,3 +1,5 @@
+import { createParticleRenderer } from './particle-renderer.js';
+import { OperationError } from './operations.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
 import { createTransformEvaluator } from './animation.js';
@@ -14,6 +16,8 @@ const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 export function createSceneRenderer(scene, referenceFrames = new Map()) {
   const managed = new Map();
   const errors = new Map();
+  const emitters = new Map();
+  let particleSession;
   const textures = createTextureCache();
   const meshes = createMeshCache();
 
@@ -46,6 +50,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     const relationship = data.parent;
     const parent = relationship?.kind === 'group' ? managed.get(relationship.id) : undefined;
     if (parent) evaluateEntry(relationship.id, now);
+    entry.trackingStatus = parent?.trackingStatus ?? (relationship?.kind === 'reference'
+      ? referenceFrames.get(relationship.reference)?.status ?? 'unavailable' : 'current');
     if (frame) {
       if (parent) {
         parent.mesh.updateWorldMatrix(true, false);
@@ -71,12 +77,22 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     if (tracks) applyTransform(mesh, data, tracks, now, parentNode?.matrixWorld);
   }
 
-  function tick() {
-    const now = performance.now() + clockOffset;
+  function tickSceneOnly(frameTime = performance.now()) {
+    const now = frameTime + clockOffset;
     animationTime = now;
     evaluated.clear();
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
+    return now;
+  }
+
+  function tick(frameTime = performance.now()) {
+    const now = tickSceneOnly(frameTime);
+    for (const [id, entry] of emitters) {
+      evaluateEntry(id, now);
+      const status = entry.trackingStatus;
+      entry.particles.tick(frameTime, status !== 'unavailable', status === 'current');
+    }
   }
 
   function indexAnimations() {
@@ -143,6 +159,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     framed.delete(id);
     headings.delete(id);
     managed.delete(id);
+    if (entry.particles) {
+      emitters.delete(id);
+      entry.particles.dispose();
+      return;
+    }
     if (entry.data.type === 'group') return;
     if (mesh.isInstancedMesh) mesh.dispose();
     if (geometryAsset) geometryAsset.release();
@@ -153,6 +174,25 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
 
   async function upsert(data, signal) {
     let entry = managed.get(data.id);
+    if (data.type === 'particleEmitter') {
+      if (!entry?.particles) {
+        if (entry) remove(data.id);
+        const mesh = new THREE.Group();
+        entry = { mesh, particles: createParticleRenderer(mesh) };
+        managed.set(data.id, entry);
+        emitters.set(data.id, entry);
+      }
+      entry.particles.configure(data.particles);
+      entry.data = data;
+      entry.mesh.name = data.name ?? '';
+      entry.mesh.visible = data.visible;
+      applyTransform(entry.mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
+      return;
+    }
+    if (entry?.particles) {
+      remove(data.id);
+      entry = undefined;
+    }
     if (data.type === 'group') {
       if (!entry) {
         entry = { mesh: new THREE.Group(), heading: {} };
@@ -250,6 +290,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     entry.mesh.boundingBox = null;
   }
 
+  function interruptParticles() {
+    for (const { particles } of emitters.values()) particles.interrupt();
+  }
+
   function attach(id) {
     const entry = managed.get(id);
     if (!entry) return;
@@ -278,6 +322,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     signal?.throwIfAborted();
     switch (message.type) {
       case 'scene.snapshot': {
+        const freshSession = message.particleSession !== particleSession;
+        particleSession = message.particleSession;
+        interruptParticles();
         animations.clear();
         for (const track of message.animations ?? []) animations.set(track.id, track);
         indexAnimations();
@@ -290,10 +337,19 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
           await upsert(object, signal);
           resetInstances(object.id);
         }
-        for (const object of message.objects) attach(object.id);
+        const states = new Map((message.particlePlayback ?? []).map(state => [state.id, state]));
+        for (const object of message.objects) {
+          attach(object.id);
+          const entry = emitters.get(object.id);
+          entry?.particles.playback(states.get(object.id) ?? { paused: false, revision: 0 }, freshSession);
+        }
         break;
       }
+      case 'scene.particlePlayback':
+        emitters.get(message.playback.id)?.particles.playback(message.playback);
+        break;
       case 'scene.hierarchy':
+        interruptParticles();
         for (const id of message.deleted) {
           remove(id);
           for (const track of byTarget.get(id) ?? noTracks) animations.delete(track.id);
@@ -311,6 +367,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         for (const object of message.objects) attach(object.id);
         break;
       case 'scene.upsert':
+        if (message.object.type === 'group' || message.object.type === 'particleEmitter') interruptParticles();
         await upsert(message.object, signal);
         if (signal?.aborted) break;
         attach(message.object.id);
@@ -321,6 +378,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         changeInstances(message.id, message.instances, message.removed);
         break;
       case 'scene.playback':
+        interruptParticles();
         for (const { id, playback } of message.tracks) {
           const track = animations.get(id);
           if (track) animations.set(id, { ...track, playback });
@@ -328,6 +386,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         indexAnimations();
         break;
       case 'scene.animations':
+        interruptParticles();
         for (const id of message.deleted) animations.delete(id);
         for (const track of message.upsert) storeAnimation(track);
         indexAnimations();
@@ -344,11 +403,16 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         byTarget.clear();
         break;
     }
-    tick();
+    tickSceneOnly();
     return errors.size;
   }
   return Object.assign(render, {
-    tick,
+    tick, interruptParticles,
+    particleStats(id) {
+      const entry = emitters.get(id);
+      if (!entry) throw new OperationError('OBJECT_NOT_FOUND', 'No particle emitter has that ID in the viewer.');
+      return { id, ...entry.particles.stats() };
+    },
     parentFrameSnapshot: () => ({
       animationTime,
       groupHeadings: [...headings].map(([id, heading]) => ({ id, angle: heading.angle ?? 0 })),

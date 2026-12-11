@@ -12,6 +12,7 @@ import { instanceBytes, unpackInstances } from '../client/instance-format.js';
 import { createRegistry } from '../client/operations.js';
 import { createParentTracking } from '../client/tracking.js';
 import { createSceneRenderer } from '../client/scene.js';
+import { particleStatsOperation } from '../client/particle-schema.js';
 
 function archBytes(halfWidth, includeAttributes = true) {
   const shape = new Shape();
@@ -243,6 +244,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'scene.getTransform',
+    'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.capture', 'diagnostics.captureStatus',
     'texture.upload', 'texture.list', 'mesh.list',
   ]);
@@ -288,7 +290,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const socket = new WebSocket(wsUrl, token, { origin: base });
   t.after(() => socket.terminate());
   const snapshot = JSON.parse((await once(socket, 'message'))[0]);
-  assert.deepEqual(snapshot, { type: 'scene.snapshot', objects: [savedArch] });
+  assert.deepEqual(snapshot.objects, [savedArch]);
+  assert.equal(snapshot.type, 'scene.snapshot');
   assert.deepEqual(await state(), { connected: true });
   const standby = new WebSocket(wsUrl, token, { origin: base });
   assert.match((await once(standby, 'error'))[0].message, /409/);
@@ -787,4 +790,63 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(manifest.objects.find(object => object.id === child.id), child);
   });
 
+  await t.test('particle emitters are discoverable, validated, synchronized, and restored without playback', async () => {
+    await call('scene.clear');
+    const discovered = (await call('api.describe')).result.operations.map(operation => operation.name);
+    for (const operation of ['particles.pause', 'particles.play', 'particles.resume', 'particles.reset', 'particles.stats']) {
+      assert.ok(discovered.includes(operation));
+    }
+    assert.equal((await call('scene.create', { type: 'particleEmitter', particles: { direction: [0, 0, 0] } }))
+      .error.code, 'INVALID_PARAMETERS');
+    const parent = { kind: 'reference', reference: 'player', orientationInheritance: 'none' };
+    const { result: emitter } = await call('scene.create', {
+      type: 'particleEmitter', name: 'Snow', parent, particles: { simulationSpace: 'world', prewarm: true },
+    });
+    const { result: disabled } = await call('scene.create', {
+      type: 'particleEmitter', particles: { enabled: false, prewarm: true },
+    });
+    const changed = await call('scene.update', { id: emitter.id, particles: { emissionRate: 15 } });
+    assert.equal(changed.result.particles.emissionRate, 15);
+    assert.equal(changed.result.particles.prewarm, true);
+    assert.equal((await call('particles.pause', { id: emitter.id })).result.paused, true);
+    assert.equal((await call('particles.reset', { id: emitter.id })).result.paused, true);
+    await stopBridge();
+    base = await startBridge();
+    assert.equal((await call('particles.stats', { id: emitter.id })).error.code, 'DISCONNECTED');
+    assert.deepEqual((await call('scene.get', { id: emitter.id })).result, changed.result);
+    assert.deepEqual((await call('scene.get', { id: disabled.id })).result, disabled);
+    assert.equal((await fetch(base + '/particle-renderer.js')).status, 200);
+
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const frame = new Object3D();
+    const tracker = createParentTracking(createRegistry(), frame, frame, () => ({}));
+    tracker.update();
+    const render = createSceneRenderer(new Scene(), tracker.frames);
+    const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+    assert.equal(snapshot.particlePlayback, undefined);
+    await render(snapshot);
+    render.tick(0);
+    const registry = createRegistry();
+    registry.registerDefinition(particleStatsOperation, ({ id }) => render.particleStats(id));
+    let sceneQueue = Promise.resolve();
+    socket.on('message', data => {
+      const message = JSON.parse(data);
+      sceneQueue = sceneQueue.then(async () => {
+        if (message.requestId) socket.send(JSON.stringify(await registry.dispatch(message)));
+        else await render(message);
+      });
+    });
+    const { result: stats } = await call('particles.stats', { id: emitter.id });
+    assert.equal(stats.paused, false);
+    assert.equal(stats.submittedSlots, 30);
+    assert.equal(stats.simulationSpace, 'world');
+    assert.equal((await call('particles.stats', { id: disabled.id })).result.submittedSlots, 0);
+    await call('particles.pause', { id: emitter.id });
+    assert.equal((await call('particles.stats', { id: emitter.id })).result.paused, true);
+    await call('particles.reset', { id: emitter.id });
+    assert.equal((await call('particles.stats', { id: emitter.id })).result.submittedSlots, 0);
+    assert.equal((await call('particles.resume', { id: emitter.id })).result.paused, false);
+  });
 });

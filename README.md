@@ -56,9 +56,15 @@ Use `scatter.create` for deterministic procedural placement of an uploaded mesh 
 
 ## Parenting
 
-Meshes, groups, and instance collections can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](API.md#parenting).
+Meshes, groups, instance collections, and particle emitters can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](API.md#parenting).
 
-Start with a fresh scene for VRBridge 0.2.16. Before restarting, move any older `scene-data/scene.json` to a backup location. The bridge saves new scenes in manifest format 5 and leaves incompatible manifests intact.
+The bridge saves scenes in manifest format 5 and leaves incompatible manifests intact.
+
+## Particle emitters
+
+Use `scene.create` with `type: "particleEmitter"` to make snowfall, fountains, smoke, or attached auras. The emitter follows the same parenting and animation rules as meshes. Choose local space to carry existing particles with the emitter or world space to leave them behind as it moves.
+
+Use `scene.update` to tune emission and appearance or set `particles.enabled` to false so the effect dissipates. `particles.pause`, `particles.resume`, and `particles.reset` control the simulation independently of the emitter’s transform animation. See the [particle emitter API and examples](API.md#particle-emitters).
 
 ## Transform animation
 
