@@ -108,7 +108,7 @@ async function handle(request, response) {
       if (!response.destroyed) sendJson(response, 200, { messages });
       return;
     }
-    sendJson(response, 200, { token: transport.token, limits });
+    sendJson(response, 200, { token: transport.token, limits, serverTime: performance.now() });
     return;
   }
 

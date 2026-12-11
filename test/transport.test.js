@@ -225,6 +225,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
     'api.describe', 'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
+    'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
+    'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'scene.getTransform',
     'player.getPose', 'player.getMarkedPosition', 'diagnostics.capture', 'diagnostics.captureStatus',
     'texture.upload', 'texture.list', 'mesh.list',
   ]);
@@ -351,6 +353,15 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.deepEqual(movedArch.position, [5, 1.25, -6]);
   assert.deepEqual(await delta, { type: 'scene.upsert', object: movedArch });
 
+  const track = await call('animation.create', {
+    targetId: movedArch.id, property: 'position', loop: 'repeat',
+    keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 20, value: [0, 1, 0] }],
+  });
+  assert.equal(track.success, true, JSON.stringify(track.error));
+  const animationId = track.result.id;
+  assert.equal((await call('animation.seek', { id: animationId, time: 5 })).result[0].playback.time, 5);
+  assert.equal((await call('animation.play', { id: animationId })).result[0].playback.status, 'playing');
+
   const timeout = await post({ operation: 'player.getPose' });
   assert.equal(timeout.status, 504);
   assert.equal((await timeout.json()).error.code, 'TIMEOUT');
@@ -363,15 +374,22 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
   const reconnect = new WebSocket(wsUrl, token, { origin: base });
   t.after(() => reconnect.terminate());
-  assert.deepEqual(JSON.parse((await once(reconnect, 'message'))[0]), {
-    type: 'scene.snapshot', objects: [movedArch],
-  });
+  const liveSnapshot = JSON.parse((await once(reconnect, 'message'))[0]);
+  assert.deepEqual(liveSnapshot.objects, [movedArch]);
+  assert.equal(liveSnapshot.animations[0].id, animationId);
+  assert.equal(liveSnapshot.animations[0].playback.status, 'playing');
+  assert.ok((await call('animation.get', { id: animationId })).result.playback.time > 5);
 
   await stopBridge();
   await writeFile(join(checkout, 'VERSION'), version + '\n');
   base = await startBridge();
   assert.deepEqual(await state(), { connected: false });
   assert.deepEqual((await call('scene.get', { id: movedArch.id })).result, movedArch);
+  assert.deepEqual((await call('animation.get', { id: animationId })).result.playback,
+    { status: 'paused', time: 0, direction: 1 });
+  assert.equal((await call('animation.delete', { id: animationId })).result.deleted, true);
+  const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
+  assert.equal(manifest.animations, undefined);
   assert.deepEqual((await call('scene.clear')).result, { removed: 1 });
 
   await stopBridge();
@@ -490,6 +508,20 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.equal(largeMesh.count, 100000);
       assert.equal(largeMesh.geometry, regularMesh.geometry);
       assert.equal(largeMesh.material, collectionMesh.material);
+      const bufferVersion = largeMesh.instanceMatrix.version;
+      const collectionTrack = await call('animation.create', {
+        targetId: id, property: 'position',
+        keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [0, 1, 0] }],
+      });
+      assert.equal(collectionTrack.success, true, JSON.stringify(collectionTrack.error));
+      const definition = await viewer.next();
+      assert.equal(definition.type, 'scene.animations');
+      assert.equal(definition.binaryBytes, undefined);
+      await render(definition);
+      assert.equal((await call('animation.seek', { id: collectionTrack.result.id, time: 1 })).success, true);
+      await render(await viewer.next());
+      assert.deepEqual(largeMesh.position.toArray(), [0, 1, -2]);
+      assert.equal(largeMesh.instanceMatrix.version, bufferVersion);
       const manifest = await readFile(join(sceneDir, 'scene.json'), 'utf8');
       assert.ok(manifest.length < 2000);
       assert.equal((await readdir(instancesDir)).length, 1);
@@ -516,7 +548,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       viewer = await connect();
       await render(await viewer.next());
       await renderDelta(100000);
-      assert.equal(rendered.children.find(child => child.isInstancedMesh).count, 100000);
+      const restoredCollection = rendered.children.find(child => child.isInstancedMesh);
+      assert.equal(restoredCollection.count, 100000);
+      assert.deepEqual(restoredCollection.position.toArray(), position);
       assert.equal((await call('instances.get', { id, instanceIds: [100005] })).result.instances[0].id, 100005);
       assert.equal((await call('scene.delete', { id })).success, true);
       await render(await viewer.next());

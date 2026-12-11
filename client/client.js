@@ -130,6 +130,7 @@ function updateXR(frame, reference, dt) {
   return right;
 }
 
+const renderScene = createSceneRenderer(scene);
 renderer.setAnimationLoop((time, frame) => {
   if (frame) {
     const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
@@ -145,6 +146,7 @@ renderer.setAnimationLoop((time, frame) => {
     }
     transcript.mesh.scale.setScalar(Math.min(1, desktopCamera.aspect / 0.95));
   }
+  renderScene.tick();
   renderer.render(transcriptOpen ? transcriptScene : scene, frame ? xrCamera : desktopCamera);
 });
 
@@ -153,7 +155,7 @@ registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => tra
 connectApplication({
   version,
   registry,
-  renderScene: createSceneRenderer(scene),
+  renderScene,
   onStatus(connected, message) {
     connection.textContent = message ?? (connected ? 'Connected' : 'Disconnected · retrying');
   },

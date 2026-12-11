@@ -27,7 +27,7 @@ export async function openSceneStorage() {
       throw error;
     }
     try {
-      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {} } = JSON.parse(bytes);
+      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, animations = [] } = JSON.parse(bytes);
       if (![1, 2].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) ||
           objects.some(({ type, geometry }) => geometry && geometryIssue(type, geometry)) ||
@@ -73,13 +73,13 @@ export async function openSceneStorage() {
         collections.set(id, collection);
         assets.set(id, { ...asset, collection });
       }
-      return { nextId, objects, collections };
+      return { nextId, objects, collections, animations };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
   }
 
-  async function save({ objects, nextId, collections }, signal) {
+  async function save({ objects, nextId, collections, animations }, signal) {
     const temporary = join(sceneDirectory, `scene-${randomUUID()}.tmp`);
     const nextAssets = new Map();
     const staged = [];
@@ -105,7 +105,7 @@ export async function openSceneStorage() {
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 2, objects, nextId, instanceAssets, scatterRecipes }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 2, objects, nextId, instanceAssets, scatterRecipes, ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

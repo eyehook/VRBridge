@@ -4,6 +4,7 @@ export function connectApplication({ version, registry, renderScene, onStatus })
   async function connect() {
     let socket;
     try {
+      const startedAt = performance.now();
       const response = await fetch('/session', {
         headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
       });
@@ -12,7 +13,9 @@ export function connectApplication({ version, registry, renderScene, onStatus })
         return;
       }
       if (!response.ok) throw new Error('Session bootstrap failed.');
-      const { token } = await response.json();
+      const receivedAt = performance.now();
+      const { token, serverTime } = await response.json();
+      renderScene.setClockOffset(serverTime - (startedAt + receivedAt) / 2);
       const url = new URL('/live', location.href);
       url.searchParams.set('version', version);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';

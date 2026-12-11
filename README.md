@@ -54,11 +54,17 @@ Use `instances.create` to make a collection from an uploaded mesh and `instances
 
 Use `scatter.create` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](API.md#procedural-scatter) for density, rotation, and scale controls.
 
+## Transform animation
+
+Ask Codex to spin an object once every five seconds, move it to a spatial mark, or make an entire instance collection sway. Position, rotation, and scale tracks can play together. Set a custom pivot for a hinge, a clock hand, or growth from the base of an object. Pause or seek to inspect a pose. Delete a track to remove it from the scene and reveal the authored value.
+
+VRBridge saves track definitions automatically. Restarting the bridge restores all tracks paused at the first keyframe. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](API.md#transform-animation).
+
 ## Architecture
 
 - The HTTP and WebSocket transport manages authentication, application connection, heartbeats, correlation IDs, cancellation, and deadlines. It delivers viewer commands, an initial scene snapshot, and subsequent scene changes.
 - The server owns the operation list, validates parameters, and answers `api.describe`. The server and browser use shared schemas for browser operations. The browser dispatches those operations to its local handlers.
-- The server owns and saves scene objects. The viewer renders those objects, manages GPU resources, and supplies live tracking and the spatial mark. A separate application module supplies static assets and the legacy pose HTTP adapter. Future apps can use the same transport and register other handlers.
+- The server owns and saves scene objects. The viewer renders those objects, manages GPU resources, and supplies live tracking and the spatial mark. The server and viewer share an evaluator, and the viewer runs animation in its render loop using server timing anchors. A separate application module supplies static assets and the legacy pose HTTP adapter. Future apps can use the same transport and register other handlers.
 
 The server adds `requestId` and `timeoutMs` when forwarding each HTTP request. The browser returns the same ID in a success or error envelope. The transport routes the response back to that HTTP caller. It sends a cancellation message if the caller disconnects or the deadline expires. The browser retries connections with a fresh bootstrap and never replays operations.
 

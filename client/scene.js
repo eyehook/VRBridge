@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { TeapotGeometry } from 'three/addons/geometries/TeapotGeometry.js';
+import { createTransformEvaluator } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -34,11 +35,45 @@ export function createSceneRenderer(scene) {
   const textures = createTextureCache();
   const meshes = createMeshCache();
 
+  const evaluator = createTransformEvaluator();
+  const animations = new Map();
+  const byTarget = new Map();
+  let clockOffset = 0;
+
+  function applyTransform(mesh, data, tracks, now) {
+    evaluator.evaluate(data, tracks, now);
+    mesh.position.copy(evaluator.geometryPosition(data.pivot));
+    mesh.quaternion.copy(evaluator.rotation);
+    mesh.scale.copy(evaluator.scale);
+  }
+
+  const noTracks = [];
+  function tick() {
+    const now = performance.now() + clockOffset;
+    for (const [id, tracks] of byTarget) {
+      const entry = managed.get(id);
+      if (entry) applyTransform(entry.mesh, entry.data, tracks, now);
+    }
+  }
+
+  function indexAnimations() {
+    const oldTargets = [...byTarget.keys()];
+    byTarget.clear();
+    for (const track of animations.values()) {
+      let tracks = byTarget.get(track.targetId);
+      if (!tracks) byTarget.set(track.targetId, tracks = []);
+      tracks.push(track);
+    }
+    for (const id of oldTargets) {
+      if (byTarget.has(id)) continue;
+      const entry = managed.get(id);
+      if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
+    }
+  }
+
   function apply(mesh, data) {
     mesh.name = data.name ?? '';
-    mesh.position.fromArray(data.position);
-    mesh.quaternion.fromArray(data.rotation);
-    mesh.scale.fromArray(data.scale);
+    applyTransform(mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
     mesh.visible = data.visible;
     const surface = mesh.material;
     surface.color.set(data.material.color);
@@ -164,10 +199,13 @@ export function createSceneRenderer(scene) {
     entry.mesh.boundingBox = null;
   }
 
-  return async function render(message, signal) {
+  async function render(message, signal) {
     signal?.throwIfAborted();
     switch (message.type) {
       case 'scene.snapshot': {
+        animations.clear();
+        for (const track of message.animations ?? []) animations.set(track.id, track);
+        indexAnimations();
         const ids = new Set(message.objects.map(({ id }) => id));
         for (const id of new Set([...managed.keys(), ...errors.keys()])) {
           if (!ids.has(id)) remove(id);
@@ -188,14 +226,25 @@ export function createSceneRenderer(scene) {
       case 'scene.instances':
         changeInstances(message.id, message.instances, message.removed);
         break;
+      case 'scene.animations':
+        for (const id of message.deleted) animations.delete(id);
+        for (const track of message.upsert) animations.set(track.id, track);
+        indexAnimations();
+        break;
       case 'scene.delete':
         remove(message.id);
+        for (const track of byTarget.get(message.id) ?? noTracks) animations.delete(track.id);
+        byTarget.delete(message.id);
         break;
       case 'scene.clear':
         for (const id of managed.keys()) remove(id);
         errors.clear();
+        animations.clear();
+        byTarget.clear();
         break;
     }
+    tick();
     return errors.size;
-  };
+  }
+  return Object.assign(render, { tick, setClockOffset: offset => { clockOffset = offset; } });
 }

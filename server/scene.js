@@ -1,3 +1,5 @@
+import { createTransformEvaluator } from '../client/animation.js';
+import { animationOperations, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Quaternion, Vector3 } from 'three';
 import { geometryDefaults, geometryIssue, markOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
@@ -42,10 +44,13 @@ export function createSceneState(limits, {
   let { nextId } = initial;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
   let collections = initial.collections ?? new Map();
+  let tracks = restoreAnimations(initial.animations ?? [], initial.objects);
+  const evaluator = createTransformEvaluator();
+  const tracksFor = id => [...tracks.values()].filter(track => track.targetId === id);
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
-  const operations = Object.values(definitions);
+  const operations = [...Object.values(definitions), ...animationOperations];
 
   function lookup(id) {
     const object = objects.get(id);
@@ -106,12 +111,14 @@ export function createSceneState(limits, {
     }
   }
 
-  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary) {
+  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks) {
     signal?.throwIfAborted();
-    await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections }, signal);
+    await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
+      animations: saveAnimations(nextTracks) }, signal);
     objects = nextObjects;
     nextId = nextCounter;
     collections = nextCollections;
+    tracks = nextTracks;
     publish(change, binary);
   }
 
@@ -125,6 +132,23 @@ export function createSceneState(limits, {
       return task;
     });
   }
+
+  registerAnimationOperations({
+    registry, mutate, lookup, resolve, getTracks: () => tracks,
+    commit: (next, signal, upsert, deleted = []) =>
+      commit(objects, nextId, { type: 'scene.animations', upsert, deleted }, signal, collections, undefined, next),
+    publishPlayback(next, upsert) {
+      tracks = next;
+      publish({ type: 'scene.animations', upsert, deleted: [] });
+    },
+    transform(object, now) {
+      evaluator.evaluate(object, tracksFor(object.id), now);
+      const { id, pivot = [0, 0, 0], position, rotation, scale } = object;
+      return { id, pivot, authored: { position, rotation, scale }, evaluated: {
+        position: evaluator.position.toArray(), rotation: evaluator.rotation.toArray(), scale: evaluator.scale.toArray(),
+      } };
+    },
+  });
 
   async function create({ type, geometry, meshId, instances, recipe, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
@@ -272,6 +296,16 @@ export function createSceneState(limits, {
     }
     await validateAssets(data, previous);
     if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
+    if (changes.pivot && changes.position === undefined) {
+      evaluator.evaluate(data, tracksFor(id), performance.now());
+      data.position = new Vector3().fromArray(changes.pivot)
+        .sub(new Vector3().fromArray(previous.pivot ?? [0, 0, 0]))
+        .multiply(evaluator.scale).applyQuaternion(evaluator.rotation)
+        .add(new Vector3().fromArray(data.position)).toArray();
+      if (!data.position.every(Number.isFinite)) {
+        throw new OperationError('INVALID_PARAMETERS', 'The resulting position must be finite.');
+      }
+    }
     await commit(new Map(objects).set(id, data), nextId, { type: 'scene.upsert', object: data }, signal);
     return data;
   });
@@ -284,19 +318,22 @@ export function createSceneState(limits, {
     next.delete(id);
     const nextCollections = new Map(collections);
     nextCollections.delete(id);
-    await commit(next, nextId, { type: 'scene.delete', id }, signal, nextCollections);
+    const nextTracks = new Map(tracks);
+    for (const track of tracksFor(id)) nextTracks.delete(track.id);
+    await commit(next, nextId, { type: 'scene.delete', id }, signal, nextCollections, undefined, nextTracks);
     return { id, deleted: true };
   });
   mutate(definitions.clear, async (_, signal) => {
     const removed = objects.size;
-    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map());
+    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map(), undefined, new Map());
     return { removed };
   });
 
   return {
     operations,
     *snapshot() {
-      yield [{ type: 'scene.snapshot', objects: [...objects.values()] }];
+      yield [{ type: 'scene.snapshot', objects: [...objects.values()],
+        ...(tracks.size ? { animations: [...tracks.values()] } : {}) }];
       for (const [id, { rows }] of collections) {
         if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];
       }

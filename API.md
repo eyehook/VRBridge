@@ -55,10 +55,11 @@ A viewer receives the full scene when it connects or reconnects, then receives c
 
 | Operation | Parameters and result |
 | --- | --- |
-| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `material`, and `visible`. Returns the complete object. |
+| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Returns the complete object. |
 | `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Returns the complete object. |
 | `scene.get` | Takes `id` and returns the complete object. |
-| `scene.list` | Returns an array of all managed objects. |
+| `scene.list` | Returns an array of managed objects with their authored transforms. |
+| `scene.getTransform` | Takes `id` and returns the local pivot plus the authored and evaluated world transforms. |
 | `scene.delete` | Takes `id`, removes the object from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
 
@@ -105,6 +106,68 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
+
+## Transform animation
+
+A **keyframe** specifies a relative value at a time in seconds. A **track** is a sequence of keyframes for one property of one object or collection. The **playhead** is the current time within a track. Use up to one track each for position, rotation, and scale on a target. Tracks have independent timing, and their values combine in the evaluated transform.
+
+### Pivots and authored transforms
+
+The optional `pivot` is a point in local geometry coordinates and defaults to `[0,0,0]`. The world `position` is where that pivot sits. Rotation and scale act about the pivot, and a position track moves the pivot and its geometry together. An instance collection uses the same convention for its overall transform and keeps its instance transforms collection-local.
+
+Set `pivot` on creation or through `scene.update`. A pivot edit without a supplied `position` adjusts the authored position to preserve the visible placement at the pose sampled during the edit, including on an animated object. Subsequent motion uses the new pivot. Supplying `position` explicitly places the new pivot at that position.
+
+`scene.get` returns the authored transform. `scene.getTransform` returns both authored and evaluated transforms. A position edit changes the authored pivot position and shifts the whole animation path without changing its playhead. A rotation edit changes the base orientation, and a scale edit changes the base size.
+
+### Keyframes and playback
+
+- Position values are offsets in meters. They default to world space. With `space: "local"`, the server converts supplied offsets to world vectors using the target's authored rotation when the keyframes are submitted. Inspection returns those world offsets. A keyframe may instead provide `destination` as a world position or a spatial reference using the same form as `scene.update`. The server resolves it once and stores its offset from the authored position. Later position edits shift the endpoint along with the rest of the path.
+- Rotation values are relative unit quaternions in `[x,y,z,w]` order, interpolated along the shortest arc. Supply an `axis` and signed radians as values for rotation with explicit direction and revolution count. The axis is normalized. Rotation defaults to local space, which applies the turn about the object's authored axes. Use `space: "world"` to turn about world axes. Both rotate about the object's current pivot.
+- Scale values are three positive factors, multiplied component by component with the authored scale.
+- Tracks take 2 to 256 keyframes at strictly increasing times, starting at zero and ending within 86,400 seconds. The last time defines the duration. The HTTP request size limit also applies. For an authored starting pose, use a zero offset, identity quaternion or zero radians, and unit scale factors.
+- Track `easing` defaults to `linear`. A keyframe can override easing for its outgoing segment with `linear`, `ease-in`, `ease-out`, `ease-in-out`, or `step`. Step holds the starting value through the segment until the next keyframe. Repeat a value to hold it for any duration.
+- `loop` defaults to `once`, which holds the last value on completion. `repeat` starts over at zero, and `ping-pong` alternates direction. To make repeat seamless, match the endpoint poses. A signed turn of one full revolution can end at the same orientation as it started. Playback `speed` ranges from 0.01 to 100 and defaults to 1.
+
+| Operation | Parameters and behavior |
+| --- | --- |
+| `animation.create` | Requires `targetId`, `property` (`position`, `rotation`, or `scale`), and `keyframes`. Returns the track, paused at zero. |
+| `animation.update` | Takes `id` and can change `name`, `easing`, `speed`, `loop`, or replace all `keyframes`. A speed change preserves the current playhead. |
+| `animation.get` | Takes `id` and returns the definition, duration, and live playback state, time, and direction. |
+| `animation.list` | Lists tracks in the scene or for a supplied `targetId`. |
+| `animation.play` | Starts or continues playback and restarts a completed track from zero. |
+| `animation.pause` / `animation.resume` | Hold the current pose or continue a paused track from its playhead. |
+| `animation.seek` | Takes a `time` in seconds. Playing tracks keep playing. Paused or completed tracks hold the requested pose. All selected tracks must contain the requested time. |
+| `animation.delete` | Takes `id`, removes the track from live and saved scene data, and reveals the authored property value. |
+
+Playback operations select one track with `id`, all tracks for an object with `targetId`, or all tracks in the scene with `all: true`. They return the selected tracks. To reset a track and hold it at its first keyframe, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
+
+The server saves definitions automatically and restores every track paused at time zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
+
+### Examples
+
+Set the hinge or attachment point locally, then add a repeating turn at one revolution every five seconds.
+
+```json
+{"operation":"scene.update","params":{"id":"object-1","pivot":[-0.15,0,0]}}
+```
+
+```json
+{"operation":"animation.create","params":{"targetId":"object-1","property":"rotation","axis":[0,0,1],"loop":"repeat","keyframes":[{"time":0,"value":0},{"time":5,"value":6.283185307179586}]}}
+```
+
+Move that same object's pivot to the confirmed mark in three seconds. Play both tracks after authoring them.
+
+```json
+{"operation":"animation.create","params":{"targetId":"object-1","property":"position","easing":"ease-in-out","keyframes":[{"time":0,"value":[0,0,0]},{"time":3,"destination":{"relativeTo":"markedPosition","offset":[0,0,0]}}]}}
+```
+
+```json
+{"operation":"animation.play","params":{"targetId":"object-1"}}
+```
+
+```json
+{"operation":"animation.pause","params":{"all":true}}
+```
 
 ## Textures
 

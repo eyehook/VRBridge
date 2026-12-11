@@ -79,6 +79,7 @@ export function sceneOperations(limits) {
     position: { oneOf: [position, object({
       relativeTo: { enum: [...devices, 'markedPosition'] }, offset: position,
     }, ['relativeTo', 'offset'])] },
+    pivot: tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 }),
     rotation, scale, material: object(materialProperties), visible: boolean,
   };
   const id = { type: 'string', maxLength: 64 };
@@ -147,7 +148,7 @@ export function sceneOperations(limits) {
       }, ['type'])),
       object({ ...transforms, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     object({ id, ...transforms, meshId: meshIdSchema, geometry: {
       type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
     } }, ['id']), descriptor),

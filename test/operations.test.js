@@ -302,3 +302,63 @@ test('transcript polling stops on close and discards a late response', async t =
   t.mock.timers.tick(1000);
   assert.equal(requests.length, 3);
 });
+
+test('relative tracks compose with authored edits and pivot changes in the renderer', async () => {
+  const { call, scene } = setup();
+  async function run(operation, params) {
+    const result = await call(operation, params);
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    return result.result;
+  }
+
+  const { id } = await run('scene.create', { type: 'box', position: [0, 0, 0] });
+  const mesh = scene.children[1];
+  const { id: spin } = await run('animation.create', {
+    targetId: id, property: 'rotation', axis: [0, 0, 1], loop: 'repeat',
+    keyframes: [{ time: 0, value: 0 }, { time: 5, value: Math.PI * 2 }],
+  });
+  const { id: move } = await run('animation.create', {
+    targetId: id, property: 'position', loop: 'ping-pong',
+    keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 2, 0] },
+      { time: 4, destination: [0, 0, 0] }],
+  });
+  await run('animation.create', {
+    targetId: id, property: 'scale', keyframes: [
+      { time: 0, value: [1, 1, 1] }, { time: 1, value: [2, 1, 1] },
+    ],
+  });
+  assert.equal((await call('animation.create', {
+    targetId: id, property: 'position', keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 0, 0] }],
+  })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('animation.seek', { all: true, time: 2 })).error.code, 'INVALID_PARAMETERS');
+
+  await run('animation.seek', { targetId: id, time: 1 });
+  await run('animation.seek', { id: spin, time: 1.25 });
+  assert.deepEqual(mesh.scale.toArray(), [2, 1, 1]);
+  assert.deepEqual(mesh.position.toArray(), [0, 1, 0]);
+  assert.ok(Math.abs(mesh.quaternion.z - Math.SQRT1_2) < 1e-12);
+
+  await run('scene.update', { id, pivot: [-0.5, 0, 0] });
+  assert.ok(mesh.position.distanceTo(new Vector3(0, 1, 0)) < 1e-12);
+  const transform = await run('scene.getTransform', { id });
+  assert.ok(Math.abs(transform.authored.position[1] + 1) < 1e-12);
+  assert.ok(Math.abs(transform.evaluated.position[1]) < 1e-12);
+
+  await run('scene.update', { id, position: [4, 0, 0] });
+  assert.deepEqual((await run('scene.getTransform', { id })).evaluated.position, [4, 1, 0]);
+  await run('animation.delete', { id: move });
+  assert.deepEqual((await run('scene.getTransform', { id })).evaluated.position, [4, 0, 0]);
+  await run('scene.delete', { id });
+  assert.deepEqual(await run('animation.list', {}), []);
+});
+
+test('playback samples signed turns and ping-pong direction from anchored time', async () => {
+  const { playbackAt } = await import('../client/animation.js');
+  const playback = { status: 'playing', phase: 0, anchor: 100, speed: 2 };
+  assert.deepEqual(playbackAt({ duration: 1, loop: 'ping-pong', playback }, 850),
+    { time: 0.5, phase: 1.5, direction: -1, status: 'playing' });
+  assert.deepEqual(playbackAt({ duration: 1, loop: 'once', playback }, 850),
+    { time: 1, phase: 1, direction: 1, status: 'completed' });
+  assert.deepEqual(playbackAt({ duration: 1, loop: 'repeat', playback }, 600),
+    { time: 0, phase: 0, direction: 1, status: 'playing' });
+});
