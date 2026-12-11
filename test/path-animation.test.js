@@ -83,6 +83,16 @@ test('vertical upright heading and authored path persistence are deterministic',
   assert.equal(track.duration, 5);
   assert.deepEqual(track.playback, { status: 'paused', phase: 0, anchor: 0, speed: 1 });
   assert.deepEqual(saveAnimations(tracks), [saved]);
+  for (const loop of ['repeat', 'ping-pong']) {
+    const definition = { ...saved, loop };
+    const restored = restoreAnimations([definition], [{ id: 'box', type: 'box' }]);
+    const playing = restored.get('path');
+    assert.equal(playing.playback.phase, 0);
+    assert.equal(playing.playback.status, 'playing');
+    const playhead = playbackAt(playing, playing.playback.anchor + 500).time;
+    assert.ok(Math.abs(playhead - 0.5) < 1e-9);
+    assert.deepEqual(saveAnimations(restored), [definition]);
+  }
   const pose = sample(track);
   assert.ok(forward.clone().applyQuaternion(pose(1).rotation).angleTo(forward) < 1e-8);
   assert.ok(forward.clone().applyQuaternion(pose(4, -1).rotation).angleTo(forward.clone().negate()) < 1e-8);

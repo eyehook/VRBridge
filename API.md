@@ -160,7 +160,7 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 
 Playback operations select one track with `id`, all tracks for an object with `targetId`, or all tracks in the scene with `all: true`. They return the selected tracks. To reset a track and hold it at its starting pose, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
 
-The server saves definitions automatically and restores every track paused at time zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
+The server saves track definitions automatically. When the bridge loads a saved scene, `repeat` and `ping-pong` tracks start playing from time zero and `once` tracks load paused at zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
 
 ### Examples
 

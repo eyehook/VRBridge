@@ -162,7 +162,11 @@ export function restoreAnimations(saved, objects) {
     checkConflicts(track, others);
     others.push(track);
     byTarget.set(track.targetId, others);
-    tracks.set(track.id, anchor(track, 0, 'paused', 0));
+    tracks.set(track.id, track);
+  }
+  const now = performance.now();
+  for (const [id, track] of tracks) {
+    tracks.set(id, track.loop === 'once' ? anchor(track, 0, 'paused', 0) : anchor(track, 0, 'playing', now));
   }
   return tracks;
 }

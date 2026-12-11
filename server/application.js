@@ -36,23 +36,28 @@ export const applicationStatuses = new Map([
   ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
 ]);
 
+const threePackage = new URL('../node_modules/three/package.json', import.meta.url);
+const { version: threeVersion } = JSON.parse(await readFile(threePackage, 'utf8'));
+const threePath = `/vendor/three/${threeVersion}`;
+const vendorCache = 'public, max-age=31536000, immutable';
+
 async function readPage(fileUrl, version) {
   const page = await readFile(fileUrl, 'utf8');
-  return page.replaceAll('{{VERSION}}', version);
+  return page.replaceAll('{{VERSION}}', version).replaceAll('{{THREE_PATH}}', threePath);
 }
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
   ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'primitive', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer', 'animation', 'path-animation'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
-  ...['RoundedBoxGeometry', 'TeapotGeometry'].map(name => [
-    `/three-geometries/${name}.js`, [`../node_modules/three/examples/jsm/geometries/${name}.js`, 'text/javascript'],
-  ]),
   ['/style.css', ['../client/style.css', 'text/css']],
-  ...['three.module', 'three.core'].map(name => [
-    `/${name}.js`, [`../node_modules/three/build/${name}.js`, 'text/javascript'],
+  ...['RoundedBoxGeometry', 'TeapotGeometry'].map(name => [
+    `${threePath}/geometries/${name}.js`, [`../node_modules/three/examples/jsm/geometries/${name}.js`, 'text/javascript', vendorCache],
   ]),
-].map(([path, [file, type]]) => {
+  ...['three.module', 'three.core'].map(name => [
+    `${threePath}/${name}.js`, [`../node_modules/three/build/${name}.js`, 'text/javascript', vendorCache],
+  ]),
+].map(([path, [file, type, cacheControl = 'no-store']]) => {
   const fileUrl = new URL(file, import.meta.url);
-  return [path, { type, load: version => path === '/' ? readPage(fileUrl, version) : readFile(fileUrl) }];
+  return [path, { type, cacheControl, load: version => path === '/' ? readPage(fileUrl, version) : readFile(fileUrl) }];
 }));

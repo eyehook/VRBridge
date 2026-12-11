@@ -150,7 +150,7 @@ async function handle(request, response) {
     return;
   }
   const data = await file.load(version);
-  response.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+  response.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': file.cacheControl, 'X-Content-Type-Options': 'nosniff',
     'Cross-Origin-Resource-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
   response.end(data);
 }

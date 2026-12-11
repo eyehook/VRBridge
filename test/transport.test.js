@@ -95,7 +95,20 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim();
   const page = await fetch(base + '/');
   assert.equal(page.headers.get('cache-control'), 'no-store');
-  assert.ok((await page.text()).includes(`<span class="version">v${version}</span>`));
+  const viewerHTML = await page.text();
+  assert.ok(viewerHTML.includes(`<span class="version">v${version}</span>`));
+  const { version: threeVersion } = JSON.parse(await readFile(source('node_modules/three/package.json'), 'utf8'));
+  const threePath = `/vendor/three/${threeVersion}`;
+  assert.ok(viewerHTML.includes(`"three":"${threePath}/three.module.js"`));
+  assert.ok(viewerHTML.includes(`"three/addons/geometries/":"${threePath}/geometries/"`));
+  const vendorCache = 'public, max-age=31536000, immutable';
+  for (const name of ['three.module', 'three.core']) {
+    const module = await fetch(`${base}${threePath}/${name}.js`);
+    assert.equal(module.status, 200);
+    assert.equal(module.headers.get('cache-control'), vendorCache);
+    const source = await module.text();
+    if (name === 'three.module') assert.ok(source.includes("'./three.core.js'"));
+  }
   const checkedAssets = [
     ['/', 'client/index.html', '<title>VRBridge test edit</title>'],
     ['/client.js', 'client/client.js', '// updated client'],
@@ -386,8 +399,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   base = await startBridge();
   assert.deepEqual(await state(), { connected: false });
   assert.deepEqual((await call('scene.get', { id: movedArch.id })).result, movedArch);
-  assert.deepEqual((await call('animation.get', { id: animationId })).result.playback,
-    { status: 'paused', time: 0, direction: 1 });
+  const { playback: restarted } = (await call('animation.get', { id: animationId })).result;
+  assert.equal(restarted.status, 'playing');
+  assert.equal(restarted.direction, 1);
+  assert.ok(restarted.time < 5);
   assert.equal((await call('animation.delete', { id: animationId })).result.deleted, true);
   const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
   assert.equal(manifest.animations, undefined);
@@ -656,8 +671,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
   await t.test('native geometry addons are served and shape parameters survive restart', async () => {
     for (const name of ['RoundedBoxGeometry', 'TeapotGeometry']) {
-      const module = await fetch(base + '/three-geometries/' + name + '.js');
+      const module = await fetch(`${base}${threePath}/geometries/${name}.js`);
       assert.equal(module.status, 200);
+      assert.equal(module.headers.get('cache-control'), vendorCache);
       assert.match(await module.text(), new RegExp('export.*' + name));
     }
     const { result: box } = await call('scene.create', { type: 'roundedBox', geometry: { segments: 2 } });
@@ -676,13 +692,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const { result: group } = await call('group.create', groupParams);
     assert.equal(group.position[0], 7);
     const created = await call('animation.create', {
-      targetId: 'Assembly', property: 'position',
+      targetId: 'Assembly', property: 'position', loop: 'repeat',
       path: { interpolation: 'catmull-rom', closed: false, points: [[7, 0, 0], [8, 0, -1], [9, 0, -4]] },
       motion: { mode: 'constant-speed', speed: 2 },
     });
     assert.equal(created.success, true, JSON.stringify(created.error));
     const track = created.result;
     assert.equal(track.targetId, group.id);
+    assert.equal(track.playback.status, 'paused');
     assert.equal((await fetch(base + '/path-animation.js')).status, 200);
     await call('animation.seek', { id: track.id, time: 1 });
     assert.equal(group.scale, 2);
@@ -699,7 +716,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     base = await startBridge();
     assert.deepEqual((await call('group.get', { group: 'Assembly' })).result, { group, children: [collection.id] });
     assert.deepEqual((await call('instances.get', { id: collection.id, limit: 1 })).result, instances);
-    assert.deepEqual((await call('animation.list', { targetId: 'Assembly' })).result, [track, scaleTrack]);
+    const { result: [restoredPath, restoredScale] } = await call('animation.list', { targetId: 'Assembly' });
+    assert.deepEqual(restoredScale, scaleTrack);
+    assert.equal(restoredPath.playback.status, 'playing');
+    assert.deepEqual({ ...restoredPath, playback: track.playback }, track);
+    await call('animation.pause', { id: track.id });
+    await call('animation.seek', { id: track.id, time: 0 });
     await call('animation.seek', { id: scaleTrack.id, time: 1 });
     const { result: transform } = await call('scene.getTransform', { id: group.id });
     assert.equal(transform.authored.scale, 2);
