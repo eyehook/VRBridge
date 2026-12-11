@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { Quaternion, Vector3 } from 'three';
+import { Matrix3, Quaternion, Vector3 } from 'three';
 import { tuple } from '../client/api-schema.js';
 import { playbackAt } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
 
 const id = { type: 'string', maxLength: 64 };
+const reference = { type: 'string', minLength: 1, maxLength: 120 };
 const name = { type: 'string', maxLength: 120 };
 const property = { enum: ['position', 'rotation', 'scale'] };
-const space = { enum: ['world', 'local'] };
+const space = { enum: ['world', 'local', 'parent'] };
 const easing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
 const loop = { enum: ['once', 'repeat', 'ping-pong'] };
 const time = { type: 'number', minimum: 0, maximum: 86400 };
@@ -28,26 +29,27 @@ const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'keyf
 const transformSchema = object({
   position: tuple(3), rotation: tuple(4), scale: tuple(3),
 }, ['position', 'rotation', 'scale']);
+const worldPose = object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']);
 const savedTrack = object(definition, required);
 const info = object({ ...definition, playback: object({
   status: { enum: ['playing', 'paused', 'completed'] }, time, direction: { enum: [-1, 1] },
 }, ['status', 'time', 'direction']) }, [...required, 'playback']);
 const list = { type: 'array', items: info };
-const selector = { oneOf: [object({ id }, ['id']), object({ targetId: id }, ['targetId']),
+const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference }, ['targetId']),
   object({ all: { enum: [true] } }, ['all'])] };
 const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
 const definitions = {
   create: { name: 'animation.create',
     description: 'Create a paused relative transform track. Position values are offsets. Position destinations resolve to offsets once. Rotation uses relative quaternions or signed radians with an axis. Scale values are factors.',
-    parameters: object({ ...options, targetId: id, property, axis: vector, space, keyframes: keyframes(inputFrame) },
+    parameters: object({ ...options, targetId: reference, property, axis: vector, space, keyframes: keyframes(inputFrame) },
       ['targetId', 'property', 'keyframes']), response: info },
   update: { name: 'animation.update', description: 'Edit a track name, easing, speed, loop mode, or replace its keyframes.',
-    parameters: object({ id, ...options, space, keyframes: keyframes(inputFrame) }, ['id']), response: info },
+    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame) }, ['id']), response: info },
   get: { name: 'animation.get', description: 'Inspect a definition and its live playback state.',
     parameters: object({ id }, ['id']), response: info },
   list: { name: 'animation.list', description: 'List definitions and live playback states, optionally by target.',
-    parameters: object({ targetId: id }), response: list },
+    parameters: object({ targetId: reference }), response: list },
   delete: { name: 'animation.delete', description: 'Remove a track from the scene and saved data.',
     parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
   play: control('play', 'Start playback or restart a completed track. Select by id, targetId, or all:true.'),
@@ -55,10 +57,11 @@ const definitions = {
   pause: control('pause', 'Freeze tracks at their current playheads.'),
   seek: control('seek', 'Move playheads to a time in seconds, preserving playing or paused state.',
     { oneOf: selector.oneOf.map(schema => object({ ...schema.properties, time }, [...schema.required, 'time'])) }),
-  transform: { name: 'scene.getTransform', description: 'Read the authored and currently evaluated world transform of a managed object.',
-    parameters: object({ id }, ['id']), response: object({
+  transform: { name: 'scene.getTransform', description: 'Read authored and evaluated parent-local transforms and world pivot positions and matrices by ID or group label.',
+    parameters: object({ id: reference }, ['id']), response: object({
       id, pivot: vector, authored: transformSchema, evaluated: transformSchema,
-    }, ['id', 'pivot', 'authored', 'evaluated']) },
+      world: object({ authored: worldPose, evaluated: worldPose }, ['authored', 'evaluated']),
+    }, ['id', 'pivot', 'authored', 'evaluated', 'world']) },
 };
 export const animationOperations = Object.values(definitions);
 
@@ -108,9 +111,13 @@ function inspect({ playback, ...track }, now) {
   return { ...track, playback: { time, direction, status } };
 }
 
-async function compile(track, object, resolve, signal) {
+async function compile(track, object, resolve, parentFrame, signal) {
   if (track.property === 'scale' && track.space) reject('Scale factors are always object-local.');
   if (track.axis && (track.property !== 'rotation' || !Math.hypot(...track.axis))) reject('Supply a nonzero rotation axis.');
+  const frameOfParent = parentFrame(object, performance.now());
+  const relativeWorld = frameOfParent && track.space === 'world';
+  const parentLinear = relativeWorld ? new Matrix3().setFromMatrix4(frameOfParent.inverse) : null;
+  const inverseOrientation = relativeWorld ? frameOfParent.rotation.clone().invert() : null;
   const local = track.property === 'position' && track.space === 'local';
   const frames = [];
   for (const { destination, time, value, easing } of track.keyframes) {
@@ -118,15 +125,25 @@ async function compile(track, object, resolve, signal) {
     if (destination) {
       if (track.property !== 'position') reject('Destinations are only for position tracks.');
       const world = Array.isArray(destination) ? destination : await resolve(destination, signal);
-      resolved = world.map((component, index) => component - object.position[index]);
+      const point = frameOfParent ? new Vector3().fromArray(world).applyMatrix4(frameOfParent.inverse).toArray() : world;
+      resolved = point.map((component, index) => component - object.position[index]);
     } else if (local && Array.isArray(value) && value.length === 3) {
       resolved = new Vector3().fromArray(value).applyQuaternion(new Quaternion().fromArray(object.rotation)).toArray();
+    } else if (parentLinear && track.property === 'position' && Array.isArray(value) && value.length === 3) {
+      resolved = new Vector3().fromArray(value).applyMatrix3(parentLinear).toArray();
+    } else if (inverseOrientation && track.property === 'rotation' && !track.axis && Array.isArray(value) && value.length === 4) {
+      resolved = new Quaternion().fromArray(value).premultiply(inverseOrientation).multiply(frameOfParent.rotation).toArray();
     }
     frames.push({ time, value: resolved, ...(easing ? { easing } : {}) });
   }
   const result = { ...track, keyframes: frames, duration: frames.at(-1).time };
-  if (local) result.space = 'world';
-  if (result.axis) result.axis = new Vector3().fromArray(result.axis).normalize().toArray();
+  if (relativeWorld || (track.property === 'position' && object.parentId)) result.space = 'parent';
+  else if (local) result.space = 'world';
+  if (result.axis) {
+    const axis = new Vector3().fromArray(result.axis).normalize();
+    if (inverseOrientation) axis.applyQuaternion(inverseOrientation);
+    result.axis = axis.toArray();
+  }
   const issue = invalid(result, savedTrack);
   if (issue) reject(issue);
   validateFrames(result);
@@ -136,7 +153,7 @@ async function compile(track, object, resolve, signal) {
   return result;
 }
 
-export function registerAnimationOperations({ registry, mutate, getTracks, commit, publishPlayback, lookup, resolve, transform }) {
+export function registerAnimationOperations({ registry, mutate, getTracks, commit, publishPlayback, lookup, resolve, parentFrame, transform }) {
   function find(id) {
     const track = getTracks().get(id);
     if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'No animation has that ID. Use animation.list to find IDs.');
@@ -144,8 +161,8 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
   }
   function select({ id, targetId }) {
     if (id !== undefined) return [find(id)];
-    if (targetId !== undefined) lookup(targetId);
-    return [...getTracks().values()].filter(track => targetId === undefined || track.targetId === targetId);
+    const resolvedId = targetId === undefined ? undefined : lookup(targetId).id;
+    return [...getTracks().values()].filter(track => resolvedId === undefined || track.targetId === resolvedId);
   }
   registry.registerDefinition(definitions.get, ({ id }) => inspect(find(id), performance.now()));
   registry.registerDefinition(definitions.list, filter => {
@@ -162,16 +179,19 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
     const target = lookup(params.targetId);
     if (select(params).some(track => track.property === params.property)) reject('The target already has a track for this property.');
     const track = await compile({
-      id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params,
-    }, target, resolve, signal);
+      id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id,
+    }, target, resolve, parentFrame, signal);
     return write(anchor(track, 0, 'paused', 0), signal);
   });
 
   mutate(definitions.update, async ({ id, ...changes }, signal) => {
     const { playback, ...previous } = find(id);
-    if (changes.space && !changes.keyframes) reject('Supply replacement keyframes to change their coordinate space.');
+    if ((changes.space || changes.axis) && !changes.keyframes) reject('Supply replacement keyframes to change their coordinate space or axis.');
+    if (previous.axis && changes.space && changes.space !== previous.space && !changes.axis) {
+      reject('Supply the rotation axis in the new coordinate space.');
+    }
     const next = { ...previous, ...changes };
-    const track = changes.keyframes ? await compile(next, lookup(next.targetId), resolve, signal) : next;
+    const track = changes.keyframes ? await compile(next, lookup(next.targetId), resolve, parentFrame, signal) : next;
     const now = performance.now();
     const state = playbackAt({ ...previous, playback }, now);
     const unchangedTiming = track.duration === previous.duration && track.loop === previous.loop;

@@ -84,18 +84,25 @@ export function sceneOperations(limits) {
   };
   const id = { type: 'string', maxLength: 64 };
   const byId = object({ id }, ['id']);
+  const label = { type: 'string', minLength: 1, maxLength: 120, pattern: '^(?!object-[0-9]+$)\\S(?:.*\\S)?$' };
+  const reference = { type: 'string', minLength: 1, maxLength: 120 };
+  const groupSpec = { label, position: transforms.position, pivot: transforms.pivot, rotation, scale, visible: boolean };
+  const storedScale = tuple(3, { type: 'number', exclusiveMinimum: 0 });
+  const group = object({ ...groupSpec, id, parentId: id, position, scale: storedScale, type: { enum: ['group'] } },
+    ['id', 'type', 'label', 'position', 'rotation', 'scale', 'visible']);
   const mesh = { type: { enum: ['mesh'] }, meshId: meshIdSchema };
   const count = { type: 'integer', minimum: 0, maximum: 1000000 };
   const instanceId = { type: 'integer', minimum: 1, maximum: 0xffffffff };
   const collection = { ...mesh, type: { enum: ['instanced'] }, instanceCount: count };
   const generator = { type: 'string', enum: ['scatter.v1'] };
   const describeObject = shape => object({
-    ...transforms, id, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
+    ...transforms, id, parentId: id, scale: storedScale, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
   const descriptor = { oneOf: [
     ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits, true) })),
     describeObject(mesh),
     describeObject(collection),
+    group,
   ] };
 
   const collectionDescriptor = describeObject(collection);
@@ -118,7 +125,24 @@ export function sceneOperations(limits) {
     scaleRanges: tuple(3, scaleRange),
     uniformScale: scaleRange,
   }, ['seed', 'area', 'density']);
+  const members = batch(reference);
+  const groupRef = object({ group: reference }, ['group']);
+  const membership = object({ group: reference, children: members }, ['group', 'children']);
+  const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
+  const sceneDescriptors = { type: 'array', items: descriptor };
   return {
+    createGroup: operation('group.create', 'Create a labeled group from root entities or create an empty group. Position defaults to the center of the current world bounds or the origin.',
+      object({ ...groupSpec, children: members }, ['label']), group),
+    getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',
+      groupRef, object({ group, children: { type: 'array', items: id } }, ['group', 'children'])),
+    addChildren: operation('group.add', 'Attach root entities while keeping their current world pivot positions. Shear is discarded.',
+      membership, hierarchyResult),
+    removeChildren: operation('group.remove', 'Move direct children to the scene root while keeping their current world pivot positions. Shear is discarded.',
+      membership, hierarchyResult),
+    ungroup: operation('group.ungroup', 'Delete the group and move its direct children to the scene root while keeping their current world pivot positions.',
+      groupRef, hierarchyResult),
+    deleteGroup: operation('group.delete', 'Delete the group and all descendants.',
+      groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
     createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle. Recipe area is [width,depth] in meters, density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range.',
       object({ ...transforms, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
     updateScatter: operation('scatter.update', 'Replace the full recipe of a procedural collection and regenerate its instances.',
@@ -148,13 +172,13 @@ export function sceneOperations(limits) {
       }, ['type'])),
       object({ ...transforms, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
-    update: operation('scene.update', 'Patch a managed object or the overall transform of an instance collection by ID. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    object({ id, ...transforms, meshId: meshIdSchema, geometry: {
+    update: operation('scene.update', 'Patch an entity by ID or group label. For groups use label, visibility, and transform fields. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+    object({ id: reference, ...transforms, label, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
       type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
     } }, ['id']), descriptor),
-    get: operation('scene.get', 'Read a managed object by public ID.', byId, descriptor),
-    list: operation('scene.list', 'List all managed objects with their public IDs and absolute world transforms.',
-    object(), { type: 'array', items: descriptor }),
+    get: operation('scene.get', 'Read a managed entity by ID or group label. Transforms are parent-local.', object({ id: reference }, ['id']), descriptor),
+    list: operation('scene.list', 'List all managed objects with their public IDs, parent IDs where present, and parent-local transforms.',
+    object(), sceneDescriptors),
     delete: operation('scene.delete', 'Remove one managed object and release its resources.',
     byId, object({ id, deleted: boolean }, ['id', 'deleted'])),
     clear: operation('scene.clear', 'Remove all managed objects while preserving the application environment.',

@@ -43,7 +43,7 @@ async function readPage(fileUrl, version) {
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
-  ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer', 'animation'].map(
+  ...['client', 'transcript', 'operations', 'api-schema', 'scene', 'primitive', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer', 'animation'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
   ...['RoundedBoxGeometry', 'TeapotGeometry'].map(name => [
     `/three-geometries/${name}.js`, [`../node_modules/three/examples/jsm/geometries/${name}.js`, 'text/javascript'],

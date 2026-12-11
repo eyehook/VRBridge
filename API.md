@@ -49,18 +49,18 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 
 ## Scene operations
 
-The server owns one scene and saves its metadata, instance transforms, meshes, and textures in the Git-ignored `scene-data/` directory. Reads, deletion, clearing, and edits with absolute positions work without a connected viewer. Device- and mark-relative edits query the active viewer once and save the resulting world position.
+The server owns one scene and saves its metadata, instance transforms, meshes, and textures in the Git-ignored `scene-data/` directory. Reads, deletion, clearing, and edits with absolute positions work without a connected viewer. Device- and mark-relative edits query the active viewer once in world space and convert it to the parent frame for a grouped entity.
 
 A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
 | Operation | Parameters and result |
 | --- | --- |
 | `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Returns the complete object. |
-| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Returns the complete object. |
-| `scene.get` | Takes `id` and returns the complete object. |
+| `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Returns the complete entity. Groups accept `label`, visibility, and transforms. |
+| `scene.get` | Takes an ID or group label in `id` and returns the entity with authored parent-local transforms. |
 | `scene.list` | Returns an array of managed objects with their authored transforms. |
-| `scene.getTransform` | Takes `id` and returns the local pivot plus the authored and evaluated world transforms. |
-| `scene.delete` | Takes `id`, removes the object from the saved scene, and returns `{id, deleted: true}`. |
+| `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
+| `scene.delete` | Takes `id`, removes a mesh or instance collection from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
 
 Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Planes, circles, rings, and teapots are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry uses local shape coordinates. Raw meshes use their authored local coordinates.
@@ -107,13 +107,32 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
 
+## Object grouping
+
+A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, and a transform. Groups contain meshes, instance collections, and other groups. Each child has at most one parent. `scene.get` and `scene.list` include `parentId` for children and report authored positions, rotations, and scales in parent coordinates. A root entity uses world coordinates.
+
+| Operation | Parameters and result |
+| --- | --- |
+| `group.create` | Requires `label`. Optionally takes `children` (root entity IDs or group labels), `position`, `pivot`, `rotation`, `scale`, and `visible`. Returns the group. |
+| `group.get` | Takes `group` (ID or label). Returns the group and its direct child IDs. |
+| `group.add` | Takes `group` and `children`. Attaches distinct root entities to the group. Returns the group's ID and the affected child IDs. |
+| `group.remove` | Takes `group` and `children`. Moves distinct direct children to the root. Returns the group's ID and the affected child IDs. |
+| `group.ungroup` | Takes `group`. Moves all direct children to the root and deletes the group. Returns the removed group's ID and the promoted child IDs. |
+| `group.delete` | Takes `group`. Deletes it and its descendants, including their animation tracks and instance transforms. Returns the group's ID and all deleted IDs. |
+
+For a group made from existing entities, `position` defaults to the center of the combined world-aligned bounds at creation time. VRBridge transforms each mesh's local bounding box into world space, including for each placed instance. The resulting bounds can be conservative for rotated shapes. With no geometry, the default is the scene origin. Supply `position` to set the pivot's world location and `pivot` to set its point in the group's local frame. Membership changes leave the pivot where it was authored.
+
+Adding, removing, and ungrouping preserve the affected child's world pivot at the current playhead. VRBridge preserves rotation and scale when the new local frame can represent them and drops shear when it cannot. If the affected child is a group, its descendants retain their local transforms and can shift in world space when shear is dropped. To switch groups, remove the child to the root and add it to the destination. Each step is a separate scene change. Duplicate children and circular hierarchies are rejected as a unit.
+
+Rename a group via `scene.update` with `id` and `label`. IDs and animation targets survive a rename. `scene.update` treats positions, including mark- and device-relative positions, as world-space by default. Set `positionSpace` to `"local"` for parent-local position arrays. Rotation and scale edits use parent coordinates. Child and parent tracks play independently. Moving a child between frames keeps its playhead and re-expresses its authored transform so its current evaluated pivot is preserved. Subsequent samples follow the new frame.
+
 ## Transform animation
 
-A **keyframe** specifies a relative value at a time in seconds. A **track** is a sequence of keyframes for one property of one object or collection. The **playhead** is the current time within a track. Use up to one track each for position, rotation, and scale on a target. Tracks have independent timing, and their values combine in the evaluated transform.
+A **keyframe** specifies a relative value at a time in seconds. A **track** is a sequence of keyframes for one property of one object, group, or collection. The **playhead** is the current time within a track. Use up to one track each for position, rotation, and scale on a target. Tracks have independent timing, and their values combine in the evaluated transform.
 
 ### Pivots and authored transforms
 
-The optional `pivot` is a point in local geometry coordinates and defaults to `[0,0,0]`. The world `position` is where that pivot sits. Rotation and scale act about the pivot, and a position track moves the pivot and its geometry together. An instance collection uses the same convention for its overall transform and keeps its instance transforms collection-local.
+The optional `pivot` is a point in local geometry coordinates and defaults to `[0,0,0]`. The authored `position` places that pivot in the parent frame, which is world space for root entities. Rotation and scale act about the pivot, and a position track moves the pivot and its geometry together. An instance collection uses the same convention for its overall transform and keeps its instance transforms collection-local.
 
 Set `pivot` on creation or through `scene.update`. A pivot edit without a supplied `position` adjusts the authored position to preserve the visible placement at the pose sampled during the edit, including on an animated object. Subsequent motion uses the new pivot. Supplying `position` explicitly places the new pivot at that position.
 
@@ -121,8 +140,8 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 
 ### Keyframes and playback
 
-- Position values are offsets in meters. They default to world space. With `space: "local"`, the server converts supplied offsets to world vectors using the target's authored rotation when the keyframes are submitted. Inspection returns those world offsets. A keyframe may instead provide `destination` as a world position or a spatial reference using the same form as `scene.update`. The server resolves it once and stores its offset from the authored position. Later position edits shift the endpoint along with the rest of the path.
-- Rotation values are relative unit quaternions in `[x,y,z,w]` order, interpolated along the shortest arc. Supply an `axis` and signed radians as values for rotation with explicit direction and revolution count. The axis is normalized. Rotation defaults to local space, which applies the turn about the object's authored axes. Use `space: "world"` to turn about world axes. Both rotate about the object's current pivot.
+- Position values are offsets in meters. They default to parent coordinates. With `space: "local"`, offsets are rotated by the target's authored rotation. With `space: "world"`, offsets are converted to parent coordinates once when submitted. A keyframe can instead supply a world or tracked `destination`. VRBridge resolves it once into the parent frame and stores the offset from the authored position. Later position edits shift the path.
+- Rotation values are relative unit quaternions in `[x,y,z,w]` order, interpolated along the shortest arc. Supply an `axis` and signed radians for explicit direction and revolution count. Rotation defaults to object-local axes. Use `space: "parent"` for parent axes, or `space: "world"` to convert the axes using the parent's orientation when the keyframes are submitted. Parent rotation and scale continue to affect all samples.
 - Scale values are three positive factors, multiplied component by component with the authored scale.
 - Tracks take 2 to 256 keyframes at strictly increasing times, starting at zero and ending within 86,400 seconds. The last time defines the duration. The HTTP request size limit also applies. For an authored starting pose, use a zero offset, identity quaternion or zero radians, and unit scale factors.
 - Track `easing` defaults to `linear`. A keyframe can override easing for its outgoing segment with `linear`, `ease-in`, `ease-out`, `ease-in-out`, or `step`. Step holds the starting value through the segment until the next keyframe. Repeat a value to hold it for any duration.

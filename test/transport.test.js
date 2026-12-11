@@ -223,7 +223,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
+    'api.describe', 'group.create', 'group.get', 'group.add', 'group.remove', 'group.ungroup', 'group.delete',
+    'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'scene.getTransform',
@@ -664,5 +665,29 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await stopBridge();
     base = await startBridge();
     assert.deepEqual((await call('scene.get', { id: box.id })).result, box);
+  });
+
+  await t.test('group bounds, instance assets, animation targets and hierarchy survive restart', async () => {
+    const meshId = (await call('mesh.list')).result[0].meshId;
+    const { result: collection } = await call('instances.create', {
+      meshId, position: [5, 0, 0], instances: [{ position: [2, 0, 0] }],
+    });
+    const groupParams = { label: 'Assembly', children: [collection.id] };
+    const { result: group } = await call('group.create', groupParams);
+    assert.equal(group.position[0], 7);
+    const { result: track } = await call('animation.create', {
+      targetId: 'Assembly', property: 'position',
+      keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [2, 0, 0] }],
+    });
+    assert.equal(track.targetId, group.id);
+    const { result: instances } = await call('instances.get', { id: collection.id, limit: 1 });
+    await stopBridge();
+    base = await startBridge();
+    assert.deepEqual((await call('group.get', { group: 'Assembly' })).result, { group, children: [collection.id] });
+    assert.deepEqual((await call('instances.get', { id: collection.id, limit: 1 })).result, instances);
+    assert.deepEqual((await call('animation.list', { targetId: 'Assembly' })).result, [track]);
+    assert.equal((await call('group.ungroup', { group: 'Assembly' })).success, true);
+    assert.equal((await call('scene.get', { id: collection.id })).result.parentId, undefined);
+    assert.deepEqual((await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position, [5, 0, 0]);
   });
 });

@@ -56,7 +56,7 @@ export function invalid(value, schema, path = 'params') {
           value <= (schema.exclusiveMinimum ?? -Infinity)) return `${path} must be a finite number in the allowed range.`;
       break;
     case 'string':
-      if (typeof value !== 'string' || value.length > (schema.maxLength ?? Infinity) ||
+      if (typeof value !== 'string' || value.length < (schema.minLength ?? 0) || value.length > (schema.maxLength ?? Infinity) ||
           (schema.pattern && !new RegExp(schema.pattern).test(value))) return `${path} has an invalid string value.`;
       break;
     case 'boolean':

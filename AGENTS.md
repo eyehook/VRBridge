@@ -37,6 +37,14 @@ For “Where is the mark?”, call `player.getMarkedPosition` without params. Re
 
 Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.
 
+## Object grouping
+
+Use a group when several entities form one assembly that should move, rotate, scale, or animate together. For example, group a windmill's tower and rotor, then put the blades in a nested rotor group so the rotor can spin independently while the windmill moves. Use an instance collection for repeated copies of the same mesh and material. Include the collection in a group when it is part of a larger assembly.
+
+Give each group a unique, descriptive label. Use `group.create` with the root entities' IDs or group labels in `children`, and verify membership with `group.get`. Let the pivot default to the center of the assembly's bounds unless it needs a specific point, such as a rotor axle. Set the world location of that pivot with `position` when creating the group.
+
+Use `group.add` for root entities and `group.remove` to detach a direct child to the root before adding it elsewhere. Both preserve the child's current world pivot and discard shear when needed. Use `group.ungroup` when the children should remain, and `group.delete` only when the group and all descendants should be removed. See [object grouping](API.md#object-grouping) for the API and transform rules.
+
 ## Repeated meshes
 
 Reuse one uploaded `meshId` for all copies that share geometry and material. For an area fill such as a field of grass, use `scatter.create` with a seed, area, and density. For specified placements such as a row of chairs, use `instances.create` or append placements to an existing collection with `instances.add`. Use `scene.update` to move or rotate the entire collection. Set `material.doubleSided` to `true` for thin meshes that should be visible from both sides.

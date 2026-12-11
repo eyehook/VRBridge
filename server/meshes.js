@@ -1,3 +1,4 @@
+import { Box3, Vector3 } from 'three';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -36,6 +37,16 @@ async function readStored(file) {
 export async function readMeshMetadata(id) {
   const bytes = await readStored(join(directory, id, 'mesh.json'));
   return bytes && JSON.parse(bytes);
+}
+
+export async function readMeshBounds(id) {
+  const bytes = await readStored(join(directory, id, 'mesh.bin'));
+  if (!bytes) return null;
+  const { positions, indices } = decodeMesh(bytes);
+  const point = new Vector3();
+  const bounds = new Box3();
+  for (const index of indices) bounds.expandByPoint(point.fromArray(positions, 3 * index));
+  return bounds;
 }
 
 export async function listMeshes() {

@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { TeapotGeometry } from 'three/addons/geometries/TeapotGeometry.js';
 import { createTransformEvaluator } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
@@ -8,24 +6,7 @@ import { createTextureCache } from './texture-cache.js';
 import { allocateInstances, applyInstances } from './instance-renderer.js';
 import { instanceBytes } from './instance-format.js';
 
-const primitive = {
-  box: g => new THREE.BoxGeometry(g.width, g.height, g.depth),
-  sphere: g => new THREE.SphereGeometry(g.radius, 24, 16),
-  cylinder: g => new THREE.CylinderGeometry(g.radiusTop, g.radiusBottom, g.height, 24),
-  cone: g => new THREE.ConeGeometry(g.radius, g.height, 24),
-  plane: g => new THREE.PlaneGeometry(g.width, g.height),
-  circle: g => new THREE.CircleGeometry(g.radius, g.segments),
-  ring: g => new THREE.RingGeometry(g.innerRadius, g.outerRadius, g.segments),
-  capsule: g => new THREE.CapsuleGeometry(g.radius, g.height, g.capSegments, g.radialSegments),
-  torus: g => new THREE.TorusGeometry(g.radius, g.tube, g.radialSegments, g.tubularSegments),
-  torusKnot: g => new THREE.TorusKnotGeometry(g.radius, g.tube, g.tubularSegments, g.radialSegments),
-  tetrahedron: g => new THREE.TetrahedronGeometry(g.radius, g.detail),
-  octahedron: g => new THREE.OctahedronGeometry(g.radius, g.detail),
-  dodecahedron: g => new THREE.DodecahedronGeometry(g.radius, g.detail),
-  icosahedron: g => new THREE.IcosahedronGeometry(g.radius, g.detail),
-  roundedBox: g => new RoundedBoxGeometry(g.width, g.height, g.depth, g.segments, g.radius),
-  teapot: g => new TeapotGeometry(g.size, g.segments),
-};
+import { primitive } from './primitive.js';
 
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 
@@ -103,16 +84,28 @@ export function createSceneRenderer(scene) {
     if (!entry) return;
     const { mesh, texture, geometryAsset } = entry;
     mesh.removeFromParent();
+    managed.delete(id);
+    if (entry.data.type === 'group') return;
     if (mesh.isInstancedMesh) mesh.dispose();
     if (geometryAsset) geometryAsset.release();
     else mesh.geometry.dispose();
     mesh.material.dispose();
     texture?.release();
-    managed.delete(id);
   }
 
   async function upsert(data, signal) {
     let entry = managed.get(data.id);
+    if (data.type === 'group') {
+      if (!entry) {
+        entry = { mesh: new THREE.Group() };
+        managed.set(data.id, entry);
+      }
+      entry.data = data;
+      entry.mesh.name = data.label;
+      entry.mesh.visible = data.visible;
+      applyTransform(entry.mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
+      return;
+    }
     if (entry && (entry.data.type !== data.type ||
         (data.geometry && Object.keys(data.geometry).some(key => data.geometry[key] !== entry.data.geometry[key])))) {
       remove(data.id);
@@ -149,7 +142,7 @@ export function createSceneRenderer(scene) {
           : new THREE.Mesh(uploadedGeometry ?? primitive[data.type](data.geometry), material);
         apply(mesh, data);
         setTexture(mesh, map ?? null);
-        scene.add(mesh);
+
         managed.set(data.id, {
           data, mesh, texture, geometryAsset,
           ...(instanced ? { ids: [], slots: new Map() } : {}),
@@ -181,9 +174,9 @@ export function createSceneRenderer(scene) {
       const replacement = allocateInstances(mesh.geometry, mesh.material, Math.max(needed, mesh.instanceMatrix.count * 2));
       replacement.instanceMatrix.array.set(mesh.instanceMatrix.array.subarray(0, mesh.count * 16));
       apply(replacement, entry.data);
+      mesh.parent?.add(replacement);
       mesh.removeFromParent();
       mesh.dispose();
-      scene.add(replacement);
       entry.mesh = replacement;
     }
     applyInstances(entry, bytes, removed);
@@ -197,6 +190,13 @@ export function createSceneRenderer(scene) {
     entry.mesh.count = 0;
     entry.mesh.boundingSphere = null;
     entry.mesh.boundingBox = null;
+  }
+
+  function attach(id) {
+    const entry = managed.get(id);
+    if (!entry) return;
+    const parent = entry.data.parentId ? managed.get(entry.data.parentId)?.mesh : scene;
+    if (parent && entry.mesh.parent !== parent) parent.add(entry.mesh);
   }
 
   async function render(message, signal) {
@@ -215,11 +215,28 @@ export function createSceneRenderer(scene) {
           await upsert(object, signal);
           resetInstances(object.id);
         }
+        for (const object of message.objects) attach(object.id);
         break;
       }
+      case 'scene.hierarchy':
+        for (const id of message.deleted) {
+          remove(id);
+          for (const track of byTarget.get(id) ?? noTracks) animations.delete(track.id);
+          byTarget.delete(id);
+        }
+        for (const object of message.objects) {
+          const entry = managed.get(object.id);
+          if (entry && object.type !== 'group') {
+            entry.data = object;
+            applyTransform(entry.mesh, object, byTarget.get(object.id) ?? noTracks, performance.now() + clockOffset);
+          } else await upsert(object, signal);
+        }
+        for (const object of message.objects) attach(object.id);
+        break;
       case 'scene.upsert':
         await upsert(message.object, signal);
         if (signal?.aborted) break;
+        attach(message.object.id);
         if (message.resetInstances) resetInstances(message.object.id);
         if (message.instances) changeInstances(message.object.id, message.instances);
         break;

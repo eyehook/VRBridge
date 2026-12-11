@@ -1,3 +1,4 @@
+import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { geometryIssue, sceneOperations } from '../client/api-schema.js';
@@ -28,8 +29,10 @@ export async function openSceneStorage() {
     }
     try {
       const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, animations = [] } = JSON.parse(bytes);
-      if (![1, 2].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
+      if (![1, 2, 3].includes(format) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) ||
+          (format < 3 && objects.some(object => object.parentId || object.type === 'group')) ||
+          hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
           objects.some(({ type, geometry }) => geometry && geometryIssue(type, geometry)) ||
           new Set(objects.map(object => object.id)).size !== objects.length ||
           objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
@@ -40,7 +43,7 @@ export async function openSceneStorage() {
       for (const { id, type, instanceCount, generator } of objects) {
         if (type !== 'instanced') continue;
         total += instanceCount;
-        if (format !== 2 || total > maxInstanceCount) throw new Error('Invalid saved instance metadata.');
+        if (format < 2 || total > maxInstanceCount) throw new Error('Invalid saved instance metadata.');
         if (generator === scatterGenerator) {
           const recipe = scatterRecipes[id];
           if (invalid(recipe, recipeSchema) || scatterCount(recipe) !== instanceCount) {
@@ -105,7 +108,7 @@ export async function openSceneStorage() {
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 2, objects, nextId, instanceAssets, scatterRecipes, ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 3, objects, nextId, instanceAssets, scatterRecipes, ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

@@ -1,21 +1,22 @@
+import { changeParent, entityMatrix, groupBounds, hierarchyIssue, invertFrame, orthogonalTransform, worldMatrix } from './hierarchy.js';
 import { createTransformEvaluator } from '../client/animation.js';
 import { animationOperations, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
 import { randomUUID } from 'node:crypto';
-import { Quaternion, Vector3 } from 'three';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 import { geometryDefaults, geometryIssue, markOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
 import { createRegistry, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
 import { openSceneStorage } from './scene-storage.js';
 import { prepareInstance, selectInstances } from './instances.js';
-import { readMeshMetadata } from './meshes.js';
+import { readMeshBounds, readMeshMetadata } from './meshes.js';
 import { readTextureMetadata } from './textures.js';
 
 export async function openScene(limits, transport) {
   const { initial, save } = await openSceneStorage();
   return createSceneState(limits, {
     initial, save, publish: transport.publishScene, queryViewer: transport.execute,
-    meshMetadata: readMeshMetadata, textureMetadata: readTextureMetadata,
+    meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
   });
 }
 
@@ -39,7 +40,7 @@ function prepare(changes, previous) {
 }
 
 export function createSceneState(limits, {
-  initial, save, publish, queryViewer, meshMetadata, textureMetadata,
+  initial, save, publish, queryViewer, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
 }) {
   let { nextId } = initial;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
@@ -57,6 +58,127 @@ export function createSceneState(limits, {
     if (!object) throw new OperationError('OBJECT_NOT_FOUND', 'No managed object has that ID. Use scene.list to find IDs.');
     return object;
   }
+
+  function reference(value) {
+    return objects.get(value) ?? [...objects.values()].find(object => object.type === 'group' && object.label === value) ?? lookup(value);
+  }
+
+  function groupReference(value) {
+    const group = reference(value);
+    if (group.type !== 'group') throw new OperationError('INVALID_PARAMETERS', 'The reference must identify a group.');
+    return group;
+  }
+
+  const childrenOf = id => [...objects.values()].filter(child => child.parentId === id);
+  const noTracks = () => [];
+  const world = (object, now, animated = true) =>
+    worldMatrix(object, objects, evaluator, animated ? tracksFor : noTracks, now);
+
+  function checkedEntity(entity) {
+    const issue = invalid(entity, definitions.get.response);
+    if (issue) throw new OperationError('INVALID_PARAMETERS', 'The resulting transform exceeds the supported limits.');
+    return entity;
+  }
+
+  function checkHierarchy(next) {
+    const issue = hierarchyIssue(next);
+    if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
+  }
+
+  function selectChildren(references, parentId) {
+    const children = references.map(reference);
+    if (new Set(children.map(child => child.id)).size !== children.length ||
+        children.some(child => child.parentId !== parentId)) {
+      throw new OperationError('INVALID_PARAMETERS', parentId
+        ? 'Specify distinct direct children of this group.' : 'Specify distinct root entities. Remove grouped entities before adding them.');
+    }
+    return children;
+  }
+
+  function placeChildren(next, children, parentId, frame, now) {
+    return children.map(child => {
+      const changed = checkedEntity(changeParent(child, parentId, world(child, now), frame, evaluator, tracksFor(child.id), now));
+      next.set(child.id, changed);
+      return changed;
+    });
+  }
+
+  async function commitHierarchy(next, counter, changed, deleted, signal) {
+    checkHierarchy(next);
+    let nextCollections = collections;
+    let nextTracks = tracks;
+    if (deleted.length) {
+      const ids = new Set(deleted);
+      nextCollections = new Map([...collections].filter(([id]) => !ids.has(id)));
+      nextTracks = new Map([...tracks].filter(([, track]) => !ids.has(track.targetId)));
+    }
+    await commit(next, counter, { type: 'scene.hierarchy', objects: changed, deleted }, signal, nextCollections, undefined, nextTracks);
+  }
+
+  mutate(definitions.createGroup, async ({ children: values = [], ...changes }, signal) => {
+    if (objects.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
+    const children = selectChildren(values);
+    const counter = nextId + 1;
+    const data = prepare(changes, {
+      id: `object-${counter}`, type: 'group', position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true,
+    });
+    if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
+    const now = performance.now();
+    if (!changes.position && children.length) {
+      const bounds = await groupBounds(children, objects, collections, child => world(child, now), meshBounds, signal);
+      data.position = bounds.getCenter(new Vector3()).toArray();
+    }
+    checkedEntity(data);
+    const next = new Map(objects).set(data.id, data);
+    const changed = placeChildren(next, children, data.id, entityMatrix(data, evaluator, [], now), now);
+    await commitHierarchy(next, counter, [data, ...changed], [], signal);
+    return data;
+  });
+
+  registry.registerDefinition(definitions.getGroup, ({ group: value }) => {
+    const group = groupReference(value);
+    return { group, children: childrenOf(group.id).map(child => child.id) };
+  });
+
+  mutate(definitions.addChildren, async ({ group: value, children: values }, signal) => {
+    const group = groupReference(value);
+    const children = selectChildren(values);
+    const now = performance.now();
+    const next = new Map(objects);
+    const changed = placeChildren(next, children, group.id, world(group, now), now);
+    await commitHierarchy(next, nextId, changed, [], signal);
+    return { id: group.id, children: changed.map(child => child.id) };
+  });
+
+  async function detach(group, children, deleteGroup, signal) {
+    const next = new Map(objects);
+    const changed = placeChildren(next, children, undefined, new Matrix4(), performance.now());
+    if (deleteGroup) next.delete(group.id);
+    await commitHierarchy(next, nextId, changed, deleteGroup ? [group.id] : [], signal);
+    return { id: group.id, children: changed.map(child => child.id) };
+  }
+
+  mutate(definitions.removeChildren, ({ group: value, children }, signal) => {
+    const group = groupReference(value);
+    return detach(group, selectChildren(children, group.id), false, signal);
+  });
+
+  mutate(definitions.ungroup, ({ group: value }, signal) => {
+    const group = groupReference(value);
+    return detach(group, childrenOf(group.id), true, signal);
+  });
+
+  mutate(definitions.deleteGroup, async ({ group: value }, signal) => {
+    const group = groupReference(value);
+    const next = new Map(objects);
+    const deleted = [group.id];
+    for (const id of deleted) {
+      next.delete(id);
+      deleted.push(...childrenOf(id).map(child => child.id));
+    }
+    await commitHierarchy(next, nextId, [], deleted, signal);
+    return { id: group.id, deleted };
+  });
 
   function lookupCollection(id) {
     lookup(id);
@@ -134,7 +256,14 @@ export function createSceneState(limits, {
   }
 
   registerAnimationOperations({
-    registry, mutate, lookup, resolve, getTracks: () => tracks,
+    registry, mutate, lookup: reference, resolve,
+    parentFrame(object, now) {
+      const parent = objects.get(object.parentId);
+      if (!parent) return null;
+      const matrix = world(parent, now);
+      return { inverse: invertFrame(matrix), rotation: orthogonalTransform(matrix).rotation };
+    },
+    getTracks: () => tracks,
     commit: (next, signal, upsert, deleted = []) =>
       commit(objects, nextId, { type: 'scene.animations', upsert, deleted }, signal, collections, undefined, next),
     publishPlayback(next, upsert) {
@@ -144,9 +273,16 @@ export function createSceneState(limits, {
     transform(object, now) {
       evaluator.evaluate(object, tracksFor(object.id), now);
       const { id, pivot = [0, 0, 0], position, rotation, scale } = object;
-      return { id, pivot, authored: { position, rotation, scale }, evaluated: {
+      const evaluated = {
         position: evaluator.position.toArray(), rotation: evaluator.rotation.toArray(), scale: evaluator.scale.toArray(),
-      } };
+      };
+      const describeWorld = animated => {
+        const matrix = world(object, now, animated);
+        return { matrix: matrix.toArray(), position: new Vector3().fromArray(pivot).applyMatrix4(matrix).toArray() };
+      };
+      return { id, pivot, authored: { position, rotation, scale }, evaluated,
+        world: { authored: describeWorld(false), evaluated: describeWorld(true) },
+      };
     },
   });
 
@@ -278,8 +414,16 @@ export function createSceneState(limits, {
     return { collection, instances };
   });
 
-  mutate(definitions.update, async ({ id, geometry, ...changes }, signal) => {
-    const previous = lookup(id);
+  mutate(definitions.update, async ({ id: value, geometry, positionSpace = 'world', ...changes }, signal) => {
+    const previous = reference(value);
+    const { id } = previous;
+    if (previous.type === 'group' && (geometry || changes.meshId || changes.material || changes.name !== undefined) ||
+        previous.type !== 'group' && changes.label !== undefined) {
+      throw new OperationError('INVALID_PARAMETERS', 'Groups use labels and transforms. Geometry and materials require a mesh entity.');
+    }
+    if (positionSpace === 'local' && changes.position && !Array.isArray(changes.position)) {
+      throw new OperationError('INVALID_PARAMETERS', 'Device and mark positions are always world-space.');
+    }
     if (changes.meshId && !previous.meshId) {
       throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
     }
@@ -294,8 +438,12 @@ export function createSceneState(limits, {
       const issue = geometryIssue(previous.type, data.geometry);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     }
-    await validateAssets(data, previous);
+    if (data.type !== 'group') await validateAssets(data, previous);
     if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
+    if (changes.position && positionSpace === 'world' && data.parentId) {
+      const parentWorld = world(lookup(data.parentId), performance.now());
+      data.position = new Vector3().fromArray(data.position).applyMatrix4(invertFrame(parentWorld)).toArray();
+    }
     if (changes.pivot && changes.position === undefined) {
       evaluator.evaluate(data, tracksFor(id), performance.now());
       data.position = new Vector3().fromArray(changes.pivot)
@@ -306,14 +454,19 @@ export function createSceneState(limits, {
         throw new OperationError('INVALID_PARAMETERS', 'The resulting position must be finite.');
       }
     }
-    await commit(new Map(objects).set(id, data), nextId, { type: 'scene.upsert', object: data }, signal);
+    checkedEntity(data);
+    const next = new Map(objects).set(id, data);
+    if (data.type === 'group') checkHierarchy(next);
+    await commit(next, nextId, { type: 'scene.upsert', object: data }, signal);
     return data;
   });
 
-  registry.registerDefinition(definitions.get, ({ id }) => lookup(id));
+  registry.registerDefinition(definitions.get, ({ id }) => reference(id));
   registry.registerDefinition(definitions.list, () => [...objects.values()]);
   mutate(definitions.delete, async ({ id }, signal) => {
-    lookup(id);
+    if (lookup(id).type === 'group') {
+      throw new OperationError('INVALID_PARAMETERS', 'Use group.ungroup to keep the children or group.delete to delete the subtree.');
+    }
     const next = new Map(objects);
     next.delete(id);
     const nextCollections = new Map(collections);

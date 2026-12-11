@@ -61,7 +61,7 @@ export function createTransformEvaluator() {
           } else {
             turn.fromArray(start.value).slerp(endpoint.fromArray(end.value), fraction);
           }
-          if (track.space === 'world') rotation.premultiply(turn);
+          if (track.space === 'world' || track.space === 'parent') rotation.premultiply(turn);
           else rotation.multiply(turn);
         } else {
           vector.fromArray(start.value).lerp(other.fromArray(end.value), fraction);
