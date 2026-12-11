@@ -54,11 +54,17 @@ Use `instances.create` to make a collection from an uploaded mesh and `instances
 
 Use `scatter.create` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](API.md#procedural-scatter) for density, rotation, and scale controls.
 
+## Parenting
+
+Meshes, groups, and instance collections can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](API.md#parenting).
+
+Start with a fresh scene for VRBridge 0.2.16. Before restarting, move any older `scene-data/scene.json` to a backup location. The bridge saves new scenes in manifest format 5 and leaves incompatible manifests intact.
+
 ## Transform animation
 
 Ask Codex to spin an object once every five seconds, move it to a spatial mark, or make an entire instance collection sway. Position, rotation, and scale tracks can play together. Set a custom pivot for a hinge, a clock hand, or growth from the base of an object. Pause or seek to inspect a pose. Delete a track to remove it from the scene and reveal the authored value.
 
-Use a linear or Catmull–Rom path to move a mesh, group, or instance collection at a fixed speed, slow down for a stop and dwell, or reach points at exact times. Follow the path in 3D or keep the target upright. Routes can stay in world coordinates or move with a parent group. See the [path animation examples](API.md#path-animation).
+Use a linear or Catmull–Rom path to move a mesh, group, or instance collection at a fixed speed, slow down for a stop and dwell, or reach points at exact times. Follow the path in 3D or keep the target upright. Routes can stay in world coordinates or move with a parent frame. See the [path animation examples](API.md#path-animation).
 
 VRBridge saves track definitions automatically. Restarting the bridge starts saved repeat and ping-pong tracks from time zero. One-shot tracks load paused at zero. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](API.md#transform-animation).
 

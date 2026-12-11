@@ -43,7 +43,7 @@ Use a group when several entities form one assembly that should move, rotate, sc
 
 Give each group a unique, descriptive label. Use `group.create` with the root entities' IDs or group labels in `children`, and verify membership with `group.get`. Let the pivot default to the center of the assembly's bounds unless it needs a specific point, such as a rotor axle. Set the world location of that pivot with `position` when creating the group.
 
-Use `group.add` for root entities and `group.remove` to detach a direct child to the root before adding it elsewhere. Both preserve the child's current world pivot. Use a single positive number for group scale and for group scale keyframe values. Use `group.ungroup` when the children should remain, and `group.delete` only when the group and all descendants should be removed. See [object grouping](API.md#object-grouping) for the API and transform rules.
+Use `parent.add` for root entities and `parent.remove` to detach a direct child to the root before adding it elsewhere. Supply `parent: { "kind": "group", "id": "<group ID or label>" }` for a group or `parent: { "kind": "reference", "reference": "player" }` for a player reference. Both preserve the child's current world pivot by default. Use `localTransform` on `parent.add` to set an explicit offset. Use a single positive number for group scale and for group scale keyframe values. Use `group.ungroup` when the children should remain, and `group.delete` only when the group and all descendants should be removed. See [object grouping](API.md#object-grouping) for the API and transform rules.
 
 ## Repeated meshes
 

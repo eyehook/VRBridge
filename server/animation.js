@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
-import { tuple } from '../client/api-schema.js';
+import { relativePosition, tuple } from '../client/api-schema.js';
 import { compilePath } from '../client/path-animation.js';
 import { playbackAt } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
@@ -17,9 +17,7 @@ const speed = { type: 'number', minimum: 0.01, maximum: 100 };
 const vector = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
 const quaternion = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const angle = { type: 'number', minimum: -1e6, maximum: 1e6 };
-const destination = { oneOf: [vector, object({
-  relativeTo: { enum: ['headset', 'leftController', 'rightController', 'markedPosition'] }, offset: vector,
-}, ['relativeTo', 'offset'])] };
+const destination = { oneOf: [vector, relativePosition(vector)] };
 const keyframes = items => ({ type: 'array', minItems: 2, maxItems: 256, items });
 const frame = object({ time, value: { oneOf: [vector, quaternion, angle] }, easing }, ['time', 'value']);
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
@@ -90,8 +88,10 @@ const definitions = {
     { oneOf: selector.oneOf.map(schema => object({ ...schema.properties, time }, [...schema.required, 'time'])) }),
   transform: { name: 'scene.getTransform', description: 'Read authored and evaluated parent-local transforms and world pivot positions and matrices by ID or group label.',
     parameters: object({ id: reference }, ['id']), response: object({
-      id, pivot: vector, authored: transformSchema, evaluated: transformSchema,
-      world: object({ authored: worldPose, evaluated: worldPose }, ['authored', 'evaluated']),
+      id, pivot: vector, authored: transformSchema, evaluated: { oneOf: [transformSchema, { type: 'null' }] },
+      tracking: object({ reference, status: { enum: ['current', 'lastKnown', 'unavailable'] },
+        sampledAt: { oneOf: [{ type: 'number' }, { type: 'null' }] } }, ['reference', 'status', 'sampledAt']),
+      world: { oneOf: [object({ authored: worldPose, evaluated: worldPose }, ['authored', 'evaluated']), { type: 'null' }] },
     }, ['id', 'pivot', 'authored', 'evaluated', 'world']) },
 };
 export const animationOperations = Object.values(definitions);
@@ -208,7 +208,8 @@ function inspect({ playback, ...track }, now) {
 async function compile(track, object, resolve, parentFrame, signal) {
   if (track.property === 'scale' && track.space) reject('Scale factors are always object-local.');
   if (track.axis && (track.property !== 'rotation' || !Math.hypot(...track.axis))) reject('Supply a nonzero rotation axis.');
-  const frameOfParent = parentFrame(object, performance.now());
+  const needsFrame = track.space === 'world' || track.keyframes.some(frame => frame.destination);
+  const frameOfParent = needsFrame ? await parentFrame(object, signal) : null;
   const relativeWorld = frameOfParent && track.space === 'world';
   const parentLinear = relativeWorld ? new Matrix3().setFromMatrix4(frameOfParent.inverse) : null;
   const inverseOrientation = relativeWorld ? frameOfParent.rotation.clone().invert() : null;
@@ -231,7 +232,7 @@ async function compile(track, object, resolve, parentFrame, signal) {
     frames.push({ time, value: resolved, ...(easing ? { easing } : {}) });
   }
   const result = { ...track, keyframes: frames, duration: frames.at(-1).time };
-  if (relativeWorld || (track.property === 'position' && object.parentId)) result.space = 'parent';
+  if (relativeWorld || (track.property === 'position' && object.parent)) result.space = 'parent';
   else if (local) result.space = 'world';
   if (result.axis) {
     const axis = new Vector3().fromArray(result.axis).normalize();
@@ -263,11 +264,11 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
     const now = performance.now();
     return select(filter).map(track => inspect(track, now));
   });
-  registry.registerDefinition(definitions.transform, ({ id }) => transform(lookup(id), performance.now()));
+  mutate(definitions.transform, ({ id }, signal) => transform(lookup(id), signal));
 
-  function authorPath(track, target, orient) {
+  async function authorPath(track, target, orient, signal) {
     if (orient && track.space === 'parent' && track.orientation?.mode === 'tangent' && !track.orientation.up) {
-      const parent = parentFrame(target, performance.now());
+      const parent = await parentFrame(target, signal);
       if (parent) {
         const up = new Vector3(0, 1, 0).applyQuaternion(parent.rotation.clone().invert()).toArray();
         track = { ...track, orientation: { ...track.orientation, up } };
@@ -286,7 +287,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
   mutate(definitions.create, async (params, signal) => {
     const target = lookup(params.targetId);
     const definition = { id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id };
-    const track = definition.path ? authorPath({ space: 'world', ...definition }, target, true)
+    const track = definition.path ? await authorPath({ space: 'world', ...definition }, target, true, signal)
       : await compile(definition, target, resolve, parentFrame, signal);
     checkConflicts(track, select(params));
     return write(anchor(track, 0, 'paused', 0), signal);
@@ -299,7 +300,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
       if (changes.axis || changes.keyframes || (changes.space && changes.space !== previous.space && !changes.path)) {
         reject('Supply replacement path points to change path space. Use motion for distance-time keyframes.');
       }
-      track = authorPath({ ...previous, ...changes }, lookup(previous.targetId), Boolean(changes.orientation));
+      track = await authorPath({ ...previous, ...changes }, lookup(previous.targetId), Boolean(changes.orientation), signal);
     } else {
       if (changes.path || changes.motion || changes.orientation) reject('Create a path track to use path animation settings.');
       if ((changes.space || changes.axis) && !changes.keyframes) reject('Supply replacement keyframes to change their coordinate space or axis.');

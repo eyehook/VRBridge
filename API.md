@@ -49,13 +49,13 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 
 ## Scene operations
 
-The server owns one scene and saves its metadata, instance transforms, meshes, and textures in the Git-ignored `scene-data/` directory. Reads, deletion, clearing, and edits with absolute positions work without a connected viewer. Device- and mark-relative edits query the active viewer once in world space and convert it to the parent frame for a grouped entity.
+The server owns one scene and saves its metadata, instance transforms, meshes, and textures in the Git-ignored `scene-data/` directory. Authored reads and local edits work without a viewer. A world-space edit under a tracked parent requires a viewer snapshot. Device and mark targets resolve to world coordinates and convert to the entity’s parent frame.
 
 A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
 | Operation | Parameters and result |
 | --- | --- |
-| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Returns the complete object. |
+| `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Supply `parent` to author a local transform under a group or player reference. Returns the complete object. |
 | `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Returns the complete entity. Groups accept `label`, visibility, and transforms. |
 | `scene.get` | Takes an ID or group label in `id` and returns the entity with authored parent-local transforms. |
 | `scene.list` | Returns an array of managed objects with their authored transforms. |
@@ -100,7 +100,7 @@ Use a primitive's geometry fields to tune individual objects. To repeat one of t
 
 Scene transforms and XR poses use the same right-handed application world. The XR renderer uses the browser's active `local-floor` reference space plus the player's locomotion transform, with Y up and initial forward along negative Z. Headset and controller poses include the same locomotion transform, so relative placements remain aligned with the world after walking or turning. Positions and offsets are meters in `[x,y,z]` order. Scale uses three positive values. Rotations are unit quaternions in `[x,y,z,w]` order. Browser recentering follows WebXR's active reference space. Each pose sample reads the same space used to render the scene.
 
-For one-time relative placement, set position to an object such as `{"relativeTo":"leftController","offset":[0,0,0]}`. Supported references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
+For one-time relative placement, set position to an object such as `{"relativeTo":"leftController","offset":[0,0,0]}`. Supported device references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
 
 Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,0.5,0]}` to place an object half a meter above the confirmed mark. Mark offsets use world axes. The reference resolves once at execution, so replacing the mark leaves existing objects stationary. Missing confirmation returns `MARK_UNAVAILABLE`.
 
@@ -109,22 +109,63 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 ## Object grouping
 
-A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, and a transform. Groups contain meshes, instance collections, and other groups. Each child has at most one parent. `scene.get` and `scene.list` include `parentId` for children and report authored positions, rotations, and scales in parent coordinates. A root entity uses world coordinates. Group scale is one positive number applied equally to all three axes and defaults to `1`. Meshes and instance collections use three scale components.
+A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, and a transform. Groups can contain meshes, instance collections, and other groups. Group scale is one positive number, applied equally to all three axes. Meshes and instance collections use three scale components.
 
 | Operation | Parameters and result |
 | --- | --- |
-| `group.create` | Requires `label`. Optionally takes `children` (root entity IDs or group labels), `position`, `pivot`, `rotation`, `scale`, and `visible`. Returns the group. |
-| `group.get` | Takes `group` (ID or label). Returns the group and its direct child IDs. |
-| `group.add` | Takes `group` and `children`. Attaches distinct root entities to the group. Returns the group's ID and the affected child IDs. |
-| `group.remove` | Takes `group` and `children`. Moves distinct direct children to the root. Returns the group's ID and the affected child IDs. |
-| `group.ungroup` | Takes `group`. Moves all direct children to the root and deletes the group. Returns the removed group's ID and the promoted child IDs. |
-| `group.delete` | Takes `group`. Deletes it and its descendants, including their animation tracks and instance transforms. Returns the group's ID and all deleted IDs. |
+| `group.create` | Requires `label`. Optionally takes `children` (root entity IDs or group labels), `parent`, `position`, `pivot`, `rotation`, `scale`, and `visible`. Returns the group. |
+| `group.get` | Takes `group` (ID or label). Returns the group and direct child IDs. |
+| `group.ungroup` | Takes `group`. Promotes its direct children to the scene root, preserving world placement, and deletes the group. Returns its ID and promoted child IDs. |
+| `group.delete` | Takes `group`. Deletes it and its descendants, including associated tracks and instance transforms. Returns its ID and all deleted IDs. |
 
-For a group made from existing entities, `position` defaults to the center of the combined world-aligned bounds at creation time. VRBridge transforms each mesh's local bounding box into world space, including for each placed instance. The resulting bounds can be conservative for rotated shapes. With no geometry, the default is the scene origin. Supply `position` to set the pivot's world location and `pivot` to set its point in the group's local frame. Membership changes leave the pivot where it was authored.
+When grouping existing entities, the default pivot position is the center of their combined world-aligned bounds. VRBridge uses each mesh’s local bounding box and includes placed instances. Rotated shapes can produce conservative bounds. An empty group defaults to the origin of its parent frame. Supply `position` to place the pivot and `pivot` to choose its point in the group’s own geometry coordinates. Membership changes leave the group pivot where it was authored. Rename a group with `scene.update` using `id` and `label`. IDs and animation targets survive renaming.
 
-Adding, removing, and ungrouping preserve the affected child's world pivot at the current playhead. VRBridge re-expresses the affected child's rotation and scale in the new parent frame at the same playhead. Descendants of a moved group retain their local transforms. To switch groups, remove the child to the root and add it to the destination. Each step is a separate scene change. Duplicate children and circular hierarchies are rejected as a unit.
+## Parenting
 
-Rename a group via `scene.update` with `id` and `label`. To double its authored size, pass `scale: 2`. IDs and animation targets survive a rename. `scene.update` treats positions, including mark- and device-relative positions, as world-space by default. Set `positionSpace` to `"local"` for parent-local position arrays. Rotation and scale edits use parent coordinates. Child and parent tracks play independently. Moving a child between frames keeps its playhead and re-expresses its authored transform so its current evaluated pivot is preserved. Subsequent samples follow the new frame.
+A **parent relationship** gives one entity a local coordinate frame. A **root entity** has no parent and uses world coordinates. A **player reference** is a viewer-provided frame. Both groups and player references use the same relationship and transform operations.
+
+| Parent kind | Example |
+| --- | --- |
+| Group | `{"kind":"group","id":"Trainset","orientationInheritance":"full"}` |
+| Player reference | `{"kind":"reference","reference":"player","orientationInheritance":"none"}` |
+
+Group references accept an ID or label. The saved relationship uses the ID. `scene.get` and `scene.list` expose each entity’s optional `parent` and authored local transform. Accepting a parent at creation applies to `scene.create`, `group.create`, `instances.create`, and `scatter.create`. Position arrays on creation are local to the parent. Relative positions resolve to world coordinates once and then convert into that frame. In `scene.update`, position defaults to world space. Use `positionSpace: "local"` for local position arrays. Rotation, scale, and pivot edits are local.
+
+| Operation | Parameters and result |
+| --- | --- |
+| `parent.add` | Takes `parent` and distinct root `children`. Preserves current world placement by default. An optional `localTransform` object applies the supplied local position, rotation, scale, or pivot to all listed children. Omitted local fields retain their authored values. Returns updated entities. |
+| `parent.remove` | Takes `parent` and its distinct direct `children`. Detaches them to the root and preserves current world placement. Returns updated entities. |
+| `parent.update` | Takes a child `id` and `orientationInheritance`. Keeps authored local transforms and applies the new inheritance immediately. Returns the updated entity. |
+
+To switch parents, remove the child to the scene root and add it to the destination. World-preserving changes use the evaluated parent frames and current playhead, including for parent-space paths. Child playheads and descendant local transforms are retained. Missing required tracking fails the operation before the scene changes. Duplicate children and cycles reject the whole request.
+
+### Orientation inheritance
+
+`full` is the default and applies the parent’s complete rotation to local orientation and offsets. `none` applies no parent rotation. `yaw` applies only the heading around world Y, obtained by projecting parent forward onto the horizontal plane. Within roughly three degrees of vertical, yaw holds the last usable heading. It resumes updating beyond roughly six degrees and defaults to world forward until the first usable heading. All modes keep the parent’s pivot position and scale. Group scale remains uniform throughout nested hierarchies. World-space paths continue to evaluate in world coordinates.
+
+### Player references and tracking
+
+- `player` follows the locomotion rig. Physical room-scale motion moves the headset within the rig. Stick turning pivots around the tracked headset and can translate the rig origin.
+- `headset` uses the headset’s tracked world pose in immersive mode and the desktop camera in preview.
+- `leftController` and `rightController` use the corresponding grip pose. All four player references have unit scale.
+
+The viewer resolves these frames locally before rendering each frame. A **last-known pose** is the most recent valid sample in the viewer. Local animation continues relative to that pose through tracking loss. A fresh viewer hides dependent hierarchies until their first valid sample. Tracking suppression is independent of authored visibility. Grip samples can remain last-known after immersive exit in the same viewer. A new viewer has fresh tracking state.
+
+Use `player.getParentFrames` to inspect reference poses and their sample timestamps. Each status is `current`, `lastKnown`, or `unavailable`. `scene.getTransform` includes a `tracking` summary and returns `world: null` and `evaluated: null` when the necessary reference is unavailable. Scene files store relationships and authored data. Pose samples are viewer runtime state.
+
+Create a sphere that stays ten meters above the locomotion frame when the player turns.
+
+```json
+{"operation":"scene.create","params":{"type":"sphere","parent":{"kind":"reference","reference":"player","orientationInheritance":"none"},"position":[0,10,0]}}
+```
+
+Attach an object just forward of the right controller’s grip.
+
+```json
+{"operation":"parent.add","params":{"parent":{"kind":"reference","reference":"rightController"},"children":["object-7"],"localTransform":{"position":[0,0,-0.15],"rotation":[0,0,0,1]}}}
+```
+
+For one-time placement, use `{"relativeTo":"player","offset":[0,2,0]}` or `{"relativeTo":"entity","id":"object-7","offset":[0,1,0]}`. An entity reference uses its evaluated world pivot and orientation. Offsets are in meters.
 
 ## Transform animation
 

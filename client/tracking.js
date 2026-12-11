@@ -1,6 +1,9 @@
-import { devices, poseOperation } from './api-schema.js';
-import { Quaternion, Vector3 } from 'three';
+import { devices, parentSnapshotOperation, poseOperation } from './api-schema.js';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 
+import { createParentFrame, parentReferences } from './parenting.js';
+
+const controllerReferences = { left: 'leftController', right: 'rightController' };
 const unavailable = Object.freeze({ available: false, position: null, orientation: null });
 export function sampleFrame(xr, signal, readPose) {
   signal?.throwIfAborted();
@@ -73,4 +76,61 @@ export function createTracking(registry, xr, rig) {
 
   registry.registerDefinition(poseOperation, (_, signal) => sampleTracking(signal));
   return sampleTracking;
+}
+
+export function createParentTracking(registry, rig, camera, getSceneFrame) {
+  const frames = new Map(parentReferences.map(reference => [reference, {
+    matrix: new Matrix4(), yawMatrix: new Matrix4(), heading: {}, status: 'unavailable', sampledAt: null,
+  }]));
+  const effectiveFrame = createParentFrame();
+  const position = new Vector3();
+  const orientation = new Quaternion();
+  const unit = new Vector3(1, 1, 1);
+  let timestamp = Date.now();
+
+  function record(entry, transform, tracked) {
+    position.copy(transform.position);
+    orientation.copy(transform.orientation ?? transform.quaternion);
+    if (tracked) {
+      position.applyMatrix4(rig.matrixWorld);
+      orientation.premultiply(rig.quaternion);
+    }
+    entry.matrix.compose(position, orientation, unit);
+    effectiveFrame(entry.matrix, 'yaw', entry.heading, entry.yawMatrix);
+    entry.status = 'current';
+    entry.sampledAt = timestamp;
+  }
+
+  registry.registerDefinition(parentSnapshotOperation, () => {
+    const result = { timestamp, ...getSceneFrame() };
+    for (const [reference, entry] of frames) {
+      const { status, sampledAt, heading, matrix } = entry;
+      if (sampledAt !== null) matrix.decompose(position, orientation, unit);
+      unit.setScalar(1);
+      result[reference] = {
+        status, sampledAt, yaw: heading.angle ?? 0,
+        position: sampledAt === null ? null : position.toArray(),
+        orientation: sampledAt === null ? null : orientation.toArray(),
+      };
+    }
+    return result;
+  });
+
+  return {
+    frames,
+    update(frame, reference, viewer) {
+      timestamp = Date.now();
+      for (const entry of frames.values()) if (entry.status === 'current') entry.status = 'lastKnown';
+      record(frames.get('player'), rig, false);
+      if (!frame) record(frames.get('headset'), camera, false);
+      else if (viewer) record(frames.get('headset'), viewer.transform, true);
+      if (!frame || !reference) return;
+      for (const input of frame.session.inputSources) {
+        const entry = frames.get(controllerReferences[input.handedness]);
+        if (!entry || !input.gripSpace || entry.status === 'current') continue;
+        const pose = frame.getPose(input.gripSpace, reference);
+        if (pose) record(entry, pose.transform, true);
+      }
+    },
+  };
 }

@@ -1,3 +1,4 @@
+import { createParentFrame } from '../client/parenting.js';
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { primitive } from '../client/primitive.js';
 import { OperationError } from '../client/operations.js';
@@ -12,13 +13,13 @@ export function hierarchyIssue(objects) {
       labels.add(entity.label);
     }
     const visited = new Set([entity.id]);
-    let parentId = entity.parentId;
+    let parentId = groupParentId(entity);
     while (parentId) {
       const parent = objects.get(parentId);
       if (parent?.type !== 'group') return 'A parent must be an existing group.';
       if (visited.has(parentId)) return 'A group cannot contain itself or an ancestor.';
       visited.add(parentId);
-      parentId = parent.parentId;
+      parentId = groupParentId(parent);
     }
   }
 }
@@ -28,15 +29,35 @@ export function entityMatrix(entity, evaluator, tracks, now, parentWorld) {
   return new Matrix4().compose(evaluator.geometryPosition(entity.pivot), evaluator.rotation, evaluator.scale);
 }
 
-export function worldMatrix(entity, objects, evaluator, tracksFor, now) {
-  const lineage = [];
-  for (let current = entity; current; current = objects.get(current.parentId)) lineage.push(current);
-  const matrix = new Matrix4();
-  while (lineage.length) {
-    const current = lineage.pop();
-    matrix.multiply(entityMatrix(current, evaluator, tracksFor(current.id), now, matrix));
+export const groupParentId = entity => entity.parent?.kind === 'group' ? entity.parent.id : undefined;
+
+const effectiveFrame = createParentFrame();
+const unit = new Vector3(1, 1, 1);
+const up = new Vector3(0, 1, 0);
+
+export function parentMatrix(relationship, groupWorld, groupPivot, snapshot) {
+  if (!relationship) return new Matrix4();
+  const mode = relationship.orientationInheritance;
+  if (relationship.kind === 'group') {
+    const matrix = groupWorld(relationship.id);
+    const angle = snapshot?.groupHeadings.get(relationship.id);
+    return effectiveFrame(matrix, mode, {}, undefined, groupPivot(relationship.id), angle);
   }
-  return matrix;
+  const pose = snapshot?.[relationship.reference];
+  if (!pose || pose.status === 'unavailable' || !pose.position || !pose.orientation) {
+    throw new OperationError('TRACKING_UNAVAILABLE', `${relationship.reference} parenting pose is unavailable.`);
+  }
+  const rotation = new Quaternion();
+  if (mode === 'yaw') rotation.setFromAxisAngle(up, pose.yaw);
+  if (mode === 'full') rotation.fromArray(pose.orientation);
+  return new Matrix4().compose(new Vector3().fromArray(pose.position), rotation, unit);
+}
+
+export function worldMatrix(entity, objects, evaluator, tracksFor, now, snapshot) {
+  const frame = parentMatrix(entity.parent,
+    id => worldMatrix(objects.get(id), objects, evaluator, tracksFor, now, snapshot),
+    id => objects.get(id).pivot, snapshot);
+  return frame.multiply(entityMatrix(entity, evaluator, tracksFor(entity.id), now, frame));
 }
 
 export function invertFrame(matrix) {
@@ -64,7 +85,7 @@ export function orthogonalTransform(matrix) {
   return { rotation, scale };
 }
 
-export function changeParent(entity, parentId, oldWorld, parentWorld, evaluator, tracks, now) {
+export function changeParent(entity, parent, oldWorld, parentWorld, evaluator, tracks, now) {
   const local = oldWorld.clone().premultiply(invertFrame(parentWorld));
   const position = new Vector3().fromArray(entity.pivot ?? origin).applyMatrix4(local);
   const { rotation, scale } = orthogonalTransform(local);
@@ -80,8 +101,8 @@ export function changeParent(entity, parentId, oldWorld, parentWorld, evaluator,
     ...entity, position: position.toArray(), rotation: rotation.normalize().toArray(),
     scale: entity.type === 'group' ? scale.x : scale.toArray(),
   };
-  if (parentId) result.parentId = parentId;
-  else delete result.parentId;
+  if (parent) result.parent = parent;
+  else delete result.parent;
   return result;
 }
 
@@ -98,7 +119,7 @@ export async function groupBounds(roots, objects, collections, matrixFor, meshBo
     signal?.throwIfAborted();
     const entity = pending.pop();
     if (entity.type === 'group') {
-      for (const child of objects.values()) if (child.parentId === entity.id) pending.push(child);
+      for (const child of objects.values()) if (groupParentId(child) === entity.id) pending.push(child);
       continue;
     }
     const matrix = matrixFor(entity);

@@ -7,8 +7,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { DoubleSide, ExtrudeGeometry, FrontSide, Scene, Shape } from 'three';
+import { DoubleSide, ExtrudeGeometry, FrontSide, Object3D, Quaternion, Scene, Shape, Vector3 } from 'three';
 import { instanceBytes, unpackInstances } from '../client/instance-format.js';
+import { createRegistry } from '../client/operations.js';
+import { createParentTracking } from '../client/tracking.js';
 import { createSceneRenderer } from '../client/scene.js';
 
 function archBytes(halfWidth, includeAttributes = true) {
@@ -236,12 +238,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'group.create', 'group.get', 'group.add', 'group.remove', 'group.ungroup', 'group.delete',
+    'api.describe', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
     'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.clear',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'scene.getTransform',
-    'player.getPose', 'player.getMarkedPosition', 'diagnostics.capture', 'diagnostics.captureStatus',
+    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.capture', 'diagnostics.captureStatus',
     'texture.upload', 'texture.list', 'mesh.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
@@ -729,7 +731,60 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await call('animation.seek', { id: scaleTrack.id, time: 0 });
     const before = (await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position;
     assert.equal((await call('group.ungroup', { group: 'Assembly' })).success, true);
-    assert.equal((await call('scene.get', { id: collection.id })).result.parentId, undefined);
+    assert.equal((await call('scene.get', { id: collection.id })).result.parent, undefined);
     assert.deepEqual((await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position, before);
   });
+  await t.test('tracked parent relationships survive restart without stored tracking state', async () => {
+    await call('scene.clear');
+    const parent = { kind: 'reference', reference: 'rightController', orientationInheritance: 'yaw' };
+    const { result: group } = await call('group.create', { label: 'Grip mount', parent, position: [0, 0, -1] });
+    const { result: child } = await call('scene.create', {
+      type: 'box', parent: { kind: 'group', id: group.id, orientationInheritance: 'none' }, position: [0, 1, 0],
+    });
+    assert.equal((await fetch(base + '/parenting.js')).status, 200);
+    await stopBridge();
+    base = await startBridge();
+    assert.deepEqual((await call('scene.get', { id: child.id })).result, child);
+    assert.deepEqual((await call('group.get', { group: group.id })).result, { group, children: [child.id] });
+    const { result: offline } = await call('scene.getTransform', { id: child.id });
+    assert.equal(offline.world, null);
+    assert.equal(offline.tracking.status, 'unavailable');
+
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const registry = createRegistry();
+    const rendered = new Scene();
+    const rig = new Object3D();
+    const camera = new Object3D();
+    const tracking = createParentTracking(registry, rig, camera, () => render.parentFrameSnapshot());
+    const render = createSceneRenderer(rendered, tracking.frames);
+    const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+    await render(snapshot);
+    render.tick();
+
+    const mesh = rendered.getObjectByProperty('isMesh', true);
+    assert.equal(mesh.parent.visible, false);
+    const gripSpace = {};
+    tracking.update({
+      session: { inputSources: [{ handedness: 'right', gripSpace }] },
+      getPose: () => ({ transform: { position: new Vector3(3, 2, 1), orientation: new Quaternion() } }),
+    }, {}, null);
+    render.tick();
+    socket.on('message', async data => {
+      const request = JSON.parse(data);
+      if (request.requestId) socket.send(JSON.stringify(await registry.dispatch(request)));
+    });
+    const { result: online } = await call('scene.getTransform', { id: child.id });
+    assert.equal(online.tracking.status, 'current');
+    assert.equal(mesh.parent.visible, true);
+    assert.deepEqual(online.world.evaluated.position, [3, 3, 0]);
+    assert.deepEqual(mesh.getWorldPosition(new Vector3()).toArray(), [3, 3, 0]);
+
+    const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
+    assert.equal(manifest.format, 5);
+    assert.deepEqual(manifest.objects.find(object => object.id === group.id), group);
+    assert.deepEqual(manifest.objects.find(object => object.id === child.id), child);
+  });
+
 });

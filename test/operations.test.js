@@ -7,7 +7,7 @@ import { createLocomotion } from '../client/locomotion.js';
 import { createRegistry, object } from '../client/operations.js';
 import { createSceneRenderer } from '../client/scene.js';
 import { createSceneState } from '../server/scene.js';
-import { createTracking } from '../client/tracking.js';
+import { createParentTracking, createTracking } from '../client/tracking.js';
 
 const dispatch = registry => (operation, params = {}, signal) =>
   registry.dispatch({ requestId: 'test', operation, params }, signal);
@@ -382,12 +382,12 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   const outer = await run('group.create', { label: 'Outer', position: [5, 0, 0] });
   const inner = await run('group.create', { label: 'Inner', scale: 3 });
   const getPivot = async () => (await run('scene.getTransform', { id: box.id })).world.evaluated.position;
-  await run('group.add', { group: 'Inner', children: [box.id] });
-  await run('group.add', { group: 'Outer', children: ['Inner'] });
+  await run('parent.add', { parent: { kind: 'group', id: 'Inner' }, children: [box.id] });
+  await run('parent.add', { parent: { kind: 'group', id: 'Outer' }, children: ['Inner'] });
   near(await getPivot(), [6, 1, 0]);
   assert.equal(mesh.parent.name, 'Inner');
   assert.equal(mesh.parent.parent.name, 'Outer');
-  assert.equal((await call('group.add', { group: 'Inner', children: [outer.id] })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('parent.add', { parent: { kind: 'group', id: 'Inner' }, children: [outer.id] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('group.create', { label: 'Outer' })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await run('group.get', { group: 'Inner' })).group.scale, 3);
   assert.equal((await call('group.create', { label: 'Invalid', scale: [1, 1, 1] })).error.code, 'INVALID_PARAMETERS');
@@ -404,7 +404,7 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   assert.equal(mesh.parent, scene);
   assert.ok(Math.abs(after.evaluated.position[1] - 2) < 1e-10);
   assert.equal((await run('animation.get', { id: track.id })).playback.time, 1);
-  await run('group.add', { group: 'Outer', children: [box.id] });
+  await run('parent.add', { parent: { kind: 'group', id: 'Outer' }, children: [box.id] });
   await run('scene.update', { id: box.id, position: [11, 4, 0] });
   near((await run('scene.getTransform', { id: box.id })).world.evaluated.position, [11, 6, 0]);
   await run('scene.update', { id: box.id, position: [2, 1, 0], positionSpace: 'local' });
@@ -412,7 +412,7 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   await run('scene.update', { id: 'Outer', label: 'Renamed' });
   assert.deepEqual((await run('group.get', { group: 'Renamed' })).children, [box.id]);
   assert.equal((await run('group.get', { group: outer.id })).group.label, 'Renamed');
-  assert.equal((await run('scene.get', { id: box.id })).parentId, outer.id);
+  assert.equal((await run('scene.get', { id: box.id })).parent.id, outer.id);
   await run('animation.create', { targetId: 'Renamed', property: 'position',
     keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 0, 4] }] });
   await run('animation.seek', { targetId: 'Renamed', time: 1 });
@@ -455,7 +455,7 @@ test('paths preserve time and world placement through scaled group changes', asy
     near(new Vector3(0, 0, -1).applyQuaternion(mesh.getWorldQuaternion(new Quaternion())).toArray(), forward);
   }
   await check([4, 0, 0]);
-  await run('group.add', { group: group.id, children: [box.id] });
+  await run('parent.add', { parent: { kind: 'group', id: group.id }, children: [box.id] });
   await check([4, 0, 0]);
   const attached = await run('animation.get', { id });
   assert.ok(Math.abs(attached.duration - 5) < 1e-8);
@@ -463,11 +463,11 @@ test('paths preserve time and world placement through scaled group changes', asy
   assert.equal(attached.playback.time, 2);
   await run('scene.update', { id: group.id, scale: 4 });
   await check([3, 0, 0]);
-  await run('group.remove', { group: group.id, children: [box.id] });
+  await run('parent.remove', { parent: { kind: 'group', id: group.id }, children: [box.id] });
   await check([3, 0, 0]);
   await run('animation.update', { id, space: 'world', path: definition.path });
   await run('animation.seek', { id, time: 1 });
-  await run('group.add', { group: group.id, children: [box.id] });
+  await run('parent.add', { parent: { kind: 'group', id: group.id }, children: [box.id] });
   await run('scene.update', { id: group.id, scale: 8, position: [0, 2, 0] });
   await check([4, 0, 0]);
   const parentTrack = await run('animation.create', { targetId: group.id, property: 'position',
@@ -477,4 +477,143 @@ test('paths preserve time and world placement through scaled group changes', asy
   await run('animation.update', { id, orientation: { mode: 'independent' } });
   await run('animation.create', spin);
   assert.equal((await call('animation.update', { id, orientation: { mode: 'tangent' } })).error.code, 'INVALID_PARAMETERS');
+});
+
+test('tracked parenting composes all inheritance modes, holds yaw and freezes lost grips', async () => {
+  const scene = new Scene();
+  const rig = new Object3D();
+  const camera = new Object3D();
+  camera.position.y = 1.55;
+  const registry = createRegistry();
+  const tracking = createParentTracking(registry, rig, camera, () => render.parentFrameSnapshot());
+  const render = createSceneRenderer(scene, tracking.frames);
+  let rendered;
+  const state = createSceneState(limits, {
+    initial: { objects: [], nextId: 0 },
+    save: async () => {},
+    publish(change) { rendered = render(change); },
+    queryViewer: dispatch(registry),
+  });
+  async function run(operation, params) {
+    const reply = await state.execute(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    await rendered;
+    render.tick();
+    return reply.result;
+  }
+
+  const link = (reference, orientationInheritance = 'full') => ({ kind: 'reference', reference, orientationInheritance });
+  const leftGrip = {};
+  const rightGrip = {};
+  let rotation = new Quaternion().setFromEuler(new Euler(0.4, Math.PI / 2, 0, 'YXZ'));
+  let gripsAvailable = true;
+  const inputSources = [{ handedness: 'left', gripSpace: leftGrip }, { handedness: 'right', gripSpace: rightGrip }];
+  const frame = {
+    session: { inputSources },
+    getPose(space) {
+      if (gripsAvailable) return { transform: { position: new Vector3(space === leftGrip ? -1 : 1, 1, 0), orientation: rotation } };
+      return null;
+    },
+  };
+  const update = (viewer = { transform: { position: new Vector3(0, 1.6, 0), orientation: rotation } }) => {
+    rig.updateMatrixWorld(true);
+    tracking.update(frame, {}, viewer);
+    render.tick();
+  };
+  const near = (actual, expected) => assert.ok(new Vector3().fromArray(actual)
+    .distanceTo(new Vector3().fromArray(expected)) < 1e-9, JSON.stringify({ actual, expected }));
+
+  const group = await run('group.create', { label: 'player', parent: link('leftController', 'yaw'), scale: 2 });
+  const box = await run('scene.create', {
+    type: 'box', name: 'Nested', parent: { kind: 'group', id: 'player', orientationInheritance: 'none' }, position: [0, 0, -1],
+  });
+  const right = await run('scene.create', {
+    type: 'box', name: 'Right', parent: link('rightController', 'full'), position: [0, 0, -1],
+  });
+  const world = id => run('scene.getTransform', { id });
+  const mesh = scene.getObjectByName('Nested');
+  const rightMesh = scene.getObjectByName('Right');
+  assert.equal(mesh.parent.visible, false);
+  assert.equal((await world(right.id)).tracking.status, 'unavailable');
+  assert.equal((await state.execute('parent.remove', {
+    parent: link('rightController'), children: [right.id],
+  })).error.code, 'TRACKING_UNAVAILABLE');
+
+  update();
+  assert.equal(mesh.parent.visible, true);
+  near((await world(box.id)).world.evaluated.position, [-1, 1, -2]);
+  near(mesh.getWorldPosition(new Vector3()).toArray(), [-1, 1, -2]);
+  near(rightMesh.getWorldPosition(new Vector3()).toArray(),
+    new Vector3(0, 0, -1).applyQuaternion(rotation).add(new Vector3(1, 1, 0)).toArray());
+  await run('parent.update', { id: box.id, orientationInheritance: 'full' });
+  near((await world(box.id)).world.evaluated.position, [-3, 1, 0]);
+
+  rotation = new Quaternion().setFromEuler(new Euler(Math.PI / 2, 0, 0, 'YXZ'));
+  update();
+  near((await world(box.id)).world.evaluated.position, [-3, 1, 0]);
+  gripsAvailable = false;
+  rig.position.x = 10;
+  update(null);
+  const held = await world(box.id);
+  assert.equal(held.tracking.status, 'lastKnown');
+  near(held.world.evaluated.position, [-3, 1, 0]);
+  assert.equal(mesh.visible, true);
+  assert.equal(mesh.parent.parent.visible, true);
+  await run('animation.create', { targetId: box.id, property: 'position',
+    keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [0, 1, 0] }] });
+  await run('animation.seek', { targetId: box.id, time: 1 });
+  near((await world(box.id)).world.evaluated.position, [-3, 3, 0]);
+  near(mesh.getWorldPosition(new Vector3()).toArray(), [-3, 3, 0]);
+
+  gripsAvailable = true;
+  rotation.identity();
+  update();
+  near((await world(box.id)).world.evaluated.position, [9, 3, -2]);
+  await run('parent.remove', { parent: link('leftController'), children: [group.id] });
+  near((await world(box.id)).world.evaluated.position, [9, 3, -2]);
+
+  const headset = await run('scene.create', { type: 'box', parent: link('headset'), position: [0, 0, -1] });
+  const player = await run('scene.create', { type: 'box', parent: link('player', 'none'), position: [0, 10, 0] });
+  near((await world(headset.id)).world.evaluated.position, [10, 1.6, -1]);
+  near((await world(player.id)).world.evaluated.position, [10, 10, 0]);
+  tracking.update();
+  render.tick();
+  near((await world(headset.id)).world.evaluated.position, [0, 1.55, -1]);
+  assert.equal((await world(right.id)).tracking.status, 'lastKnown');
+
+  await run('parent.add', { parent: link('headset'), children: [group.id] });
+  near((await world(box.id)).world.evaluated.position, [9, 3, -2]);
+  const route = await run('animation.create', {
+    targetId: headset.id, property: 'position', space: 'world',
+    path: { interpolation: 'linear', closed: false, points: [[0, 0, 0], [0, 0, 5]] },
+    motion: { mode: 'constant-speed', speed: 1 },
+  });
+  await run('animation.seek', { id: route.id, time: 2 });
+  update();
+  near((await world(headset.id)).world.evaluated.position, [0, 0, 2]);
+  await run('scene.delete', { id: player.id });
+  const placed = await run('scene.create', { type: 'sphere',
+    position: { relativeTo: 'entity', id: headset.id, offset: [0, 1, 0] } });
+  near(placed.position, [0, 1, 2]);
+});
+
+test('selective inheritance preserves an animated group pivot and uniform scale', async () => {
+  const { call, scene } = setup();
+  async function run(operation, params) {
+    const reply = await call(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const group = await run('group.create', { label: 'Pivot', position: [2, 0, 0], pivot: [0, 1, 0], scale: 2 });
+  const detached = await run('scene.create', { type: 'box', name: 'Upright', scale: [1, 2, 3] });
+  await run('parent.add', { parent: { kind: 'group', id: group.id, orientationInheritance: 'none' },
+    children: [detached.id], localTransform: { position: [0, 2, 0] } });
+  const track = await run('animation.create', { targetId: group.id, property: 'rotation', axis: [1, 0, 0],
+    keyframes: [{ time: 0, value: 0 }, { time: 1, value: Math.PI / 2 }] });
+  await run('animation.seek', { id: track.id, time: 1 });
+  const { world } = await run('scene.getTransform', { id: detached.id });
+  assert.deepEqual(world.evaluated.position, [2, 2, 0]);
+  assert.equal(world.evaluated.matrix[5], 4);
+  assert.equal(world.evaluated.matrix[10], 6);
+  assert.deepEqual(scene.getObjectByName('Upright').position.toArray(), [0, 2, 0]);
 });

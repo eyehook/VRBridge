@@ -1,3 +1,4 @@
+import { inheritanceModes, parentReferences } from './parenting.js';
 import { object } from './operations.js';
 
 export const textureIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -72,14 +73,18 @@ export function geometryIssue(type, geometry) {
   return null;
 }
 
+export const relativePosition = offset => ({ oneOf: [
+  object({ relativeTo: { enum: [...parentReferences, 'markedPosition'] }, offset }, ['relativeTo', 'offset']),
+  object({ relativeTo: { enum: ['entity'] }, id: { type: 'string', minLength: 1, maxLength: 120 }, offset },
+    ['relativeTo', 'id', 'offset']),
+] });
+
 export function sceneOperations(limits) {
   const uniformScale = { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale };
   const scale = tuple(3, uniformScale);
   const transforms = {
     name: { type: 'string', maxLength: 120 },
-    position: { oneOf: [position, object({
-      relativeTo: { enum: [...devices, 'markedPosition'] }, offset: position,
-    }, ['relativeTo', 'offset'])] },
+    position: { oneOf: [position, relativePosition(position)] },
     pivot: tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 }),
     rotation, scale, material: object(materialProperties), visible: boolean,
   };
@@ -87,9 +92,17 @@ export function sceneOperations(limits) {
   const byId = object({ id }, ['id']);
   const label = { type: 'string', minLength: 1, maxLength: 120, pattern: '^(?!object-[0-9]+$)\\S(?:.*\\S)?$' };
   const reference = { type: 'string', minLength: 1, maxLength: 120 };
-  const groupSpec = { label, position: transforms.position, pivot: transforms.pivot, rotation, scale: uniformScale, visible: boolean };
+  const orientationInheritance = { enum: inheritanceModes };
+  const parent = { oneOf: [
+    object({ kind: { enum: ['group'] }, id: reference, orientationInheritance }, ['kind', 'id']),
+    object({ kind: { enum: ['reference'] }, reference: { enum: parentReferences }, orientationInheritance }, ['kind', 'reference']),
+  ] };
+  const storedParent = { oneOf: parent.oneOf.map(schema => object(schema.properties,
+    [...schema.required, 'orientationInheritance'])) };
+  const localTransform = object({ position, rotation, scale: { oneOf: [uniformScale, scale] }, pivot: transforms.pivot });
+  const groupSpec = { label, parent, position: transforms.position, pivot: transforms.pivot, rotation, scale: uniformScale, visible: boolean };
   const storedScale = tuple(3, { type: 'number', exclusiveMinimum: 0 });
-  const group = object({ ...groupSpec, id, parentId: id, position, scale: { type: 'number', exclusiveMinimum: 0 }, type: { enum: ['group'] } },
+  const group = object({ ...groupSpec, id, parent: storedParent, position, scale: { type: 'number', exclusiveMinimum: 0 }, type: { enum: ['group'] } },
     ['id', 'type', 'label', 'position', 'rotation', 'scale', 'visible']);
   const mesh = { type: { enum: ['mesh'] }, meshId: meshIdSchema };
   const count = { type: 'integer', minimum: 0, maximum: 1000000 };
@@ -97,7 +110,7 @@ export function sceneOperations(limits) {
   const collection = { ...mesh, type: { enum: ['instanced'] }, instanceCount: count };
   const generator = { type: 'string', enum: ['scatter.v1'] };
   const describeObject = shape => object({
-    ...transforms, id, parentId: id, scale: storedScale, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
+    ...transforms, id, parent: storedParent, scale: storedScale, ...shape, ...(shape === collection ? { generator } : {}), position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
   const descriptor = { oneOf: [
     ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits, true) })),
@@ -128,7 +141,7 @@ export function sceneOperations(limits) {
   }, ['seed', 'area', 'density']);
   const members = batch(reference);
   const groupRef = object({ group: reference }, ['group']);
-  const membership = object({ group: reference, children: members }, ['group', 'children']);
+  const membership = { parent, children: members };
   const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
   const sceneDescriptors = { type: 'array', items: descriptor };
   return {
@@ -136,22 +149,24 @@ export function sceneOperations(limits) {
       object({ ...groupSpec, children: members }, ['label']), group),
     getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',
       groupRef, object({ group, children: { type: 'array', items: id } }, ['group', 'children'])),
-    addChildren: operation('group.add', 'Attach root entities while keeping their current world pivot positions.',
-      membership, hierarchyResult),
-    removeChildren: operation('group.remove', 'Move direct children to the scene root while keeping their current world pivot positions.',
-      membership, hierarchyResult),
+    addChildren: operation('parent.add', 'Parent root entities. Supply a local transform to use local coordinates instead of preserving world placement.',
+      object({ ...membership, localTransform }, ['parent', 'children']), sceneDescriptors),
+    removeChildren: operation('parent.remove', 'Detach direct children and preserve their evaluated world placement.',
+      object(membership, ['parent', 'children']), sceneDescriptors),
+    updateParent: operation('parent.update', 'Change orientation inheritance while retaining the authored local transform.',
+      object({ id: reference, orientationInheritance }, ['id', 'orientationInheritance']), descriptor),
     ungroup: operation('group.ungroup', 'Delete the group and move its direct children to the scene root while keeping their current world pivot positions.',
       groupRef, hierarchyResult),
     deleteGroup: operation('group.delete', 'Delete the group and all descendants.',
       groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
     createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle. Recipe area is [width,depth] in meters, density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range.',
-      object({ ...transforms, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
+      object({ ...transforms, parent, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
     updateScatter: operation('scatter.update', 'Replace the full recipe of a procedural collection and regenerate its instances.',
       object({ id, recipe }, ['id', 'recipe']), collectionDescriptor),
     getScatter: operation('scatter.get', 'Read the recipe and metadata of a procedural collection.',
       byId, object({ collection: collectionDescriptor, recipe }, ['collection', 'recipe'])),
     createInstances: operation('instances.create', 'Create a collection using an uploaded mesh and one shared material. Instance transforms are collection-local and default to identity. The collection position defaults to the world origin.',
-      object({ ...transforms, meshId: meshIdSchema, instances: rows }, ['meshId']), collectionDescriptor),
+      object({ ...transforms, parent, meshId: meshIdSchema, instances: rows }, ['meshId']), collectionDescriptor),
     addInstances: operation('instances.add', 'Append a JSON batch of local transforms and return the assigned stable ID range, inclusive. For large batches, POST packed little-endian Float32 transforms (position, quaternion, scale) to /instances/<id>/transforms.',
       object({ id, instances: rows }, ['id', 'instances']),
       object({ id, instanceCount: count, firstId: instanceId, lastId: instanceId }, ['id', 'instanceCount', 'firstId', 'lastId'])),
@@ -169,16 +184,16 @@ export function sceneOperations(limits) {
     create: operation('scene.create', 'Create a managed primitive or uploaded mesh. The geometry schema lists dimensions and bounded tessellation controls for each primitive. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: [
       ...Object.keys(geometryDefaults).map(type => object({
-        ...transforms, type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits),
+        ...transforms, parent, type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits),
       }, ['type'])),
-      object({ ...transforms, ...mesh }, ['type', 'meshId']),
+      object({ ...transforms, parent, ...mesh }, ['type', 'meshId']),
     ] }, descriptor),
     update: operation('scene.update', 'Patch an entity by ID or group label. For groups use label, visibility, and transform fields. Group scale is a positive number applied equally to all axes. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     object({ id: reference, ...transforms, scale: { oneOf: [uniformScale, scale] }, label, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
       type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
     } }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed entity by ID or group label. Transforms are parent-local.', object({ id: reference }, ['id']), descriptor),
-    list: operation('scene.list', 'List all managed objects with their public IDs, parent IDs where present, and parent-local transforms.',
+    list: operation('scene.list', 'List all managed objects with their public IDs, parent relationships where present, and parent-local transforms.',
     object(), sceneDescriptors),
     delete: operation('scene.delete', 'Remove one managed object and release its resources.',
     byId, object({ id, deleted: boolean }, ['id', 'deleted'])),
@@ -200,6 +215,21 @@ export const poseOperation = operation('player.getPose',
       timestamp: { type: 'integer' }, referenceSpace: { enum: ['local-floor'] },
       ...Object.fromEntries(devices.map(device => [device, deviceSchema])),
     }, ['timestamp', 'referenceSpace', ...devices]));
+
+const parentPose = object({
+  status: { enum: ['current', 'lastKnown', 'unavailable'] },
+  position: { oneOf: [tuple(3), { type: 'null' }] },
+  orientation: { oneOf: [tuple(4), { type: 'null' }] },
+  yaw: { type: 'number' },
+  sampledAt: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+}, ['status', 'position', 'orientation', 'yaw', 'sampledAt']);
+export const parentSnapshotOperation = operation('player.getParentFrames',
+  'Read the viewer frame used for parenting, including tracking status and sample timestamps.',
+  object(), object({
+    timestamp: { type: 'number' }, animationTime: { type: 'number' },
+    ...Object.fromEntries(parentReferences.map(reference => [reference, parentPose])),
+    groupHeadings: { type: 'array', items: object({ id: { type: 'string' }, angle: { type: 'number' } }, ['id', 'angle']) },
+  }, ['timestamp', 'animationTime', ...parentReferences, 'groupHeadings']));
 
 export const markOperation = operation('player.getMarkedPosition', 'Read the confirmed world-space mark in meters.',
     object(), { oneOf: [

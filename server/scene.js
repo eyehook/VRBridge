@@ -1,9 +1,9 @@
-import { changeParent, entityMatrix, groupBounds, hierarchyIssue, invertFrame, orthogonalTransform, worldMatrix } from './hierarchy.js';
+import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { createTransformEvaluator } from '../client/animation.js';
 import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { geometryDefaults, geometryIssue, markOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
+import { geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
 import { createRegistry, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
@@ -69,10 +69,50 @@ export function createSceneState(limits, {
     return group;
   }
 
-  const childrenOf = id => [...objects.values()].filter(child => child.parentId === id);
+  const childrenOf = id => [...objects.values()].filter(child => groupParentId(child) === id);
   const noTracks = () => [];
-  const world = (object, now, animated = true) =>
-    worldMatrix(object, objects, evaluator, animated ? tracksFor : noTracks, now);
+  const world = (object, context, animated = true, entities = objects) =>
+    worldMatrix(object, entities, evaluator, animated ? tracksFor : noTracks, context.now, context.snapshot);
+  const frameFor = (parent, context) => parentMatrix(parent, id => world(lookup(id), context),
+    id => lookup(id).pivot, context.snapshot);
+
+  function canonicalParent(parent) {
+    if (!parent) return undefined;
+    return {
+      ...(parent.kind === 'group' ? { kind: 'group', id: groupReference(parent.id).id }
+        : { kind: 'reference', reference: parent.reference }),
+      orientationInheritance: parent.orientationInheritance ?? 'full',
+    };
+  }
+
+  function referenceParent(parent) {
+    while (parent?.kind === 'group') parent = lookup(parent.id).parent;
+    return parent?.reference;
+  }
+
+  async function evaluation(parents, signal, allowUnavailable = false) {
+    const needsPose = parents.some(referenceParent);
+    const needsYaw = parents.some(parent => {
+      while (parent?.kind === 'group') {
+        if (parent.orientationInheritance === 'yaw') return true;
+        parent = lookup(parent.id).parent;
+      }
+      return false;
+    });
+    if (needsPose || needsYaw) {
+      const reply = await queryViewer(parentSnapshotOperation.name, {}, signal);
+      if (reply.success && !invalid(reply.result, parentSnapshotOperation.response)) {
+        const { timestamp, animationTime, groupHeadings, ...poses } = reply.result;
+        return { now: animationTime,
+          snapshot: { ...poses, timestamp, groupHeadings: new Map(groupHeadings.map(({ id, angle }) => [id, angle])) } };
+      }
+      if (needsPose && !allowUnavailable) {
+        throw new OperationError(reply.success ? 'INVALID_RESPONSE' : reply.error.code,
+          reply.success ? 'The viewer returned an invalid parenting snapshot.' : reply.error.message);
+      }
+    }
+    return { now: performance.now() };
+  }
 
   function checkedEntity(entity) {
     const issue = invalid(entity, definitions.get.response);
@@ -85,24 +125,25 @@ export function createSceneState(limits, {
     if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
   }
 
-  function selectChildren(references, parentId) {
+  function selectChildren(references, parent) {
     const children = references.map(reference);
     if (new Set(children.map(child => child.id)).size !== children.length ||
-        children.some(child => child.parentId !== parentId)) {
-      throw new OperationError('INVALID_PARAMETERS', parentId
-        ? 'Specify distinct direct children of this group.' : 'Specify distinct root entities. Remove grouped entities before adding them.');
+        children.some(child => child.parent?.kind !== parent?.kind ||
+          child.parent?.id !== parent?.id || child.parent?.reference !== parent?.reference)) {
+      throw new OperationError('INVALID_PARAMETERS', parent
+        ? 'Specify distinct direct children of this parent.' : 'Specify distinct root entities. Remove parented entities before adding them.');
     }
     return children;
   }
 
-  function placeChildren(next, children, parentId, frame, now) {
+  function placeChildren(next, children, parent, frame, context) {
     const animations = [];
     const changed = children.map(child => {
-      const previousParent = child.parentId ? world(lookup(child.parentId), now) : new Matrix4();
+      const previousParent = frameFor(child.parent, context);
       const childTracks = tracksFor(child.id);
       const transformTracks = childTracks.filter(track => !track.path);
-      const previous = previousParent.clone().multiply(entityMatrix(child, evaluator, transformTracks, now));
-      const moved = checkedEntity(changeParent(child, parentId, previous, frame, evaluator, transformTracks, now));
+      const previous = previousParent.clone().multiply(entityMatrix(child, evaluator, transformTracks, context.now));
+      const moved = checkedEntity(changeParent(child, parent, previous, frame, evaluator, transformTracks, context.now));
       next.set(child.id, moved);
       for (const track of childTracks) {
         const converted = convertParentPath(track, previousParent, frame);
@@ -111,6 +152,22 @@ export function createSceneState(limits, {
       return moved;
     });
     return { changed, animations };
+  }
+
+  async function placementContext(target, parent, signal) {
+    let targetParent;
+    if (target.relativeTo === 'entity') targetParent = reference(target.id).parent;
+    if (target.relativeTo === 'player') targetParent = { kind: 'reference', reference: 'player' };
+    return evaluation([parent, targetParent], signal);
+  }
+
+  async function prepareCreation(data, changes, signal) {
+    if (changes.parent) data.parent = canonicalParent(changes.parent);
+    if (changes.position && !Array.isArray(changes.position)) {
+      const context = await placementContext(changes.position, data.parent, signal);
+      const position = await resolve(changes.position, signal, context);
+      data.position = new Vector3().fromArray(position).applyMatrix4(invertFrame(frameFor(data.parent, context))).toArray();
+    }
   }
 
   async function commitHierarchy(next, counter, changed, deleted, signal, animations = []) {
@@ -132,15 +189,18 @@ export function createSceneState(limits, {
     const data = prepare(changes, {
       id: `object-${counter}`, type: 'group', position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: 1, visible: true,
     });
-    if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
-    const now = performance.now();
+    await prepareCreation(data, changes, signal);
+    const context = children.length ? await evaluation([data.parent], signal) : { now: performance.now() };
     if (!changes.position && children.length) {
-      const bounds = await groupBounds(children, objects, collections, child => world(child, now), meshBounds, signal);
-      data.position = bounds.getCenter(new Vector3()).toArray();
+      const bounds = await groupBounds(children, objects, collections, child => world(child, context), meshBounds, signal);
+      data.position = bounds.getCenter(new Vector3()).applyMatrix4(invertFrame(frameFor(data.parent, context))).toArray();
     }
     checkedEntity(data);
     const next = new Map(objects).set(data.id, data);
-    const { changed, animations } = placeChildren(next, children, data.id, entityMatrix(data, evaluator, [], now), now);
+    const parent = { kind: 'group', id: data.id, orientationInheritance: 'full' };
+    const { changed, animations } = children.length
+      ? placeChildren(next, children, parent, world(data, context, true, next), context)
+      : { changed: [], animations: [] };
     await commitHierarchy(next, counter, [data, ...changed], [], signal, animations);
     return data;
   });
@@ -150,32 +210,54 @@ export function createSceneState(limits, {
     return { group, children: childrenOf(group.id).map(child => child.id) };
   });
 
-  mutate(definitions.addChildren, async ({ group: value, children: values }, signal) => {
-    const group = groupReference(value);
+  mutate(definitions.addChildren, async ({ parent: input, children: values, localTransform }, signal) => {
+    const parent = canonicalParent(input);
     const children = selectChildren(values);
-    const now = performance.now();
     const next = new Map(objects);
-    const { changed, animations } = placeChildren(next, children, group.id, world(group, now), now);
+    for (const child of children) next.set(child.id, { ...child, parent });
+    checkHierarchy(next);
+    let changed, animations;
+    if (localTransform) {
+      changed = children.map(child => {
+        const updated = checkedEntity(prepare(localTransform, { ...child, parent }));
+        if ((typeof updated.scale === 'number') !== (child.type === 'group')) {
+          throw new OperationError('INVALID_PARAMETERS', 'The local scale must match the entity type.');
+        }
+        next.set(child.id, updated);
+        return updated;
+      });
+    } else {
+      const context = await evaluation([parent], signal);
+      ({ changed, animations } = placeChildren(next, children, parent, frameFor(parent, context), context));
+    }
     await commitHierarchy(next, nextId, changed, [], signal, animations);
-    return { id: group.id, children: changed.map(child => child.id) };
+    return changed;
   });
 
-  async function detach(group, children, deleteGroup, signal) {
+  async function detach(children, group, signal) {
     const next = new Map(objects);
-    const { changed, animations } = placeChildren(next, children, undefined, new Matrix4(), performance.now());
-    if (deleteGroup) next.delete(group.id);
-    await commitHierarchy(next, nextId, changed, deleteGroup ? [group.id] : [], signal, animations);
-    return { id: group.id, children: changed.map(child => child.id) };
+    const context = await evaluation(children.map(child => child.parent), signal);
+    const { changed, animations } = placeChildren(next, children, undefined, new Matrix4(), context);
+    if (group) next.delete(group.id);
+    await commitHierarchy(next, nextId, changed, group ? [group.id] : [], signal, animations);
+    return changed;
   }
 
-  mutate(definitions.removeChildren, ({ group: value, children }, signal) => {
-    const group = groupReference(value);
-    return detach(group, selectChildren(children, group.id), false, signal);
+  mutate(definitions.removeChildren, ({ parent, children }, signal) =>
+    detach(selectChildren(children, canonicalParent(parent)), undefined, signal));
+
+  mutate(definitions.updateParent, async ({ id, orientationInheritance }, signal) => {
+    const child = reference(id);
+    if (!child.parent) throw new OperationError('INVALID_PARAMETERS', 'The entity has no parent.');
+    const updated = { ...child, parent: { ...child.parent, orientationInheritance } };
+    await commitHierarchy(new Map(objects).set(child.id, updated), nextId, [updated], [], signal);
+    return updated;
   });
 
-  mutate(definitions.ungroup, ({ group: value }, signal) => {
+  mutate(definitions.ungroup, async ({ group: value }, signal) => {
     const group = groupReference(value);
-    return detach(group, childrenOf(group.id), true, signal);
+    const children = await detach(childrenOf(group.id), group, signal);
+    return { id: group.id, children: children.map(child => child.id) };
   });
 
   mutate(definitions.deleteGroup, async ({ group: value }, signal) => {
@@ -209,21 +291,33 @@ export function createSceneState(limits, {
     return collection;
   }
 
-  async function resolve(target, signal) {
+  async function resolve(target, signal, sampledContext) {
     const offset = new Vector3().fromArray(target.offset);
+    if (target.relativeTo === 'entity') {
+      const entity = reference(target.id);
+      const context = sampledContext ?? await evaluation([entity.parent], signal);
+      const matrix = world(entity, context);
+      const pivot = new Vector3().fromArray(entity.pivot ?? [0, 0, 0]).applyMatrix4(matrix);
+      return offset.applyQuaternion(orthogonalTransform(matrix).rotation).add(pivot).toArray();
+    }
+    if (target.relativeTo === 'player') {
+      const parent = { kind: 'reference', reference: 'player', orientationInheritance: 'full' };
+      const context = sampledContext ?? await evaluation([parent], signal);
+      return offset.applyMatrix4(frameFor(parent, context)).toArray();
+    }
     const operation = target.relativeTo === 'markedPosition' ? markOperation : poseOperation;
     const reply = await queryViewer(operation.name, {}, signal);
     if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
     if (invalid(reply.result, operation.response)) {
       throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid tracking data.');
     }
-    const reference = operation === markOperation ? reply.result : reply.result[target.relativeTo];
-    if (!reference.available) {
+    const pose = operation === markOperation ? reply.result : reply.result[target.relativeTo];
+    if (!pose.available) {
       if (operation === markOperation) throw new OperationError('MARK_UNAVAILABLE', 'No spatial mark has been confirmed.');
       throw new OperationError('TRACKING_UNAVAILABLE', `${target.relativeTo} tracking is unavailable.`);
     }
-    if (reference.orientation) offset.applyQuaternion(new Quaternion().fromArray(reference.orientation));
-    const result = offset.add(new Vector3().fromArray(reference.position)).toArray();
+    if (pose.orientation) offset.applyQuaternion(new Quaternion().fromArray(pose.orientation));
+    const result = offset.add(new Vector3().fromArray(pose.position)).toArray();
     if (!result.every(Number.isFinite)) throw new OperationError('INVALID_PARAMETERS', 'Resolved position must be finite.');
     return result;
   }
@@ -267,10 +361,9 @@ export function createSceneState(limits, {
 
   registerAnimationOperations({
     registry, mutate, lookup: reference, resolve,
-    parentFrame(object, now) {
-      const parent = objects.get(object.parentId);
-      if (!parent) return null;
-      const matrix = world(parent, now);
+    async parentFrame(object, signal) {
+      if (!object.parent) return null;
+      const matrix = frameFor(object.parent, await evaluation([object.parent], signal));
       return { inverse: invertFrame(matrix), rotation: orthogonalTransform(matrix).rotation };
     },
     getTracks: () => tracks,
@@ -280,19 +373,25 @@ export function createSceneState(limits, {
       tracks = next;
       publish({ type: 'scene.playback', tracks: upsert.map(({ id, playback }) => ({ id, playback })) });
     },
-    transform(object, now) {
-      const parentWorld = object.parentId ? world(lookup(object.parentId), now) : undefined;
-      evaluator.evaluate(object, tracksFor(object.id), now, parentWorld);
+    async transform(object, signal) {
+      const context = await evaluation([object.parent], signal, true);
       const { id, pivot = [0, 0, 0], position, rotation, scale } = object;
+      const authored = { position, rotation, scale };
+      const reference = referenceParent(object.parent);
+      const pose = reference && context.snapshot?.[reference];
+      const tracking = reference ? { reference, status: pose?.status ?? 'unavailable', sampledAt: pose?.sampledAt ?? null } : undefined;
+      if (tracking?.status === 'unavailable') return { id, pivot, authored, evaluated: null, world: null, tracking };
+      const parentWorld = frameFor(object.parent, context);
+      evaluator.evaluate(object, tracksFor(object.id), context.now, parentWorld);
       const evaluated = {
         position: evaluator.position.toArray(), rotation: evaluator.rotation.toArray(),
         scale: object.type === 'group' ? evaluator.scale.x : evaluator.scale.toArray(),
       };
       const describeWorld = animated => {
-        const matrix = world(object, now, animated);
+        const matrix = world(object, context, animated);
         return { matrix: matrix.toArray(), position: new Vector3().fromArray(pivot).applyMatrix4(matrix).toArray() };
       };
-      return { id, pivot, authored: { position, rotation, scale }, evaluated,
+      return { id, pivot, authored, evaluated, ...(tracking ? { tracking } : {}),
         world: { authored: describeWorld(false), evaluated: describeWorld(true) },
       };
     },
@@ -310,7 +409,7 @@ export function createSceneState(limits, {
       material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 }, visible: true,
     });
     await validateAssets(data);
-    if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
+    await prepareCreation(data, changes, signal);
     let nextCollections = collections;
     let binary;
     if (type === 'instanced') {
@@ -323,6 +422,7 @@ export function createSceneState(limits, {
       nextCollections = new Map(collections).set(data.id, collection);
       if (count) binary = packInstances(collection.rows);
     }
+    checkedEntity(data);
     await commit(new Map(objects).set(data.id, data), counter, { type: 'scene.upsert', object: data },
       signal, nextCollections, binary);
     return data;
@@ -455,15 +555,19 @@ export function createSceneState(limits, {
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     }
     if (data.type !== 'group') await validateAssets(data, previous);
-    if (changes.position && !Array.isArray(changes.position)) data.position = await resolve(changes.position, signal);
-    if (changes.position && positionSpace === 'world' && data.parentId) {
-      const parentWorld = world(lookup(data.parentId), performance.now());
-      data.position = new Vector3().fromArray(data.position).applyMatrix4(invertFrame(parentWorld)).toArray();
+    if (changes.position && positionSpace === 'world') {
+      const context = await placementContext(changes.position, data.parent, signal);
+      if (!Array.isArray(changes.position)) data.position = await resolve(changes.position, signal, context);
+      if (data.parent) {
+        const parentWorld = frameFor(data.parent, context);
+        data.position = new Vector3().fromArray(data.position).applyMatrix4(invertFrame(parentWorld)).toArray();
+      }
     }
     if (changes.pivot && changes.position === undefined) {
-      const now = performance.now();
-      const parentWorld = data.parentId ? world(lookup(data.parentId), now) : undefined;
-      evaluator.evaluate(data, tracksFor(id), now, parentWorld);
+      const tracks = tracksFor(id);
+      const context = tracks.some(track => track.path) ? await evaluation([data.parent], signal) : { now: performance.now() };
+      const parentWorld = tracks.some(track => track.path) ? frameFor(data.parent, context) : undefined;
+      evaluator.evaluate(data, tracks, context.now, parentWorld);
       data.position = new Vector3().fromArray(changes.pivot)
         .sub(new Vector3().fromArray(previous.pivot ?? [0, 0, 0]))
         .multiply(evaluator.scale).applyQuaternion(evaluator.rotation)

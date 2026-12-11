@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createParentFrame } from './parenting.js';
 import { createTransformEvaluator } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
@@ -10,7 +11,7 @@ import { primitive } from './primitive.js';
 
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 
-export function createSceneRenderer(scene) {
+export function createSceneRenderer(scene, referenceFrames = new Map()) {
   const managed = new Map();
   const errors = new Map();
   const textures = createTextureCache();
@@ -20,6 +21,7 @@ export function createSceneRenderer(scene) {
   const animations = new Map();
   const byTarget = new Map();
   let clockOffset = 0;
+  let animationTime = 0;
 
   function applyTransform(mesh, data, tracks, now, parentWorld) {
     evaluator.evaluate(data, tracks, now, parentWorld);
@@ -31,24 +33,49 @@ export function createSceneRenderer(scene) {
   const noTracks = [];
   const evaluated = new Set();
   const worldPaths = new Set();
+  const framed = new Set();
+  const effectiveFrame = createParentFrame();
+  const headings = new Map();
+
   function evaluateEntry(id, now) {
     if (evaluated.has(id)) return;
-    evaluated.add(id);
     const entry = managed.get(id);
     if (!entry) return;
-    const { mesh, data } = entry;
-    const parent = managed.get(data.parentId);
-    if (parent) {
-      evaluateEntry(data.parentId, now);
-      if (worldPaths.has(id)) parent.mesh.updateWorldMatrix(true, false);
+    evaluated.add(id);
+    const { mesh, data, frame } = entry;
+    const relationship = data.parent;
+    const parent = relationship?.kind === 'group' ? managed.get(relationship.id) : undefined;
+    if (parent) evaluateEntry(relationship.id, now);
+    if (frame) {
+      if (parent) {
+        parent.mesh.updateWorldMatrix(true, false);
+        effectiveFrame(parent.mesh.matrixWorld, relationship.orientationInheritance,
+          parent.heading, frame.matrix, parent.data.pivot);
+      } else {
+        const reference = referenceFrames.get(relationship.reference);
+        frame.visible = reference !== undefined && reference.status !== 'unavailable';
+        if (frame.visible) {
+          if (relationship.orientationInheritance === 'yaw') frame.matrix.copy(reference.yawMatrix);
+          else if (relationship.orientationInheritance === 'none') {
+            frame.matrix.identity().copyPosition(reference.matrix);
+          } else frame.matrix.copy(reference.matrix);
+        }
+      }
+      frame.matrixWorldNeedsUpdate = true;
     }
+    entry.visible = mesh.visible && (parent ? parent.visible : !relationship || frame?.visible === true);
+    if (frame && parent) frame.visible = parent.visible;
+    const parentNode = frame ?? parent?.mesh;
+    if (worldPaths.has(id)) parentNode?.updateWorldMatrix(true, false);
     const tracks = byTarget.get(id);
-    if (tracks) applyTransform(mesh, data, tracks, now, parent?.mesh.matrixWorld);
+    if (tracks) applyTransform(mesh, data, tracks, now, parentNode?.matrixWorld);
   }
 
   function tick() {
     const now = performance.now() + clockOffset;
+    animationTime = now;
     evaluated.clear();
+    for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
   }
 
@@ -112,6 +139,9 @@ export function createSceneRenderer(scene) {
     if (!entry) return;
     const { mesh, texture, geometryAsset } = entry;
     mesh.removeFromParent();
+    entry.frame?.removeFromParent();
+    framed.delete(id);
+    headings.delete(id);
     managed.delete(id);
     if (entry.data.type === 'group') return;
     if (mesh.isInstancedMesh) mesh.dispose();
@@ -125,7 +155,7 @@ export function createSceneRenderer(scene) {
     let entry = managed.get(data.id);
     if (data.type === 'group') {
       if (!entry) {
-        entry = { mesh: new THREE.Group() };
+        entry = { mesh: new THREE.Group(), heading: {} };
         managed.set(data.id, entry);
       }
       entry.data = data;
@@ -223,8 +253,25 @@ export function createSceneRenderer(scene) {
   function attach(id) {
     const entry = managed.get(id);
     if (!entry) return;
-    const parent = entry.data.parentId ? managed.get(entry.data.parentId)?.mesh : scene;
-    if (parent && entry.mesh.parent !== parent) parent.add(entry.mesh);
+    const relationship = entry.data.parent;
+    const group = relationship?.kind === 'group' ? managed.get(relationship.id) : undefined;
+    if (relationship && (!group || relationship.orientationInheritance !== 'full')) {
+      if (!entry.frame) {
+        entry.frame = new THREE.Group();
+        entry.frame.matrixAutoUpdate = false;
+        entry.frame.visible = false;
+        scene.add(entry.frame);
+      }
+      if (group && relationship.orientationInheritance === 'yaw') headings.set(relationship.id, group.heading);
+      framed.add(id);
+      if (entry.mesh.parent !== entry.frame) entry.frame.add(entry.mesh);
+    } else {
+      entry.frame?.removeFromParent();
+      entry.frame = undefined;
+      framed.delete(id);
+      const target = group?.mesh ?? scene;
+      if (entry.mesh.parent !== target) target.add(entry.mesh);
+    }
   }
 
   async function render(message, signal) {
@@ -300,5 +347,12 @@ export function createSceneRenderer(scene) {
     tick();
     return errors.size;
   }
-  return Object.assign(render, { tick, setClockOffset: offset => { clockOffset = offset; } });
+  return Object.assign(render, {
+    tick,
+    parentFrameSnapshot: () => ({
+      animationTime,
+      groupHeadings: [...headings].map(([id, heading]) => ({ id, angle: heading.angle ?? 0 })),
+    }),
+    setClockOffset: offset => { clockOffset = offset; },
+  });
 }

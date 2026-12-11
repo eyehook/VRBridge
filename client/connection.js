@@ -1,3 +1,4 @@
+import { parentSnapshotOperation } from './api-schema.js';
 import { failure } from './protocol.js';
 
 export function connectApplication({ version, registry, renderScene, onStatus }) {
@@ -77,7 +78,7 @@ export function connectApplication({ version, registry, renderScene, onStatus })
       active.set(requestId, controller);
       const timer = setTimeout(() => controller.abort(), command.timeoutMs);
       try {
-        if (command.operation === 'diagnostics.capture') await sceneQueue;
+        if (command.operation === 'diagnostics.capture' || command.operation === parentSnapshotOperation.name) await sceneQueue;
         const result = await registry.dispatch(command, controller.signal);
         if (!controller.signal.aborted && socket.readyState === WebSocket.OPEN) {
           let payload;

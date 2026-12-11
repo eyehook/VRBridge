@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describeOperation, invalid } from '../client/operations.js';
-import { captureOperation, markOperation, poseOperation } from '../client/api-schema.js';
+import { captureOperation, markOperation, parentSnapshotOperation, poseOperation } from '../client/api-schema.js';
 import { failure } from '../client/protocol.js';
 import { meshListOperation, listMeshes } from './meshes.js';
 import { statusOperation } from './screenshots.js';
@@ -8,7 +8,7 @@ import { listOperation, listTextures, uploadOperation, uploadTexture } from './t
 
 export function createApi(scene, screenshots) {
   const operations = [
-    describeOperation, ...scene.operations, poseOperation, markOperation,
+    describeOperation, ...scene.operations, poseOperation, markOperation, parentSnapshotOperation,
     captureOperation, statusOperation, uploadOperation, listOperation, meshListOperation,
   ];
   const sceneNames = new Set(scene.operations.map(({ name }) => name));
