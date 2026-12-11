@@ -361,6 +361,14 @@ export function createParticleRenderer(anchor) {
 
   return {
     configure, tick,
+    control(action) {
+      if (action === 'reset') clear(false);
+      else {
+        paused = action === 'pause';
+        history = wasEmitting = false;
+        lastFrame = undefined;
+      }
+    },
     interrupt() { history = false; },
     playback(state, freshSession = false) {
       if (freshSession || revision !== state.revision) clear(freshSession && config.enabled && config.prewarm);

@@ -7,6 +7,7 @@ import { connectApplication } from './connection.js';
 import { createTranscriptPanel, placeTranscript, pollTranscript } from './transcript.js';
 import { createLocomotion } from './locomotion.js';
 import { createHandMarkers } from './hand-markers.js';
+import { createControllerInput } from './controller-input.js';
 import { createSpatialMark } from './spatial-mark.js';
 import { registerScreenshot } from './screenshot.js';
 
@@ -85,13 +86,18 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 let lastFrame;
-let bPressed = false;
-renderer.xr.addEventListener('sessionstart', () => { transcriptAnchor.visible = false; });
+const controllerInput = createControllerInput(registry, () => {
+  if (transcriptOpen) toggleTranscript();
+  spatialMark.cancel();
+}, events => renderScene.controllerEvents(events));
+renderer.xr.addEventListener('sessionstart', () => {
+  controllerInput.reset();
+  transcriptAnchor.visible = false;
+});
 renderer.xr.addEventListener('sessionend', () => {
   if (transcriptOpen) toggleTranscript();
-  bPressed = false;
+  controllerInput.reset();
   updateHandMarkers();
-  spatialMark.endSession();
   lastFrame = undefined;
   rig.position.set(0, 0, 0);
   rig.quaternion.identity();
@@ -101,23 +107,13 @@ renderer.xr.addEventListener('sessionend', () => {
 });
 resize();
 
-function updateXR(frame, reference, head, dt) {
-  let left;
-  let right;
-  for (const input of frame.session.inputSources) {
-    if (input.gamepad?.mapping !== 'xr-standard') continue;
-    if (input.handedness === 'left') left = input.gamepad;
-    if (input.handedness === 'right') right = input;
-  }
-  const pressed = right?.gamepad.buttons[5]?.pressed === true;
-  if (pressed && !bPressed) toggleTranscript();
-  bPressed = pressed;
+function updateXR(frame, reference, head, dt, { left, right }) {
   const x = left?.axes[2] ?? 0;
   const y = left?.axes[3] ?? 0;
   const turn = right?.gamepad.axes[2] ?? 0;
   if (!transcriptOpen) updateHandMarkers(frame, reference);
-  if (transcriptOpen ? transcriptAnchor.visible : !x && !y && !turn) return right;
-  if (!head) return right;
+  if (transcriptOpen ? transcriptAnchor.visible : !x && !y && !turn) return;
+  if (!head) return;
 
   if (transcriptOpen) {
     placeTranscript(transcriptAnchor, head, rig);
@@ -127,11 +123,11 @@ function updateXR(frame, reference, head, dt) {
     move(head, x, y, turn, dt);
     ground.position.set(Math.round(rig.position.x), 0, Math.round(rig.position.z));
   }
-  return right;
 }
 
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
 const renderScene = createSceneRenderer(scene, parentTracking.frames);
+renderScene.registerBehaviors(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
 let trackedReference;
 renderer.xr.addEventListener('sessionstart', () => renderScene.interruptParticles());
@@ -141,6 +137,7 @@ renderer.xr.addEventListener('sessionend', () => {
   renderScene.interruptParticles();
 });
 renderer.setAnimationLoop((time, frame) => {
+  let controllerEvents;
   if (frame) {
     const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
     lastFrame = time;
@@ -152,9 +149,12 @@ renderer.setAnimationLoop((time, frame) => {
       renderScene.interruptParticles();
     }
     const viewer = reference && frame.getViewerPose(reference);
-    const right = updateXR(frame, reference, viewer?.transform, dt);
+    const input = controllerInput.sample(frame.session.inputSources);
+    controllerEvents = input.events;
+    if (input.admin?.transcript) toggleTranscript();
+    updateXR(frame, reference, viewer?.transform, dt, input);
     parentTracking.update(frame, reference, viewer);
-    spatialMark.update(frame, reference, right, transcriptOpen);
+    if (input.admin) spatialMark.update(frame, reference, input.right, input.admin, transcriptOpen);
   } else if (transcriptOpen) {
     if (!transcriptAnchor.visible) {
       transcriptAnchor.position.copy(desktopCamera.position);
@@ -164,7 +164,7 @@ renderer.setAnimationLoop((time, frame) => {
     transcript.mesh.scale.setScalar(Math.min(1, desktopCamera.aspect / 0.95));
   }
   if (!frame) parentTracking.update();
-  renderScene.tick();
+  renderScene.tick(undefined, controllerEvents);
   renderer.render(transcriptOpen ? transcriptScene : scene, frame ? xrCamera : desktopCamera);
 });
 

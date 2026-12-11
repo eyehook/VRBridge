@@ -1,4 +1,5 @@
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
+import { behaviorCollections } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -29,7 +30,7 @@ export async function openSceneStorage() {
       throw error;
     }
     try {
-      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, animations = [] } = JSON.parse(bytes);
+      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, animations = [], behaviors = {} } = JSON.parse(bytes);
       if (format !== 5 || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
@@ -84,13 +85,19 @@ export async function openSceneStorage() {
         collections.set(id, collection);
         assets.set(id, { ...asset, collection });
       }
-      return { nextId, objects, collections, animations };
+      for (const [kind, { list }] of Object.entries(behaviorCollections)) {
+        const rows = behaviors[kind] ?? [];
+        if (invalid(rows, list) || new Set(rows.map(({ id }) => id)).size !== rows.length) {
+          throw new Error('Invalid saved behavior definitions.');
+        }
+      }
+      return { nextId, objects, collections, animations, behaviors };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
   }
 
-  async function save({ objects, nextId, collections, animations }, signal) {
+  async function save({ objects, nextId, collections, animations, behaviors }, signal) {
     const temporary = join(sceneDirectory, `scene-${randomUUID()}.tmp`);
     const nextAssets = new Map();
     const staged = [];
@@ -116,7 +123,7 @@ export async function openSceneStorage() {
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 5, objects, nextId, instanceAssets, scatterRecipes, ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 5, objects, nextId, instanceAssets, scatterRecipes, ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

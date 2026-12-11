@@ -2,7 +2,8 @@ import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
-import { createTransformEvaluator } from './animation.js';
+import { createBehaviorRuntime } from './behavior.js';
+import { controlPlayback, createTransformEvaluator } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -26,6 +27,61 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
   const byTarget = new Map();
   let clockOffset = 0;
   let animationTime = 0;
+
+  const visibility = new Map();
+  const emission = new Map();
+  const runtimePlayback = new Map();
+  const authoredPlayback = new Map();
+  const authoredParticlePlayback = new Map();
+  const pivotPoint = new THREE.Vector3();
+  const zeroPivot = [0, 0, 0];
+  const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
+
+  function resolveBehaviorAnchor(anchor) {
+    if (anchor.kind === 'reference') {
+      const frame = referenceFrames.get(anchor.reference);
+      return frame?.status === 'current' ? frame.matrix : null;
+    }
+    const entry = managed.get(anchor.id);
+    if (!entry) return null;
+    evaluateEntry(anchor.id, animationTime);
+    if (entry.trackingStatus !== 'current') return null;
+    entry.mesh.updateWorldMatrix(true, false);
+    entry.behaviorFrame ??= new THREE.Matrix4();
+    const matrix = entry.mesh.matrixWorld;
+    return entry.behaviorFrame.copy(matrix).setPosition(
+      pivotPoint.fromArray(entry.data.pivot ?? zeroPivot).applyMatrix4(matrix),
+    );
+  }
+
+  function applyAction({ type, target, value, time }) {
+    const [kind, operation] = type.split('.');
+    if (kind === 'animation') {
+      const track = animations.get(target);
+      if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'The target animation is unavailable.');
+      if (operation === 'seek' && time > track.duration) {
+        throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
+      }
+      const next = controlPlayback(track, operation, performance.now() + clockOffset, time);
+      runtimePlayback.set(target, next.playback);
+      animations.set(target, next);
+      indexAnimations();
+      return;
+    }
+    const entry = managed.get(target);
+    if (!entry || (kind === 'particles' && !entry.particles)) {
+      throw new OperationError('OBJECT_NOT_FOUND', 'The action target is unavailable or has the wrong type.');
+    }
+    if (kind === 'entity') {
+      visibility.set(target, value);
+      entry.mesh.visible = value;
+    } else if (operation === 'setEnabled') {
+      emission.set(target, value);
+      entry.particles.configure({ ...entry.data.particles, enabled: value });
+    } else {
+      entry.particles.control(operation);
+    }
+  }
 
   function applyTransform(mesh, data, tracks, now, parentWorld) {
     evaluator.evaluate(data, tracks, now, parentWorld);
@@ -86,8 +142,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     return now;
   }
 
-  function tick(frameTime = performance.now()) {
+  function tick(frameTime = performance.now(), controllerEvents = []) {
     const now = tickSceneOnly(frameTime);
+    // Re-evaluate if a fired action changed transforms or visibility.
+    if (behavior.evaluate(controllerEvents, true)) tickSceneOnly(frameTime);
     for (const [id, entry] of emitters) {
       evaluateEntry(id, now);
       const status = entry.trackingStatus;
@@ -110,6 +168,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
       const entry = managed.get(id);
       if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
     }
+  }
+
+  function forgetAnimation(id) {
+    animations.delete(id);
+    authoredPlayback.delete(id);
+    runtimePlayback.delete(id);
   }
 
   function storeAnimation(track) {
@@ -182,7 +246,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         managed.set(data.id, entry);
         emitters.set(data.id, entry);
       }
-      entry.particles.configure(data.particles);
+      entry.particles.configure(emission.has(data.id) ? { ...data.particles, enabled: emission.get(data.id) } : data.particles);
       entry.data = data;
       entry.mesh.name = data.name ?? '';
       entry.mesh.visible = data.visible;
@@ -318,6 +382,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     }
   }
 
+  function restoreOverrides(id) {
+    const entry = managed.get(id);
+    if (!entry) return;
+    if (visibility.has(id)) entry.mesh.visible = visibility.get(id);
+  }
+
   async function render(message, signal) {
     signal?.throwIfAborted();
     switch (message.type) {
@@ -325,37 +395,74 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         const freshSession = message.particleSession !== particleSession;
         particleSession = message.particleSession;
         interruptParticles();
+        if (freshSession) {
+          visibility.clear();
+          emission.clear();
+          runtimePlayback.clear();
+          authoredPlayback.clear();
+          authoredParticlePlayback.clear();
+        }
         animations.clear();
-        for (const track of message.animations ?? []) animations.set(track.id, track);
+        for (const track of message.animations ?? []) {
+          if (authoredPlayback.get(track.id) !== JSON.stringify(track)) runtimePlayback.delete(track.id);
+          authoredPlayback.set(track.id, JSON.stringify(track));
+          animations.set(track.id, runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
+        }
+        for (const id of runtimePlayback.keys()) if (!animations.has(id)) runtimePlayback.delete(id);
+        for (const id of authoredPlayback.keys()) if (!animations.has(id)) authoredPlayback.delete(id);
         indexAnimations();
         const ids = new Set(message.objects.map(({ id }) => id));
         for (const id of new Set([...managed.keys(), ...errors.keys()])) {
-          if (!ids.has(id)) remove(id);
+          if (!ids.has(id)) {
+            visibility.delete(id);
+            emission.delete(id);
+            authoredParticlePlayback.delete(id);
+            remove(id);
+          }
         }
         for (const object of message.objects) {
           if (signal?.aborted) return;
+          const previous = managed.get(object.id)?.data;
+          if (previous?.visible !== object.visible) visibility.delete(object.id);
+          if (previous?.particles?.enabled !== object.particles?.enabled) emission.delete(object.id);
           await upsert(object, signal);
+          restoreOverrides(object.id);
           resetInstances(object.id);
         }
         const states = new Map((message.particlePlayback ?? []).map(state => [state.id, state]));
         for (const object of message.objects) {
           attach(object.id);
           const entry = emitters.get(object.id);
-          entry?.particles.playback(states.get(object.id) ?? { paused: false, revision: 0 }, freshSession);
+          if (!entry) continue;
+          const authored = states.get(object.id) ?? { paused: false, revision: 0 };
+          const signature = JSON.stringify(authored);
+          if (authoredParticlePlayback.get(object.id) !== signature) entry.particles.playback(authored, freshSession);
+          authoredParticlePlayback.set(object.id, signature);
         }
+        behavior.sync(message.behaviors, freshSession);
         break;
       }
+      case 'scene.behaviors':
+        behavior.sync(message.behaviors, false, message.edited);
+        break;
       case 'scene.particlePlayback':
+        authoredParticlePlayback.set(message.playback.id, JSON.stringify(message.playback));
         emitters.get(message.playback.id)?.particles.playback(message.playback);
         break;
       case 'scene.hierarchy':
         interruptParticles();
         for (const id of message.deleted) {
+          visibility.delete(id);
+          emission.delete(id);
+          authoredParticlePlayback.delete(id);
           remove(id);
-          for (const track of byTarget.get(id) ?? noTracks) animations.delete(track.id);
+          for (const track of byTarget.get(id) ?? noTracks) forgetAnimation(track.id);
           byTarget.delete(id);
         }
-        for (const track of message.animations ?? []) animations.set(track.id, track);
+        for (const track of message.animations ?? []) {
+          authoredPlayback.set(track.id, JSON.stringify(track));
+          storeAnimation(runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
+        }
         if (message.animations?.length) indexAnimations();
         for (const object of message.objects) {
           const entry = managed.get(object.id);
@@ -364,11 +471,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
             applyTransform(entry.mesh, object, byTarget.get(object.id) ?? noTracks, performance.now() + clockOffset);
           } else await upsert(object, signal);
         }
-        for (const object of message.objects) attach(object.id);
+        for (const object of message.objects) {
+          attach(object.id);
+          restoreOverrides(object.id);
+        }
         break;
       case 'scene.upsert':
         if (message.object.type === 'group' || message.object.type === 'particleEmitter') interruptParticles();
+        if (message.behaviorProperties?.visible) visibility.delete(message.object.id);
+        if (message.behaviorProperties?.emission) emission.delete(message.object.id);
         await upsert(message.object, signal);
+        restoreOverrides(message.object.id);
         if (signal?.aborted) break;
         attach(message.object.id);
         if (message.resetInstances) resetInstances(message.object.id);
@@ -381,22 +494,40 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         interruptParticles();
         for (const { id, playback } of message.tracks) {
           const track = animations.get(id);
-          if (track) animations.set(id, { ...track, playback });
+          if (track) {
+            runtimePlayback.delete(id);
+            const next = { ...track, playback };
+            authoredPlayback.set(id, JSON.stringify(next));
+            animations.set(id, next);
+          }
         }
         indexAnimations();
         break;
       case 'scene.animations':
         interruptParticles();
-        for (const id of message.deleted) animations.delete(id);
-        for (const track of message.upsert) storeAnimation(track);
+        for (const id of message.deleted) forgetAnimation(id);
+        for (const track of message.upsert) {
+          runtimePlayback.delete(track.id);
+          authoredPlayback.set(track.id, JSON.stringify(track));
+          storeAnimation(track);
+        }
         indexAnimations();
         break;
       case 'scene.delete':
+        visibility.delete(message.id);
+        emission.delete(message.id);
+        authoredParticlePlayback.delete(message.id);
         remove(message.id);
-        for (const track of byTarget.get(message.id) ?? noTracks) animations.delete(track.id);
+        for (const track of byTarget.get(message.id) ?? noTracks) forgetAnimation(track.id);
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        behavior.sync({}, true);
+        visibility.clear();
+        emission.clear();
+        runtimePlayback.clear();
+        authoredPlayback.clear();
+        authoredParticlePlayback.clear();
         for (const id of managed.keys()) remove(id);
         errors.clear();
         animations.clear();
@@ -408,6 +539,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
   }
   return Object.assign(render, {
     tick, interruptParticles,
+    registerBehaviors: behavior.register,
+    controllerEvents: events => behavior.evaluate(events, false),
     particleStats(id) {
       const entry = emitters.get(id);
       if (!entry) throw new OperationError('OBJECT_NOT_FOUND', 'No particle emitter has that ID in the viewer.');

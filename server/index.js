@@ -48,7 +48,7 @@ const finishMigration = await migrateSceneAssets();
 const scene = await openScene(limits, transport);
 await finishMigration();
 const screenshots = createScreenshots(transport);
-const execute = createApi(scene, screenshots);
+const execute = createApi(scene, screenshots, transport.execute);
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];

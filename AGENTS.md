@@ -31,11 +31,19 @@ Use `scene.list` to identify managed objects when IDs are uncertain. Match by na
 
 Positions are meters in the active application world, with Y up and initial forward along negative Z. Rotations are unit quaternions in `[x,y,z,w]` order. For placement at a controller, use `{"relativeTo":"leftController","offset":[0,0,0]}` as the position. For one meter in front of the headset, use `{"relativeTo":"headset","offset":[0,0,-1]}`. An immersive session supplies the tracked devices through `player.getPose`. Use the compatibility `GET /pose` when asked for the current headset pose alone. [API.md](API.md) documents the operations and diagnostic shortcuts.
 
-In VR, press right-controller **A** to enter Spatial Mark Mode. Aim the target ray at world Y = 0 and press the right trigger to lock X and Z. Aim along the vertical guide to adjust Y, then release and press the trigger again to confirm the green mark. Hold the right grip to snap the adjustable coordinates to the world-aligned 0.25 m grid. Release grip for continuous placement. Press **A** during either phase to cancel and restore the previous mark.
+For a controller mode change, call `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}`. Use `input.getMode` to check the current mode. Each immersive session starts in Default.
+
+In Admin mode, press right-controller **A** to enter Spatial Mark Mode. Aim the target ray at world Y = 0 and press the right trigger to lock X and Z. Aim along the vertical guide to adjust Y, then release and press the trigger again to confirm the green mark. Hold the right grip to snap the adjustable coordinates to the world-aligned 0.25 m grid. Release grip for continuous placement. Press **A** during either phase to cancel and restore the previous mark.
 
 For “Where is the mark?”, call `player.getMarkedPosition` without params. Read `available` and `position` from the result. It returns the confirmed world position while a replacement is in progress. For “Create a red sphere at the mark,” “Move the blue box to the mark,” or “Create a cube half a meter above the mark,” use `{"relativeTo":"markedPosition","offset":[0,0,0]}` directly in `scene.create` or `scene.update`. Use world offset `[0,0.5,0]` for the cube. Query coordinates when needed for a calculation, such as deriving the height and center for “Create a cylinder extending from the ground to the mark.”
 
 Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.
+
+## Scene triggers and actions
+
+Use `volume.create` for a detection volume and `trigger.create` to bind an event to an ordered action list. Anchor a volume to an empty managed group when it needs independent placement or animation. Use current evaluated world poses for spatial tests. Use paired controller press and release triggers for held effects. Entering Admin or losing a controller releases outstanding Default-mode presses.
+
+Trigger definitions and authored initial settings save automatically. Use `trigger.inspect` for viewer state and `action.execute` to test an action. Action effects are temporary. Use ordinary authored operations when a change should survive reload. See [scene triggers and actions](API.md#scene-triggers-and-actions).
 
 ## Object grouping
 

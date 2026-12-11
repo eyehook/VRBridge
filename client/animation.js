@@ -82,3 +82,16 @@ export function createTransformEvaluator() {
     },
   };
 }
+
+export function controlPlayback(track, operation, now, time) {
+  const { phase, status } = playbackAt(track, now);
+  const anchor = (nextPhase, nextStatus) => ({
+    ...track, playback: { phase: nextPhase, status: nextStatus, anchor: now, speed: track.speed },
+  });
+  switch (operation) {
+    case 'pause': return anchor(phase, status === 'completed' ? status : 'paused');
+    case 'play': return anchor(status === 'completed' ? 0 : phase, 'playing');
+    case 'resume': return status === 'paused' ? anchor(phase, 'playing') : track;
+    case 'seek': return anchor(time, status === 'playing' ? status : 'paused');
+  }
+}

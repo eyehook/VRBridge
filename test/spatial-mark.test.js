@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Object3D, Quaternion, Scene, Vector3 } from 'three';
 import { createRegistry } from '../client/operations.js';
 import { createSceneState } from '../server/scene.js';
+import { createControllerInput } from '../client/controller-input.js';
 import { createSpatialMark } from '../client/spatial-mark.js';
 
 function setup() {
@@ -24,7 +25,9 @@ function setup() {
   const call = (operation, params = {}) =>
     operation.startsWith('scene.') ? state.execute(operation, params) : callViewer(operation, params);
   const buttons = Array.from({ length: 6 }, () => ({ pressed: false }));
-  const input = { gamepad: { buttons }, targetRayMode: 'tracked-pointer', targetRaySpace: {} };
+  const input = { handedness: 'right', gamepad: { buttons, mapping: 'xr-standard' }, targetRayMode: 'tracked-pointer', targetRaySpace: {} };
+  const controllerInput = createControllerInput(registry, mark.cancel);
+  const ready = callViewer('input.setMode', { mode: 'admin' }).then(() => controllerInput.sample([input]));
   const forward = new Vector3(0, 0, -1);
   function frame({ a = false, trigger = false, grip = false, tracked = true, aim = [0, -1, -1], height = 1 } = {}) {
     buttons[4].pressed = a;
@@ -37,13 +40,14 @@ function setup() {
     mark.update({ getPose: space => {
       assert.equal(space, input.targetRaySpace);
       return tracked ? { transform } : null;
-    } }, {}, input);
+    } }, {}, input, controllerInput.sample([input]).admin);
   }
-  return { call, frame, helpers: scene.children.slice(), endSession: mark.endSession };
+  return { ready, call, frame, helpers: scene.children.slice(), endSession: controllerInput.reset };
 }
 
 test('mark placement locks horizontal coordinates, snaps while held and requires distinct valid trigger edges', async () => {
-  const { call, frame, helpers } = setup();
+  const { ready, call, frame, helpers } = setup();
+  await ready;
   const [marker, ray, guide] = helpers;
   frame({ a: true, aim: [0, 1, -1] });
   assert.equal(marker.visible, false);
@@ -78,7 +82,8 @@ test('mark placement locks horizontal coordinates, snaps while held and requires
 });
 
 test('only confirmed marks are discoverable and usable for independent managed object placement', async () => {
-  const { call, frame, helpers, endSession } = setup();
+  const { ready, call, frame, helpers, endSession } = setup();
+  await ready;
   const [marker] = helpers;
   const position = { relativeTo: 'markedPosition', offset: [0, 0.5, 0] };
   const { operations } = (await call('api.describe')).result;

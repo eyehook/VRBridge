@@ -59,11 +59,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   await writeFile(transcriptPath, transcriptMessage('user', 'Hello') + '\n');
 
   let processHandle;
-  async function startBridge() {
+  async function startBridge(maxRequestBytes = 256) {
     processHandle = spawn(process.execPath, ['server/index.js'], {
       cwd: checkout,
       env: {
-        ...process.env, PORT: '0', VRBRIDGE_TIMEOUT_MS: '800', VRBRIDGE_MAX_REQUEST_BYTES: '256',
+        ...process.env, PORT: '0', VRBRIDGE_TIMEOUT_MS: '800', VRBRIDGE_MAX_REQUEST_BYTES: String(maxRequestBytes),
         VRBRIDGE_TRANSCRIPT_FILE: transcriptPath,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -245,7 +245,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'scene.getTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
-    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.capture', 'diagnostics.captureStatus',
+    'volume.create', 'volume.update', 'volume.get', 'volume.list', 'volume.delete',
+    'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'action.execute',
+    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus',
     'texture.upload', 'texture.list', 'mesh.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
@@ -296,12 +299,19 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const standby = new WebSocket(wsUrl, token, { origin: base });
   assert.match((await once(standby, 'error'))[0].message, /409/);
 
+  let inputMode = 'default';
   const commands = [];
   let interrupt;
   let waitForInterrupt = false;
   const interrupted = new Promise(resolve => { interrupt = resolve; });
   socket.on('message', data => {
     const message = JSON.parse(data);
+    if (message.operation === 'input.setMode' || message.operation === 'input.getMode') {
+      if (message.operation === 'input.setMode') inputMode = message.params.mode;
+      socket.send(JSON.stringify({
+        requestId: message.requestId, success: true, result: { mode: inputMode },
+      }));
+    }
     if (message.operation === 'player.getMarkedPosition') {
       commands.push(message);
       if (commands.length === 2) {
@@ -352,6 +362,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   });
   assert.equal(report.status, 200);
   assert.equal((await status(failedCapture.captureId)).status, 'failed');
+
+  assert.deepEqual((await call('input.getMode')).result, { mode: 'default' });
+  assert.deepEqual((await call('input.setMode', { mode: 'admin' })).result, { mode: 'admin' });
+  assert.deepEqual((await call('input.getMode')).result, { mode: 'admin' });
+  assert.equal((await call('input.setMode', { mode: 'other' })).error.code, 'INVALID_PARAMETERS');
 
   const echoed = await Promise.all([call('player.getMarkedPosition'), call('player.getMarkedPosition')]);
   assert.deepEqual(echoed.map(reply => reply.result.position), [[0, 0, 0], [1, 0, 0]]);
@@ -849,4 +864,70 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('particles.stats', { id: emitter.id })).result.submittedSlots, 0);
     assert.equal((await call('particles.resume', { id: emitter.id })).result.paused, false);
   });
+
+  await t.test('behavior definitions survive restart while browser actions stay temporary', async () => {
+    await stopBridge();
+    base = await startBridge(4096);
+    await call('scene.clear');
+    const { result: box } = await call('scene.create', { type: 'box' });
+    const { result: volume } = await call('volume.create', {
+      anchor: { kind: 'entity', id: box.id }, shape: { type: 'sphere', radius: 2 },
+    });
+    const { result: trigger } = await call('trigger.create', {
+      once: true,
+      source: { type: 'spatial', event: 'enter', volume: volume.id, target: {
+        anchor: { kind: 'reference', reference: 'headset' },
+      } },
+      actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
+    });
+    assert.ok(volume.id);
+    assert.ok(trigger.id);
+    assert.equal((await call('trigger.invoke', { id: trigger.id })).error.code, 'DISCONNECTED');
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual((await call('trigger.get', { id: trigger.id })).result, trigger);
+    assert.deepEqual((await call('volume.get', { id: volume.id })).result, volume);
+    for (const file of ['controller-input', 'behavior-schema', 'behavior', 'detection']) {
+      assert.equal((await fetch(base + '/' + file + '.js')).status, 200);
+    }
+
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const rendered = new Scene();
+    const render = createSceneRenderer(rendered);
+    const original = JSON.parse((await once(socket, 'message'))[0]);
+    await render(original);
+    const registry = createRegistry();
+    render.registerBehaviors(registry);
+    let sceneQueue = Promise.resolve();
+    socket.on('message', data => {
+      const message = JSON.parse(data);
+      sceneQueue = sceneQueue.then(async () => {
+        if (message.requestId) socket.send(JSON.stringify(await registry.dispatch(message)));
+        else await render(message);
+      });
+    });
+
+    const mesh = rendered.getObjectByProperty('isMesh', true);
+    assert.equal((await call('trigger.invoke', { id: trigger.id })).result.completed, 1);
+    assert.equal(mesh.visible, false);
+    assert.equal((await call('scene.get', { id: box.id })).result.visible, true);
+    assert.equal((await call('trigger.inspect', { id: trigger.id })).result.consumed, true);
+    await call('scene.update', { id: box.id, position: [1, 2, 3] });
+    await call('trigger.inspect', { id: trigger.id });
+    assert.equal(mesh.visible, false);
+    await call('scene.update', { id: box.id, visible: true });
+    await call('trigger.inspect', { id: trigger.id });
+    assert.equal(mesh.visible, true);
+    assert.deepEqual((await call('trigger.invoke', { id: trigger.id })).result, { fired: false });
+    await call('trigger.rearm', { id: trigger.id });
+    assert.equal((await call('trigger.invoke', { id: trigger.id })).result.completed, 1);
+    const fresh = new Scene();
+    await createSceneRenderer(fresh)(original);
+    assert.equal(fresh.getObjectByProperty('isMesh', true).visible, true);
+    await call('scene.clear');
+    assert.deepEqual((await call('trigger.list')).result, []);
+  });
+
 });

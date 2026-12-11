@@ -51,8 +51,6 @@ export function createSpatialMark(registry, scene, rig) {
   let lockedX = 0;
   let lockedZ = 0;
   let valid = false;
-  let aHeld = false;
-  let triggerHeld = false;
 
   function readPosition() {
     return confirmed?.toArray() ?? null;
@@ -72,17 +70,10 @@ export function createSpatialMark(registry, scene, rig) {
     guide.visible = false;
   }
 
-  function update(frame, reference, input, suspended = false) {
-    const buttons = input?.gamepad.buttons;
-    const aPressed = buttons?.[4]?.pressed ?? true;
-    const triggerPressed = buttons?.[0]?.pressed ?? true;
-    const enterOrCancel = aPressed && !aHeld && !!buttons?.[4];
-    const advance = triggerPressed && !triggerHeld && !!buttons?.[0];
-    aHeld = aPressed;
-    triggerHeld = triggerPressed;
+  function update(frame, reference, input, { mark, advanceMark, snapMark }, suspended = false) {
     valid = false;
 
-    if (!suspended && enterOrCancel) {
+    if (!suspended && mark) {
       if (mode !== NORMAL) {
         finish();
         return;
@@ -103,13 +94,12 @@ export function createSpatialMark(registry, scene, rig) {
     direction.set(0, 0, -1).applyQuaternion(pose.transform.orientation).transformDirection(rig.matrixWorld);
     if (!finite(origin) || !finite(direction)) return;
 
-    const snapping = buttons[1]?.pressed === true;
     endpoint.copy(origin).addScaledVector(direction, idleRayLength);
     if (mode === MARK_HORIZONTAL) {
       const distance = -origin.y / direction.y;
       if (Math.abs(direction.y) >= minGroundSlope && distance > 0 && Number.isFinite(distance)) {
         candidate.copy(origin).addScaledVector(direction, distance);
-        candidate.set(snapping ? snap(candidate.x) : candidate.x, 0, snapping ? snap(candidate.z) : candidate.z);
+        candidate.set(snapMark ? snap(candidate.x) : candidate.x, 0, snapMark ? snap(candidate.z) : candidate.z);
         valid = finite(candidate);
         if (valid) endpoint.copy(candidate);
       }
@@ -121,7 +111,7 @@ export function createSpatialMark(registry, scene, rig) {
         horizontalLengthSquared;
       if (horizontalLengthSquared >= minHorizontalLengthSquared && distance >= 0 && Number.isFinite(distance)) {
         const height = origin.y + distance * direction.y;
-        candidate.set(lockedX, snapping ? snap(height) : height, lockedZ);
+        candidate.set(lockedX, snapMark ? snap(height) : height, lockedZ);
         valid = finite(candidate);
         if (valid) endpoint.copy(origin).addScaledVector(direction, distance);
       }
@@ -130,7 +120,7 @@ export function createSpatialMark(registry, scene, rig) {
       preview.copy(candidate);
       marker.position.copy(preview);
     }
-    if (advance && valid) {
+    if (advanceMark && valid) {
       if (mode === MARK_VERTICAL) {
         confirmed = preview.clone();
         finish();
@@ -149,5 +139,5 @@ export function createSpatialMark(registry, scene, rig) {
     }
   }
 
-  return { readPosition, update, endSession: finish };
+  return { readPosition, update, cancel: finish };
 }

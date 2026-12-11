@@ -107,6 +107,55 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
 
+## Controller input modes
+
+Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes the transcript and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
+
+## Scene triggers and actions
+
+The bridge saves volume and trigger definitions with the rest of the scene. An ordered action list belongs to its trigger. The viewer evaluates triggers and executes actions locally. Action effects, cooldown progress, overlap history, and one-shot consumption exist only in the running viewer. Reloading the viewer restores authored defaults. `scene.clear` clears saved behaviors along with scene objects.
+
+Use `volume.create` with an anchor and a shape. The following example attaches a two-meter cone to a managed entity's evaluated pivot.
+
+```json
+{"anchor":{"kind":"entity","id":"object-1"},"shape":{"type":"cone","length":2,"halfAngle":30},"debug":true}
+```
+
+The cone starts at the anchor origin and extends along local negative Z. Its half-angle uses degrees. A sphere uses `radius`. A box uses `dimensions` in local X, Y, Z order. Sphere and box volumes are centered on the anchor. Debug outlines default to hidden. Use an empty group as an independently positioned, parented, or animated anchor. A volume can also anchor directly to `{"kind":"reference","reference":"headset"}`. Supported references are `player`, `headset`, `leftController`, and `rightController`.
+
+Use the returned volume ID in a spatial trigger.
+
+```json
+{
+  "name": "Alarm when the player enters",
+  "source": {
+    "type": "spatial",
+    "event": "enter",
+    "volume": "<volume ID>",
+    "target": {"anchor":{"kind":"reference","reference":"headset"}}
+  },
+  "actions": [{"type":"particles.setEnabled","target":"object-2","value":true}]
+}
+```
+
+- Spatial sources support `enter` and `exit`. The target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
+- The first valid sample establishes overlap. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make a pair inactive until it is valid again.
+- A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin or losing an input source sends releases for outstanding Default-mode presses. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
+- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Any trigger can be invoked manually, subject to enablement, one-shot consumption, and cooldown.
+- Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Same-frame triggers run in creation order. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
+
+| Action types | Target and additional fields |
+| --- | --- |
+| `animation.play`, `animation.pause`, `animation.resume`, `animation.seek` | Animation ID. Seek takes `time` in seconds. |
+| `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
+| `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
+| `entity.setVisible` | Managed object ID and boolean `value`. |
+| `trigger.setEnabled` | Trigger ID and boolean `value`. |
+
+An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
+
+Both `volume` and `trigger` support `create`, `get`, `list`, `update`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Update takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
+
 ## Object grouping
 
 A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, and a transform. Groups can contain meshes, instance collections, and other groups. Group scale is one positive number, applied equally to all three axes. Meshes and instance collections use three scale components.

@@ -244,5 +244,11 @@ export const markOperation = operation('player.getMarkedPosition', 'Read the con
       object({ available: { enum: [false] }, position: { type: 'null' } }, ['available', 'position']),
     ] });
 
+const inputMode = object({ mode: { enum: ['default', 'admin'] } }, ['mode']);
+export const inputModeOperations = [
+  operation('input.getMode', 'Read the active controller input mode.', object(), inputMode),
+  operation('input.setMode', 'Switch the active controller input mode.', inputMode, inputMode),
+];
+
 export const captureOperation = operation('diagnostics.capture', 'Start a PNG capture from the centered headset view or desktop camera.',
     object(), object({ captureId: { type: 'string' }, status: { enum: ['pending'] } }, ['captureId', 'status']));

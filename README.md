@@ -8,11 +8,13 @@ Install Node.js 22 or newer and run `npm ci` once. The launcher can also use the
 
 Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platform Tools on the Mac, and connect the headset with a USB data cable. Unlock the Quest and approve USB debugging. Run `./start.sh` or double-click `Start-VR.command`. Open the printed localhost URL in Quest Browser and choose **Enter VR**. ADB reverse forwards the port over USB, and browsers recognize localhost as a secure context for WebXR.
 
-Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. Press **B** on the right controller to open the transcript on an upright, floating panel against a black background. The panel stays where it opens as you move your head. Press **B** again to return. The floor grid marks one-meter squares.
+Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The floor grid marks one-meter squares.
+
+Each VR session starts in **Default**, with the right **A** and **B** buttons available for scene bindings. Ask Codex “Switch to Admin mode” to use the built-in controller tools, or “Switch to Default mode” to return. In **Admin**, press **B** on the right controller to open the transcript on an upright, floating panel against a black background. The panel stays where it opens as you move your head. Press **B** again to return. Switching back to Default closes the transcript and cancels any unfinished mark, preserving the last confirmed mark.
 
 ### Spatial Mark Mode
 
-1. Press **A** on the right controller. Aim its pointer at the floor to move the red wireframe cube along world Y = 0.
+1. In **Admin**, press **A** on the right controller. Aim its pointer at the floor to move the red wireframe cube along world Y = 0.
 2. Press the right trigger to lock X and Z. Aim along the vertical guide to adjust height, then release and press the trigger again to confirm. The cube turns green and the pointer and guide disappear.
 3. Hold the right grip in either phase to snap the adjustable coordinates to the world-aligned 0.25 m grid. Release it to resume continuous placement. Press **A** during either phase to cancel and restore the previous green mark.
 
@@ -23,6 +25,10 @@ For “Create a red sphere at the mark,” “Move the blue box to the mark,” 
 For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop transcript preview. Tracked poses and device-relative placement require an immersive session.
 
 Reload the page to pick up browser file changes. Restart the bridge after changing server code or `VERSION`, then reload the viewer. The server rejects viewers whose page version differs from the running bridge. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
+
+## Interactive scenes
+
+Ask Codex to add a scene trigger, such as opening a door when the player enters a volume or turning an emitter on while a controller button is held. Trigger definitions are saved automatically. Effects run in the viewer and reset when the scene reloads. See [scene triggers and actions](API.md#scene-triggers-and-actions).
 
 ## Discover and run operations
 

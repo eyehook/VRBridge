@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
 import { relativePosition, tuple } from '../client/api-schema.js';
 import { compilePath } from '../client/path-animation.js';
-import { playbackAt } from '../client/animation.js';
+import { controlPlayback, playbackAt } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
 
 const id = { type: 'string', maxLength: 64 };
@@ -340,15 +340,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
       if (operation === 'seek' && selected.some(track => params.time > track.duration)) {
         reject('Seek time exceeds a selected track duration.');
       }
-      const updated = selected.map(track => {
-        const { phase, status } = playbackAt(track, now);
-        switch (operation) {
-          case 'pause': return anchor(track, phase, status === 'completed' ? status : 'paused', now);
-          case 'play': return anchor(track, status === 'completed' ? 0 : phase, 'playing', now);
-          case 'resume': return status === 'paused' ? anchor(track, phase, 'playing', now) : track;
-          case 'seek': return anchor(track, params.time, status === 'playing' ? status : 'paused', now);
-        }
-      });
+      const updated = selected.map(track => controlPlayback(track, operation, now, params.time));
       if (updated.length) {
         const tracks = new Map(getTracks());
         for (const track of updated) tracks.set(track.id, track);

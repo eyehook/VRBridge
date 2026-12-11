@@ -1,3 +1,4 @@
+import { behaviorCollections, behaviorLiveOperations } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { createTransformEvaluator } from '../client/animation.js';
@@ -53,6 +54,9 @@ export function createSceneState(limits, {
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
   const operations = [...Object.values(definitions), ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
+  const behaviors = Object.fromEntries(Object.keys(behaviorCollections).map(kind =>
+    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [row.id, row]))]));
+  const serializeBehaviors = () => Object.fromEntries(Object.entries(behaviors).map(([kind, rows]) => [kind, [...rows.values()]]));
   const particleSession = randomUUID();
   const particlePlayback = new Map();
 
@@ -343,7 +347,8 @@ export function createSceneState(limits, {
   async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks) {
     signal?.throwIfAborted();
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks) }, signal);
+      animations: saveAnimations(nextTracks), behaviors: change.type === 'scene.clear' ? {} : serializeBehaviors() }, signal);
+    if (change.type === 'scene.clear') Object.values(behaviors).forEach(rows => rows.clear());
     for (const id of particlePlayback.keys()) if (!nextObjects.has(id)) particlePlayback.delete(id);
     objects = nextObjects;
     nextId = nextCounter;
@@ -360,6 +365,70 @@ export function createSceneState(limits, {
       });
       queue = task.catch(() => {});
       return task;
+    });
+  }
+
+  for (const [kind, { operations: definitions }] of Object.entries(behaviorCollections)) {
+    const rows = behaviors[kind];
+    operations.push(...Object.values(definitions));
+    function find(id) {
+      const row = rows.get(id);
+      if (!row) throw new OperationError('OBJECT_NOT_FOUND', `Unknown ${kind} ID.`);
+      return row;
+    }
+    async function write(id, definition, signal) {
+      if (definition && kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id);
+      if (definition && kind === 'trigger') {
+        const { source, actions } = definition;
+        if (source.type === 'spatial') {
+          if (!behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
+          if (source.target.anchor.kind === 'entity') lookup(source.target.anchor.id);
+        }
+        for (const action of actions) {
+          if (action.type.startsWith('animation.')) {
+            const track = tracks.get(action.target);
+            if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
+            if (action.type === 'animation.seek' && action.time > track.duration) {
+              throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
+            }
+          } else if (action.type.startsWith('particles.')) emitter(action.target);
+          else if (action.type === 'trigger.setEnabled') {
+            if (action.target !== id) find(action.target);
+          } else lookup(action.target);
+        }
+      }
+      const row = { id, definition };
+      const next = new Map(rows);
+      if (definition) next.set(id, row);
+      else next.delete(id);
+      const saved = { ...serializeBehaviors(), [kind]: [...next.values()] };
+      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), behaviors: saved }, signal);
+      if (definition) rows.set(id, row);
+      else rows.delete(id);
+      publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
+      return definition ? row : { id };
+    }
+    mutate(definitions.create, (definition, signal) => {
+      if (rows.size >= 256) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
+      return write(`${kind}-${randomUUID()}`, definition, signal);
+    });
+    mutate(definitions.update, ({ id, definition }, signal) => {
+      find(id);
+      return write(id, definition, signal);
+    });
+    mutate(definitions.delete, ({ id }, signal) => {
+      find(id);
+      return write(id, null, signal);
+    });
+    registry.registerDefinition(definitions.get, ({ id }) => find(id));
+    registry.registerDefinition(definitions.list, () => [...rows.values()]);
+  }
+  for (const definition of Object.values(behaviorLiveOperations)) {
+    operations.push(definition);
+    registry.registerDefinition(definition, async (params, signal) => {
+      const reply = await queryViewer(definition.name, params, signal);
+      if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
+      return reply.result;
     });
   }
 
@@ -630,7 +699,9 @@ export function createSceneState(limits, {
     checkedEntity(data);
     const next = new Map(objects).set(id, data);
     if (data.type === 'group') checkHierarchy(next);
-    await commit(next, nextId, { type: 'scene.upsert', object: data }, signal);
+    const behaviorProperties = { visible: 'visible' in changes, emission: 'enabled' in (particles ?? {}) };
+    await commit(next, nextId, { type: 'scene.upsert', object: data,
+      ...(behaviorProperties.visible || behaviorProperties.emission ? { behaviorProperties } : {}) }, signal);
     return data;
   });
 
@@ -659,7 +730,7 @@ export function createSceneState(limits, {
     operations,
     *snapshot() {
       yield [{ type: 'scene.snapshot', objects: [...objects.values()],
-        particleSession, ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
+        particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size ? { animations: [...tracks.values()] } : {}) }];
       for (const [id, { rows }] of collections) {
         if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];
