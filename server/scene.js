@@ -41,6 +41,39 @@ function prepare(changes, previous) {
   return data;
 }
 
+function removeOrphanedBehaviors(behaviors, objects, tracks) {
+  const anchorExists = anchor => anchor.kind === 'reference' || objects.has(anchor.id);
+  const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
+  const trigger = new Map(behaviors.trigger);
+  function hasTarget({ type, target }) {
+    if (type.startsWith('animation.')) return tracks.has(target);
+    if (type === 'trigger.setEnabled') return trigger.has(target);
+    return objects.has(target);
+  }
+
+  let changed = volume.size !== behaviors.volume.size;
+  let removed;
+  do {
+    removed = false;
+    for (const [id, row] of trigger) {
+      const { source, actions } = row.definition;
+      const hasSource = source.type !== 'spatial' ||
+        (volume.has(source.volume) && anchorExists(source.target.anchor));
+      const remaining = actions.filter(hasTarget);
+      if (!hasSource || !remaining.length) {
+        trigger.delete(id);
+        removed = true;
+        changed = true;
+      } else if (remaining.length !== actions.length) {
+        trigger.set(id, { ...row, definition: { ...row.definition, actions: remaining } });
+        changed = true;
+      }
+    }
+    // Removing a trigger can invalidate another trigger's action.
+  } while (removed);
+  return changed ? { volume, trigger } : behaviors;
+}
+
 export function createSceneState(limits, {
   initial, save, publish, queryViewer, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
 }) {
@@ -54,9 +87,14 @@ export function createSceneState(limits, {
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
   const operations = [...Object.values(definitions), ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
-  const behaviors = Object.fromEntries(Object.keys(behaviorCollections).map(kind =>
-    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [row.id, row]))]));
-  const serializeBehaviors = () => Object.fromEntries(Object.entries(behaviors).map(([kind, rows]) => [kind, [...rows.values()]]));
+  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map() });
+  let behaviors = removeOrphanedBehaviors({
+    volume: new Map((initial.behaviors?.volume ?? []).map(row => [row.id, row])),
+    trigger: new Map((initial.behaviors?.trigger ?? []).map(row => [row.id, row])),
+  }, objects, tracks);
+  const serializeBehaviors = ({ volume, trigger } = behaviors) => ({
+    volume: [...volume.values()], trigger: [...trigger.values()],
+  });
   const particleSession = randomUUID();
   const particlePlayback = new Map();
 
@@ -346,14 +384,21 @@ export function createSceneState(limits, {
 
   async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks) {
     signal?.throwIfAborted();
+    const cleared = change.type === 'scene.clear';
+    const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
+    const nextBehaviors = cleared ? emptyBehaviors()
+      : hasDeletion ? removeOrphanedBehaviors(behaviors, nextObjects, nextTracks) : behaviors;
+    const savedBehaviors = serializeBehaviors(nextBehaviors);
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), behaviors: change.type === 'scene.clear' ? {} : serializeBehaviors() }, signal);
-    if (change.type === 'scene.clear') Object.values(behaviors).forEach(rows => rows.clear());
+      animations: saveAnimations(nextTracks), behaviors: savedBehaviors }, signal);
+    const behaviorsChanged = nextBehaviors !== behaviors;
+    behaviors = nextBehaviors;
     for (const id of particlePlayback.keys()) if (!nextObjects.has(id)) particlePlayback.delete(id);
     objects = nextObjects;
     nextId = nextCounter;
     collections = nextCollections;
     tracks = nextTracks;
+    if (behaviorsChanged && !cleared) publish({ type: 'scene.behaviors', behaviors: savedBehaviors });
     publish(change, binary);
   }
 
@@ -369,10 +414,9 @@ export function createSceneState(limits, {
   }
 
   for (const [kind, { operations: definitions }] of Object.entries(behaviorCollections)) {
-    const rows = behaviors[kind];
     operations.push(...Object.values(definitions));
     function find(id) {
-      const row = rows.get(id);
+      const row = behaviors[kind].get(id);
       if (!row) throw new OperationError('OBJECT_NOT_FOUND', `Unknown ${kind} ID.`);
       return row;
     }
@@ -398,18 +442,19 @@ export function createSceneState(limits, {
         }
       }
       const row = { id, definition };
-      const next = new Map(rows);
+      const next = new Map(behaviors[kind]);
       if (definition) next.set(id, row);
       else next.delete(id);
-      const saved = { ...serializeBehaviors(), [kind]: [...next.values()] };
+      const editedBehaviors = { ...behaviors, [kind]: next };
+      const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
+      const saved = serializeBehaviors(nextBehaviors);
       await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), behaviors: saved }, signal);
-      if (definition) rows.set(id, row);
-      else rows.delete(id);
+      behaviors = nextBehaviors;
       publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
       return definition ? row : { id };
     }
     mutate(definitions.create, (definition, signal) => {
-      if (rows.size >= 256) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
+      if (behaviors[kind].size >= 256) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
       return write(`${kind}-${randomUUID()}`, definition, signal);
     });
     mutate(definitions.update, ({ id, definition }, signal) => {
@@ -421,7 +466,7 @@ export function createSceneState(limits, {
       return write(id, null, signal);
     });
     registry.registerDefinition(definitions.get, ({ id }) => find(id));
-    registry.registerDefinition(definitions.list, () => [...rows.values()]);
+    registry.registerDefinition(definitions.list, () => [...behaviors[kind].values()]);
   }
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);

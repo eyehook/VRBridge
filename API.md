@@ -98,7 +98,7 @@ Circles and rings lie in the local XY plane. A ring's inner radius must be small
 Use a primitive's geometry fields to tune individual objects. To repeat one of these shapes through the instancing or scatter API, generate it as triangle geometry and upload it once as a reusable `meshId`.
 
 
-Scene transforms and XR poses use the same right-handed application world. The XR renderer uses the browser's active `local-floor` reference space plus the player's locomotion transform, with Y up and initial forward along negative Z. Headset and controller poses include the same locomotion transform, so relative placements remain aligned with the world after walking or turning. Positions and offsets are meters in `[x,y,z]` order. Scale uses three positive values. Rotations are unit quaternions in `[x,y,z,w]` order. Browser recentering follows WebXR's active reference space. Each pose sample reads the same space used to render the scene.
+Scene transforms and XR poses use the same right-handed application world. The XR renderer uses the browser's active `local-floor` reference space plus the player's locomotion transform, with Y up and initial forward along negative Z. Headset and controller poses include the same player transform, including any local seated height offset, so relative placements remain aligned with the world after walking, turning, or adjusting height. The offset is a browser preference and is outside scene definitions and bridge operations. Positions and offsets are meters in `[x,y,z]` order. Scale uses three positive values. Rotations are unit quaternions in `[x,y,z,w]` order. Browser recentering follows WebXR's active reference space. Each pose sample reads the same space used to render the scene.
 
 For one-time relative placement, set position to an object such as `{"relativeTo":"leftController","offset":[0,0,0]}`. Supported device references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
 
@@ -109,11 +109,13 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 ## Controller input modes
 
-Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes the transcript and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
+Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes Admin Settings and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
 
 ## Scene triggers and actions
 
 The bridge saves volume and trigger definitions with the rest of the scene. An ordered action list belongs to its trigger. The viewer evaluates triggers and executes actions locally. Action effects, cooldown progress, overlap history, and one-shot consumption exist only in the running viewer. Reloading the viewer restores authored defaults. `scene.clear` clears saved behaviors along with scene objects.
+
+Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its spatial source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes any detection volume anchored to it. On load, the bridge applies the same cleanup to stale definitions from older scenes. Temporary tracking loss leaves definitions intact.
 
 Use `volume.create` with an anchor and a shape. The following example attaches a two-meter cone to a managed entity's evaluated pivot.
 

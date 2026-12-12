@@ -49,7 +49,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const checkout = await mkdtemp(join(tmpdir(), 'vrbridge-test-'));
   const source = name => fileURLToPath(new URL('../' + name, import.meta.url));
   await Promise.all([
-    ...['server', 'client', 'package.json', 'VERSION'].map(name => cp(source(name), join(checkout, name), { recursive: true })),
+    ...['server', 'client', 'vendor', 'package.json', 'VERSION'].map(name => cp(source(name), join(checkout, name), { recursive: true })),
     symlink(source('node_modules'), join(checkout, 'node_modules'), 'dir'),
   ]);
   const transcriptPath = join(checkout, 'transcript.jsonl');
@@ -111,6 +111,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(module.headers.get('cache-control'), vendorCache);
     const source = await module.text();
     if (name === 'three.module') assert.ok(source.includes("'./three.core.js'"));
+  }
+  for (const path of ['/admin-settings.js', '/settings.js',
+    '/vendor/tactile/core.js', '/vendor/tactile/layout.js', '/vendor/tactile/xr.js']) {
+    const module = await fetch(base + path);
+    assert.equal(module.status, 200, path);
+    assert.match(module.headers.get('content-type'), /javascript/);
+    await module.text();
   }
   const checkedAssets = [
     ['/', 'client/index.html', '<title>VRBridge test edit</title>'],
@@ -926,6 +933,35 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const fresh = new Scene();
     await createSceneRenderer(fresh)(original);
     assert.equal(fresh.getObjectByProperty('isMesh', true).visible, true);
+    const create = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const manual = actions => create('trigger.create', { source: { type: 'manual' }, actions });
+    const showBox = { type: 'entity.setVisible', target: box.id, value: true };
+    const { id: emitter } = await create('scene.create', { type: 'particleEmitter' });
+    const spray = { type: 'particles.setEnabled', target: emitter, value: true };
+    const { id: orphan } = await manual([spray]);
+    const { id: dependent } = await manual([{ type: 'trigger.setEnabled', target: orphan, value: true }]);
+    const { id: retained } = await manual([spray, showBox]);
+    await create('scene.delete', { id: emitter });
+    assert.equal((await call('trigger.inspect', { id: orphan })).error.code, 'OBJECT_NOT_FOUND');
+    assert.equal((await call('trigger.get', { id: dependent })).error.code, 'OBJECT_NOT_FOUND');
+    assert.deepEqual((await call('trigger.get', { id: retained })).result.definition.actions, [showBox]);
+    assert.equal((await call('trigger.invoke', { id: retained })).result.completed, 1);
+
+    await create('volume.delete', { id: volume.id });
+    assert.equal((await call('trigger.inspect', { id: trigger.id })).error.code, 'OBJECT_NOT_FOUND');
+    await stopBridge();
+    const sceneFile = join(checkout, 'scene-data', 'scene.json');
+    const saved = JSON.parse(await readFile(sceneFile, 'utf8'));
+    assert.deepEqual(saved.behaviors.trigger.map(row => row.id), [retained]);
+    saved.behaviors.trigger.push({ id: orphan, definition: { source: { type: 'manual' }, actions: [spray] } });
+    await writeFile(sceneFile, JSON.stringify(saved));
+    base = await startBridge(4096);
+    assert.deepEqual((await call('trigger.list')).result.map(row => row.id), [retained]);
+    assert.deepEqual((await call('trigger.get', { id: retained })).result.definition.actions, [showBox]);
     await call('scene.clear');
     assert.deepEqual((await call('trigger.list')).result, []);
   });

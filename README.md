@@ -10,7 +10,15 @@ Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platfor
 
 Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The floor grid marks one-meter squares.
 
-Each VR session starts in **Default**, with the right **A** and **B** buttons available for scene bindings. Ask Codex “Switch to Admin mode” to use the built-in controller tools, or “Switch to Default mode” to return. In **Admin**, press **B** on the right controller to open the transcript on an upright, floating panel against a black background. The panel stays where it opens as you move your head. Press **B** again to return. Switching back to Default closes the transcript and cancels any unfinished mark, preserving the last confirmed mark.
+Each VR session starts in **Default**, with right **A** and **B** available for scene bindings. Ask Codex “Switch to Admin mode” to use the built-in controller tools or “Switch to Default mode” to return. Returning to Default closes settings and cancels any unfinished mark, preserving the last confirmed mark.
+
+### Admin Settings
+
+In **Admin**, press right **B** to open or close settings. Aim with the right controller and use the trigger to select **VR** or **Console**. The panel pauses locomotion and spatial marking while open. It opens upright in front of you and follows the height adjustment so the pointer stays aligned.
+
+**VR** opens first. Drag **Height offset** from 0.00 to 2.00 m in 0.05 m steps. The offset raises the entire tracked player frame. For example, a 1.20 m tracked headset height plus 0.50 m gives a 1.70 m world-space headset height. The effect is immediate. Releasing the trigger saves the preference in browser storage for this VRBridge origin. Scene operations leave the preference intact.
+
+**Console** shows the latest transcript. The viewer continues fetching updates while settings are closed or another tab is selected. The last tab selection lasts for the current page session.
 
 ### Spatial Mark Mode
 
@@ -22,7 +30,7 @@ Ask Codex “Where is the mark?” to call `player.getMarkedPosition` with no pa
 
 For “Create a red sphere at the mark,” “Move the blue box to the mark,” or “Create a cube half a meter above the mark,” Codex can pass `{"relativeTo":"markedPosition","offset":[0,0,0]}` as the `scene.create` or `scene.update` position. Use `[0,0.5,0]` for half a meter above. Offsets use world axes and resolve once, so later marks leave placed objects in place. “Create a cylinder extending from the ground to the mark” also needs the mark's height to calculate the cylinder dimensions and center.
 
-For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop transcript preview. Tracked poses and device-relative placement require an immersive session.
+For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop settings preview, which opens on Console. Use the mouse to select tabs and adjust the slider. Tracked poses and device-relative placement require an immersive session.
 
 Reload the page to pick up browser file changes. Restart the bridge after changing server code or `VERSION`, then reload the viewer. The server rejects viewers whose page version differs from the running bridge. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
 
@@ -121,4 +129,4 @@ Remote requests can invoke only registered operations with validated data. The d
 - If a mutation times out or the connection drops, inspect with `scene.list` or `scene.get` before trying again. The mutation may have completed before its response was lost.
 - Run `npm test` for registry, scene, tracking, and loopback transport tests. Follow the Quest steps in [HANDOFF.md](HANDOFF.md) for physical-device verification.
 
-The browser fetches the transcript when the panel opens and refreshes it once a second while visible. The dedicated transcript view mirrors the latest modified Codex rollout from today's local sessions directory. It clears when no matching rollout is available and can include chats from any project. Set `VRBRIDGE_TRANSCRIPT_FILE` before launch to use a specific local rollout.
+The viewer refreshes the transcript about once a second. The Console tab mirrors the latest modified Codex rollout from today's local sessions directory. It clears when no matching rollout is available and can include chats from any project. Set `VRBRIDGE_TRANSCRIPT_FILE` before launch to use a specific local rollout.

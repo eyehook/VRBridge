@@ -4,7 +4,9 @@ import { createRegistry } from './operations.js';
 import { createSceneRenderer } from './scene.js';
 import { createParentTracking, createTracking } from './tracking.js';
 import { connectApplication } from './connection.js';
-import { createTranscriptPanel, placeTranscript, pollTranscript } from './transcript.js';
+import { pollTranscript } from './transcript.js';
+import { createAdminSettings } from './admin-settings.js';
+import { applyHeightOffset, readSettings, saveSettings } from './settings.js';
 import { createLocomotion } from './locomotion.js';
 import { createHandMarkers } from './hand-markers.js';
 import { createControllerInput } from './controller-input.js';
@@ -16,8 +18,6 @@ const enterVR = document.querySelector('#enter-vr');
 const xrStatus = document.querySelector('#xr-status');
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#bacbd8');
-const transcriptScene = new THREE.Scene();
-transcriptScene.background = new THREE.Color('#000000');
 const controls = document.querySelector('.controls');
 const rig = new THREE.Group();
 scene.add(rig);
@@ -52,31 +52,76 @@ for (const [position, intensity] of [[[3, 5, 2], 3], [[-3, 4, -5], 1.5]]) {
   scene.add(light);
 }
 
-const transcript = createTranscriptPanel();
-const transcriptAnchor = new THREE.Group();
-transcriptAnchor.add(transcript.mesh);
-transcriptScene.add(transcriptAnchor);
-let transcriptOpen = false;
-let stopTranscriptPolling;
+const settings = readSettings();
+const adminSettings = createAdminSettings({
+  heightOffset: settings.heightOffset,
+  changeHeight(value) {
+    settings.heightOffset = value;
+    if (renderer.xr.isPresenting) applyHeightOffset(rig, value);
+  },
+  commitHeight() { saveSettings(settings); },
+});
 const version = document.querySelector('main').dataset.version;
+let stopTranscriptPolling = pollTranscript(version, adminSettings.updateTranscript);
+window.addEventListener('pagehide', () => {
+  stopTranscriptPolling();
+  stopTranscriptPolling = undefined;
+});
+window.addEventListener('pageshow', () => {
+  stopTranscriptPolling ??= pollTranscript(version, adminSettings.updateTranscript);
+});
 
-function toggleTranscript() {
-  transcriptOpen = !transcriptOpen;
-  transcriptAnchor.visible = false;
-  controls.hidden = transcriptOpen;
-  if (transcriptOpen) {
-    stopTranscriptPolling = pollTranscript(version, transcript.update);
-  } else {
-    stopTranscriptPolling();
-    stopTranscriptPolling = undefined;
-    transcript.update([]);
-  }
+function setSettingsOpen(open, desktop = false) {
+  adminSettings.setOpen(open, desktop);
+  controls.hidden = open;
 }
 
 window.addEventListener('keydown', event => {
-  if (event.code === 'KeyB' && !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey) {
-    toggleTranscript();
+  if (!renderer.xr.isPresenting && event.code === 'KeyB' &&
+      !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    setSettingsOpen(!adminSettings.open, true);
   }
+});
+
+const canvas = renderer.domElement;
+const desktopRay = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let desktopPointerId;
+function aimDesktop(event, pressed) {
+  const bounds = canvas.getBoundingClientRect();
+  pointer.set(
+    (event.clientX - bounds.left) / bounds.width * 2 - 1,
+    1 - (event.clientY - bounds.top) / bounds.height * 2,
+  );
+  desktopCamera.updateMatrixWorld();
+  desktopRay.setFromCamera(pointer, desktopCamera);
+  adminSettings.desktopPointer(desktopRay.ray, pressed);
+}
+function desktopSettingsOpen() {
+  return adminSettings.open && !renderer.xr.isPresenting;
+}
+canvas.addEventListener('pointerdown', event => {
+  if (!desktopSettingsOpen() || desktopPointerId !== undefined || event.button !== 0) return;
+  desktopPointerId = event.pointerId;
+  canvas.setPointerCapture(event.pointerId);
+  aimDesktop(event, true);
+});
+canvas.addEventListener('pointermove', event => {
+  if (!desktopSettingsOpen() || (desktopPointerId !== undefined && event.pointerId !== desktopPointerId)) return;
+  aimDesktop(event, desktopPointerId !== undefined);
+});
+canvas.addEventListener('pointerup', event => {
+  if (event.pointerId !== desktopPointerId) return;
+  desktopPointerId = undefined;
+  if (desktopSettingsOpen()) aimDesktop(event, false);
+});
+canvas.addEventListener('lostpointercapture', event => {
+  if (event.pointerId !== desktopPointerId) return;
+  desktopPointerId = undefined;
+  adminSettings.cancelPointer();
+});
+canvas.addEventListener('pointerleave', () => {
+  if (desktopSettingsOpen() && desktopPointerId === undefined) adminSettings.cancelPointer();
 });
 
 function resize() {
@@ -87,15 +132,16 @@ function resize() {
 window.addEventListener('resize', resize);
 let lastFrame;
 const controllerInput = createControllerInput(registry, () => {
-  if (transcriptOpen) toggleTranscript();
+  setSettingsOpen(false);
   spatialMark.cancel();
 }, events => renderScene.controllerEvents(events));
 renderer.xr.addEventListener('sessionstart', () => {
   controllerInput.reset();
-  transcriptAnchor.visible = false;
+  setSettingsOpen(false);
+  applyHeightOffset(rig, settings.heightOffset);
 });
 renderer.xr.addEventListener('sessionend', () => {
-  if (transcriptOpen) toggleTranscript();
+  setSettingsOpen(false);
   controllerInput.reset();
   updateHandMarkers();
   lastFrame = undefined;
@@ -111,18 +157,10 @@ function updateXR(frame, reference, head, dt, { left, right }) {
   const x = left?.axes[2] ?? 0;
   const y = left?.axes[3] ?? 0;
   const turn = right?.gamepad.axes[2] ?? 0;
-  if (!transcriptOpen) updateHandMarkers(frame, reference);
-  if (transcriptOpen ? transcriptAnchor.visible : !x && !y && !turn) return;
-  if (!head) return;
-
-  if (transcriptOpen) {
-    placeTranscript(transcriptAnchor, head, rig);
-    transcript.mesh.scale.setScalar(1);
-    transcriptAnchor.visible = true;
-  } else {
-    move(head, x, y, turn, dt);
-    ground.position.set(Math.round(rig.position.x), 0, Math.round(rig.position.z));
-  }
+  updateHandMarkers(frame, reference);
+  if (!head || (!x && !y && !turn)) return;
+  move(head, x, y, turn, dt);
+  ground.position.set(Math.round(rig.position.x), 0, Math.round(rig.position.z));
 }
 
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
@@ -137,10 +175,10 @@ renderer.xr.addEventListener('sessionend', () => {
   renderScene.interruptParticles();
 });
 renderer.setAnimationLoop((time, frame) => {
+  const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
+  lastFrame = time;
   let controllerEvents;
   if (frame) {
-    const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
-    lastFrame = time;
     const reference = renderer.xr.getReferenceSpace();
     if (trackedReference !== reference) {
       trackedReference?.removeEventListener('reset', renderScene.interruptParticles);
@@ -151,25 +189,27 @@ renderer.setAnimationLoop((time, frame) => {
     const viewer = reference && frame.getViewerPose(reference);
     const input = controllerInput.sample(frame.session.inputSources);
     controllerEvents = input.events;
-    if (input.admin?.transcript) toggleTranscript();
-    updateXR(frame, reference, viewer?.transform, dt, input);
-    parentTracking.update(frame, reference, viewer);
-    if (input.admin) spatialMark.update(frame, reference, input.right, input.admin, transcriptOpen);
-  } else if (transcriptOpen) {
-    if (!transcriptAnchor.visible) {
-      transcriptAnchor.position.copy(desktopCamera.position);
-      transcriptAnchor.quaternion.identity();
-      transcriptAnchor.visible = true;
+    const toggledSettings = input.admin?.settings;
+    if (toggledSettings) setSettingsOpen(!adminSettings.open);
+    if (adminSettings.open) {
+      const pose = reference && input.right?.targetRayMode === 'tracked-pointer'
+        ? frame.getPose(input.right.targetRaySpace, reference) : null;
+      adminSettings.updateXR(viewer?.transform, rig.matrixWorld, pose, input.admin.selectSettings, dt);
+    } else if (!toggledSettings) {
+      updateXR(frame, reference, viewer?.transform, dt, input);
+      if (input.admin) spatialMark.update(frame, reference, input.right, input.admin);
     }
-    transcript.mesh.scale.setScalar(Math.min(1, desktopCamera.aspect / 0.95));
+    parentTracking.update(frame, reference, viewer);
+  } else if (adminSettings.open) {
+    adminSettings.updateDesktop(desktopCamera, dt);
   }
   if (!frame) parentTracking.update();
   renderScene.tick(undefined, controllerEvents);
-  renderer.render(transcriptOpen ? transcriptScene : scene, frame ? xrCamera : desktopCamera);
+  renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
 });
 
 createTracking(registry, renderer.xr, rig);
-registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => transcriptOpen ? transcriptScene : scene });
+registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => adminSettings.open ? adminSettings.scene : scene });
 connectApplication({
   version,
   registry,

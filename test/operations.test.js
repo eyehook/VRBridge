@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Scene, Object3D, Euler, Quaternion, Vector3 } from 'three';
 import { createHandMarkers } from '../client/hand-markers.js';
-import { placeTranscript, pollTranscript } from '../client/transcript.js';
+import { pollTranscript } from '../client/transcript.js';
+import { placeSettings } from '../client/admin-settings.js';
+import { applyHeightOffset } from '../client/settings.js';
 import { createLocomotion } from '../client/locomotion.js';
 import { createRegistry, object } from '../client/operations.js';
 import { createSceneRenderer } from '../client/scene.js';
@@ -180,11 +182,11 @@ test('XR devices are sampled synchronously in the current frame and stop reporti
   const rig = new Object3D();
   rig.position.set(10, 0, -3);
   rig.rotation.y = Math.PI;
-  rig.updateMatrixWorld(true);
+  applyHeightOffset(rig, 0.5);
   createTracking(registry, xr, rig);
   const call = dispatch(registry);
   const { result } = await call('player.getPose');
-  assert.ok(new Vector3().fromArray(result.headset.position).distanceTo(new Vector3(9, 2, -6)) < 1e-12);
+  assert.ok(new Vector3().fromArray(result.headset.position).distanceTo(new Vector3(9, 2.5, -6)) < 1e-12);
   assert.ok(Math.abs(result.headset.orientation[1] - 1) < 1e-12);
   assert.deepEqual(result.leftController, result.headset);
   assert.deepEqual(result.rightController, { available: false, position: null, orientation: null });
@@ -196,6 +198,7 @@ test('XR devices are sampled synchronously in the current frame and stop reporti
 test('smooth turning preserves the room-scale headset pivot and walking follows the turned heading', () => {
   const rig = new Object3D();
   const move = createLocomotion(rig);
+  applyHeightOffset(rig, 0.5);
   const head = { position: { x: 1, y: 1.6, z: 2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
   const position = () => new Vector3().copy(head.position).applyMatrix4(rig.matrixWorld);
   const initial = position();
@@ -209,25 +212,19 @@ test('smooth turning preserves the room-scale headset pivot and walking follows 
 });
 
 
-test('transcript placement uses the opening heading and stays upright relative to the floor', () => {
-  const rig = new Object3D();
-  rig.position.set(2, 0, -4);
-  rig.rotation.y = Math.PI / 2;
-  rig.updateMatrixWorld(true);
+test('settings placement is upright and fixed at the opening heading in rig-local space', () => {
   const anchor = new Object3D();
   const head = {
-    position: new Vector3(0, 1.6, 0),
-    orientation: new Quaternion().setFromEuler(new Euler(0.3, 0, 0.4, 'YXZ')),
+    position: new Vector3(0, 1.2, 0),
+    orientation: new Quaternion().setFromEuler(new Euler(0.3, Math.PI / 2, 0.4, 'YXZ')),
   };
-  placeTranscript(anchor, head, rig);
-  assert.deepEqual(anchor.position.toArray(), [2, 1.6, -4]);
+  placeSettings(anchor, head);
+  assert.ok(anchor.position.distanceTo(new Vector3(-1.55, 1.2, 0)) < 1e-12);
   assert.deepEqual(new Vector3(0, 1, 0).applyQuaternion(anchor.quaternion).toArray(), [0, 1, 0]);
-  assert.ok(new Vector3(0, 0, -1).applyQuaternion(anchor.quaternion).distanceTo(new Vector3(-1, 0, 0)) < 1e-12);
   head.position.set(1, 1.7, 2);
   head.orientation.identity();
-  assert.deepEqual(anchor.position.toArray(), [2, 1.6, -4]);
+  assert.ok(anchor.position.distanceTo(new Vector3(-1.55, 1.2, 0)) < 1e-12);
 });
-
 
 test('hand markers follow individual grips through locomotion and disappear when tracking ends', () => {
   const rig = new Object3D();
@@ -265,7 +262,7 @@ test('hand markers follow individual grips through locomotion and disappear when
   assert.equal(right.visible, false);
 });
 
-test('transcript polling stops on close and discards a late response', async t => {
+test('transcript polling stops at viewer teardown and discards a late response', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const requests = [];
   t.mock.method(globalThis, 'fetch', (url, { signal }) => new Promise(resolve => {
@@ -545,6 +542,16 @@ test('tracked parenting composes all inheritance modes, holds yaw and freezes lo
   near(mesh.getWorldPosition(new Vector3()).toArray(), [-1, 1, -2]);
   near(rightMesh.getWorldPosition(new Vector3()).toArray(),
     new Vector3(0, 0, -1).applyQuaternion(rotation).add(new Vector3(1, 1, 0)).toArray());
+  applyHeightOffset(rig, 0.75);
+  update();
+  const { result: frames } = await dispatch(registry)('player.getParentFrames');
+  near(frames.player.position, [0, 0.75, 0]);
+  near(frames.headset.position, [0, 2.35, 0]);
+  near(frames.leftController.position, [-1, 1.75, 0]);
+  near(frames.rightController.position, [1, 1.75, 0]);
+  near((await world(box.id)).world.evaluated.position, [-1, 1.75, -2]);
+  applyHeightOffset(rig, 0);
+  update();
   await run('parent.update', { id: box.id, orientationInheritance: 'full' });
   near((await world(box.id)).world.evaluated.position, [-3, 1, 0]);
 

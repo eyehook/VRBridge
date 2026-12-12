@@ -48,9 +48,12 @@ async function readPage(fileUrl, version) {
 
 export const applicationFiles = new Map([
   ['/', ['../client/index.html', 'text/html']],
-  ...['controller-input', 'behavior-schema', 'behavior', 'detection', 'client', 'transcript', 'operations', 'api-schema', 'scene', 'primitive', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer', 'animation', 'path-animation', 'parenting', 'particle-schema', 'particle-renderer'].map(
+  ...['admin-settings', 'settings', 'controller-input', 'behavior-schema', 'behavior', 'detection', 'client', 'transcript', 'operations', 'api-schema', 'scene', 'primitive', 'tracking', 'connection', 'protocol', 'locomotion', 'hand-markers', 'spatial-mark', 'screenshot', 'texture-cache', 'resource-cache', 'mesh-format', 'mesh-cache', 'instance-format', 'instance-renderer', 'animation', 'path-animation', 'parenting', 'particle-schema', 'particle-renderer'].map(
     name => [`/${name}.js`, [`../client/${name}.js`, 'text/javascript']]),
   ['/style.css', ['../client/style.css', 'text/css']],
+  ...['core', 'layout', 'xr'].map(name => [
+    `/vendor/tactile/${name}.js`, [`../vendor/tactile/${name}.js`, 'text/javascript'],
+  ]),
   ...['RoundedBoxGeometry', 'TeapotGeometry'].map(name => [
     `${threePath}/geometries/${name}.js`, [`../node_modules/three/examples/jsm/geometries/${name}.js`, 'text/javascript', vendorCache],
   ]),

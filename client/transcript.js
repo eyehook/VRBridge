@@ -6,19 +6,6 @@ const fontSize = 24;
 const rowHeight = 29;
 const padding = 20;
 
-const worldUp = new THREE.Vector3(0, 1, 0);
-
-export function placeTranscript(anchor, head, rig) {
-  anchor.position.copy(head.position).applyMatrix4(rig.matrixWorld);
-  const orientation = new THREE.Quaternion().copy(head.orientation).premultiply(rig.quaternion);
-  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(orientation);
-  if (Math.hypot(forward.x, forward.z) < 1e-4) {
-    forward.set(0, 0, -1).applyQuaternion(rig.quaternion);
-  }
-  // Keep the text upright against the floor and use only the opening heading.
-  anchor.quaternion.setFromAxisAngle(worldUp, Math.atan2(-forward.x, -forward.z));
-}
-
 export function createTranscriptPanel() {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -33,7 +20,6 @@ export function createTranscriptPanel() {
     new THREE.PlaneGeometry(width, width * canvas.height / canvas.width),
     new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }),
   );
-  mesh.position.z = -1.45;
 
   function update(messages) {
     const lines = messages.flatMap(({ role, text }) =>

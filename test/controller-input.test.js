@@ -21,14 +21,14 @@ test('controller modes route fresh presses and block held buttons across transit
 
   assert.deepEqual((await call('input.setMode', { mode: 'admin' })).result, { mode: 'admin' });
   buttons[1].pressed = true;
-  assert.deepEqual(sample().admin, { mark: false, transcript: false, advanceMark: false, snapMark: false });
+  assert.deepEqual(sample().admin, { mark: false, settings: false, selectSettings: false, advanceMark: false, snapMark: false });
   buttons[5].pressed = false;
   buttons[1].pressed = false;
   sample();
   buttons[5].pressed = true;
   buttons[1].pressed = true;
   const adminSample = sample();
-  assert.equal(adminSample.admin.transcript, true);
+  assert.equal(adminSample.admin.settings, true);
   assert.equal(adminSample.admin.snapMark, true);
   assert.deepEqual(adminSample.events, []);
   assert.equal((await call('input.setMode', { mode: 'other' })).error.code, 'INVALID_PARAMETERS');

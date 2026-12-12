@@ -64,7 +64,8 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
       events,
       admin: mode === 'admin' ? {
         mark: adminPressed(4),
-        transcript: adminPressed(5),
+        settings: adminPressed(5),
+        selectSettings: current.get(right)?.[0] === 'held',
         advanceMark: adminPressed(0),
         snapMark: current.get(right)?.[1] === 'held',
       } : null,
