@@ -4,12 +4,13 @@ import { OperationError } from '../client/operations.js';
 export const scatterGenerator = 'scatter.v1';
 const fixed = value => [[value, value], [value, value], [value, value]];
 
-export function scatterCount({ area: [width, depth], density, rotationRanges, scaleRanges, uniformScale }) {
+export function scatterCount({ area, radius, density, rotationRanges, scaleRanges, uniformScale }) {
   const ranges = [...(rotationRanges ?? []), ...(scaleRanges ?? []), ...(uniformScale ? [uniformScale] : [])];
   if ((scaleRanges && uniformScale) || ranges.some(([minimum, maximum]) => minimum > maximum)) {
     throw new OperationError('INVALID_PARAMETERS', 'Use either scaleRanges or uniformScale, and give every range in [min,max] order.');
   }
-  return Math.round(width * depth * density);
+  const squareMeters = area ? area[0] * area[1] : Math.PI * radius ** 2;
+  return Math.round(squareMeters * density);
 }
 
 function terrainProjection(recipe, field, frame) {
@@ -18,18 +19,19 @@ function terrainProjection(recipe, field, frame) {
     throw new OperationError('INVALID_PARAMETERS', 'Terrain scatter requires an upright collection transform.');
   }
   const { minX, minZ, maxX, maxZ } = field.bounds;
-  const [width, depth] = recipe.area;
   const worldX = (x, z) => tx + xx * x + zx * z;
   const worldZ = (x, z) => tz + xz * x + zz * z;
   const tolerance = 1e-7;
-  // Validate the full footprint so the seeded count stays consistent.
-  for (const x of [-width / 2, width / 2]) {
-    for (const z of [-depth / 2, depth / 2]) {
-      const wx = worldX(x, z), wz = worldZ(x, z);
-      if (wx < minX - tolerance || wx > maxX + tolerance || wz < minZ - tolerance || wz > maxZ + tolerance) {
-        throw new OperationError('INVALID_PARAMETERS', 'The entire scatter area must fit inside the terrain bounds.');
-      }
-    }
+  const { area, radius } = recipe;
+  // Each world-axis extent is the projection of the rectangle or transformed disk.
+  const extent = (a, b) => area
+    ? (Math.abs(a) * area[0] + Math.abs(b) * area[1]) / 2
+    : radius * Math.hypot(a, b);
+  const extentX = extent(xx, zx);
+  const extentZ = extent(xz, zz);
+  if (tx - extentX < minX - tolerance || tx + extentX > maxX + tolerance ||
+      tz - extentZ < minZ - tolerance || tz + extentZ > maxZ + tolerance) {
+    throw new OperationError('INVALID_PARAMETERS', 'The entire scatter area must fit inside the terrain bounds.');
   }
   return (x, z) => {
     const wx = Math.max(minX, Math.min(maxX, worldX(x, z)));
@@ -39,7 +41,7 @@ function terrainProjection(recipe, field, frame) {
 }
 
 export function generateScatter(recipe, count, field, terrainFrame) {
-  const { area: [width, depth], rotationRanges = fixed(0), scaleRanges = fixed(1), uniformScale } = recipe;
+  const { area, radius, rotationRanges = fixed(0), scaleRanges = fixed(1), uniformScale } = recipe;
   let state = recipe.seed;
   // Mulberry32. Preserve the draw order and math for saved scatter.v1 recipes.
   function random() {
@@ -48,6 +50,13 @@ export function generateScatter(recipe, count, field, terrainFrame) {
     value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
     return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
   }
+  const samplePosition = area ? () => [
+    (random() - 0.5) * area[0], 0, (random() - 0.5) * area[1],
+  ] : () => {
+    const distance = radius * Math.sqrt(random());
+    const angle = 2 * Math.PI * random();
+    return [distance * Math.cos(angle), 0, distance * Math.sin(angle)];
+  };
   const sample = ([min, max]) => min + random() * (max - min);
   const radians = range => sample(range) * (Math.PI / 180);
   const euler = new Euler();
@@ -56,7 +65,7 @@ export function generateScatter(recipe, count, field, terrainFrame) {
   const project = field && terrainProjection(recipe, field, terrainFrame);
   const rows = new Map();
   for (let id = 1; id <= count; id++) {
-    const position = [(random() - 0.5) * width, 0, (random() - 0.5) * depth].map(Math.fround);
+    const position = samplePosition().map(Math.fround);
     if (project) {
       position[1] = Math.fround(project(position[0], position[2]));
       if (!Number.isFinite(position[1])) throw new OperationError('INVALID_PARAMETERS', 'The fitted instance height exceeds the supported range.');

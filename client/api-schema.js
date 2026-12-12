@@ -151,15 +151,19 @@ export function sceneOperations(limits) {
   const pagination = { type: 'integer', minimum: 0, maximum: 1000000 };
   const angleRange = tuple(2, { type: 'number', minimum: -360, maximum: 360 });
   const scaleRange = tuple(2, { type: 'number', minimum: 2 ** -23, maximum: limits.maxScale });
-  const recipe = object({
+  const scatterFields = {
     seed: { type: 'integer', minimum: 0, maximum: 0xffffffff },
-    area: tuple(2, { type: 'number', exclusiveMinimum: 0, maximum: 1e6 }),
     density: { type: 'number', minimum: 0, maximum: 1e6 },
     rotationRanges: tuple(3, angleRange),
     scaleRanges: tuple(3, scaleRange),
     uniformScale: scaleRange,
     terrain: terrainPlacementSchema,
-  }, ['seed', 'area', 'density']);
+  };
+  const positiveMeters = { type: 'number', exclusiveMinimum: 0, maximum: 1e6 };
+  const recipe = { oneOf: [
+    object({ ...scatterFields, area: tuple(2, positiveMeters) }, ['seed', 'area', 'density']),
+    object({ ...scatterFields, radius: positiveMeters }, ['seed', 'radius', 'density']),
+  ] };
   const members = batch(reference);
   const groupRef = object({ group: reference }, ['group']);
   const membership = { parent, children: members };
@@ -180,7 +184,7 @@ export function sceneOperations(limits) {
       groupRef, hierarchyResult),
     deleteGroup: operation('group.delete', 'Delete the group and all descendants.',
       groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
-    createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle. Recipe area is [width,depth] in meters, density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range. Supply recipe.terrain to fit the instances to an uploaded heightmap.',
+    createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle or circle. Give area as [width,depth] or radius in meters. Recipe density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range. Supply recipe.terrain to fit the instances to an uploaded heightmap.',
       object({ ...transforms, parent, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
     updateScatter: operation('scatter.update', 'Replace the full recipe of a procedural collection and regenerate its instances.',
       object({ id, recipe }, ['id', 'recipe']), collectionDescriptor),

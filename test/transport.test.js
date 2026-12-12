@@ -1001,6 +1001,23 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const { terrain: ignored, ...flat } = recipe;
     assert.equal((await call('scatter.update', { id, recipe: flat })).success, true);
     assert.ok((await samplePatch()).every(({ position }) => position[1] === 0));
+    const circle = { seed: 23, radius: 0.2, density: 100, terrain: terrainRef };
+    assert.equal((await call('scatter.update', { id, recipe: { ...circle, area: [0.4, 0.4] } })).error.code,
+      'INVALID_PARAMETERS');
+    assert.equal((await call('scatter.update', { id, recipe: { ...circle, radius: 0 } })).error.code,
+      'INVALID_PARAMETERS');
+    const circular = await call('scatter.update', { id, recipe: circle });
+    assert.equal(circular.result.instanceCount, Math.round(Math.PI * 0.2 ** 2 * 100));
+    const ring = (await call('instances.get', { id, limit: circular.result.instanceCount })).result.instances;
+    for (const { position: [x, y, z] } of ring) {
+      assert.ok(Math.hypot(x, z) <= circle.radius);
+      assert.ok(Math.abs(2 + 2 * y - (10.55 + 2 * z - 10 + 2 * (20.5 - 2 * x - 20))) < 1e-6);
+    }
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual((await call('scatter.get', { id })).result.recipe, circle);
+    assert.deepEqual((await call('instances.get', { id, limit: circular.result.instanceCount })).result.instances, ring);
+
   });
 
   await t.test('behavior definitions survive restart while browser actions stay temporary', async () => {

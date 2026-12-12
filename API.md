@@ -620,7 +620,7 @@ The scene manifest stores collection descriptors and binary asset references. Th
 
 ## Procedural scatter
 
-Use `scatter.create` with an uploaded `meshId`, a `recipe`, and optional collection name, world transform, material, or visibility. The mesh is scattered uniformly at random over a rectangle centered on the collection's origin in its local XZ plane. Blades, rocks, and other meshes use the same operation. The collection starts at the world origin by default.
+Use `scatter.create` with an uploaded `meshId`, a `recipe`, and optional collection name, world transform, material, or visibility. The mesh is scattered uniformly over a rectangle or circle centered on the collection's origin in its local XZ plane. Blades, rocks, and other meshes use the same operation. The collection starts at the world origin by default.
 
 ```json
 {
@@ -641,7 +641,9 @@ Use `scatter.create` with an uploaded `meshId`, a `recipe`, and optional collect
 }
 ```
 
-The required recipe fields are a 32-bit unsigned `seed`, the local rectangle's `area` as width and depth in meters, and `density` in instances per square meter. The count is the rounded product of width, depth, and density. The existing scene-wide instance limit applies.
+A recipe requires a 32-bit unsigned `seed`, `density` in instances per square meter, and one footprint. Give `area` as `[width, depth]` in meters for a rectangle, or give `radius` in meters for a circle. The count is the footprint area times density, rounded to the nearest whole instance.
+
+For a patch extending 10 meters around a point, center the collection there and use `"recipe":{"seed":48291,"radius":10,"density":10}`. Include the terrain reference described below to fit the circle to a heightmap. The existing scene-wide instance limit applies.
 
 - `rotationRanges` takes three `[min,max]` pairs for XYZ Euler angles in degrees. Omit it for identity rotation.
 - `scaleRanges` takes three `[min,max]` pairs for positive X, Y, and Z scale. For one scale factor sampled per instance and applied to all axes, use `uniformScale` instead. Omit both for unit scale.
