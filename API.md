@@ -61,7 +61,7 @@ A viewer receives the full scene when it connects or reconnects, then receives c
 | `scene.list` | Returns an array of managed objects with their authored transforms. |
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
 | `scene.delete` | Takes `id`, removes a mesh, instance collection, or emitter from the saved scene, and returns `{id, deleted: true}`. |
-| `scene.clear` | Saves an empty scene and returns `{removed}`. Uploaded assets, the grid, lights, and diagnostics remain available. |
+| `scene.clear` | Saves an empty scene and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, lights, and diagnostics remain available. |
 
 Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Planes, circles, rings, and teapots are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry uses local shape coordinates. Raw meshes use their authored local coordinates.
 
@@ -106,6 +106,56 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
+
+## Flat floor appearance
+
+The scene starts with a one-meter grid at world Y = 0. Read its saved appearance with `scene.getFloor`. Use `scene.setFloor` with one of these payloads.
+
+| Parameters | Appearance |
+| --- | --- |
+| `{"floor":{"color":"#506437"}}` | Solid color |
+| `{"floor":{"textureId":"<ID from texture.list>","tileSize":2}}` | Texture repeated every two meters along X and Z |
+| `{"floor":null}` | Default grid |
+
+Textures use the existing upload API. Tile size is in meters and can range from 0.01 to 1,000. Tiles are anchored to the world as the floor recenters during walking. The floor appearance is saved with the scene and survives `scene.clear`. The flat floor is at Y = 0. When a heightmap is active, its surface uses the same color or texture. A null floor appearance gives the terrain the default solid floor color.
+
+## Heightmap terrain
+
+Import a single gzip-compressed, row-major grid of little-endian unsigned 16-bit elevations. The first sample is the northwestern or minimum-X/Z corner. Columns run along positive X, rows along positive Z, and the grid contains exactly `rows × columns` samples. The import limit is 22 million samples and 48 MiB compressed. Use `terrain.list` to find uploaded terrain IDs.
+
+```json
+{"operation":"terrain.upload","params":{"path":"/absolute/path/to/height.u16.gz","manifest":{"columns":5324,"rows":3916,"spacingMeters":1,"elevationOffsetMeters":542,"elevationScaleMeters":0.01}}}
+```
+
+Select the asset with a world-space XYZ origin and a world-space XZ spawn inside the map. At a sample, world Y is `origin[1] + elevationOffsetMeters + sample × elevationScaleMeters`. The example subtracts the grid's elevation offset so the lowest representable sample is at world Y = 0.
+
+```json
+{"operation":"terrain.set","params":{"terrain":{"terrainId":"<ID from terrain.list>","origin":[0,-542,0],"spawn":[2600,1900]}}}
+```
+
+`terrain.get` returns the saved selection. The viewer keeps the current surface and player position while loading, then places the player at the new spawn. A load failure leaves the current surface in place and the viewer reports a loading error. Use `terrain.set` with `{"terrain":null}` to restore the flat floor. Existing scene objects keep their authored positions.
+
+```json
+{"operation":"terrain.getHeight","params":{"x":2600,"z":1900}}
+```
+
+The server returns `{"available":true,"y":42.5}`, `{"available":false,"reason":"outside"}`, or `{"available":false,"reason":"noTerrain"}`. Queries work with the viewer disconnected. The server samples the saved selection and caches its decoded grid after the first in-bounds query. A query can reflect a new saved terrain while the viewer is still displaying the previous terrain during loading or after a load failure. The server uses the same triangle interpolation as browser ground-following and Spatial Mark Mode. Thumbstick movement stops at the map edge, and the seated height offset stays additive. Spatial Mark Mode first intersects the terrain, then uses its ordinary vertical adjustment.
+
+## Sky appearance
+
+Use `scene.getSky` to read the saved sky and `scene.setSky` to apply a color gradient or a static panorama.
+
+```json
+{"operation":"scene.setSky","params":{"sky":{"horizon":"#cad5de","overhead":"#18366f"}}}
+```
+
+The sky blends from the horizon color when looking straight ahead horizontally to the overhead color straight up. Below the horizon, the background uses the horizon color. Use the same color for both fields for a solid sky, or pass `{"sky":null}` to restore the default blue-gray background. The sky is saved with the scene and survives `scene.clear`.
+
+For a star field or cloud panorama, upload a seamless 360° equirectangular image with a 2:1 width-to-height ratio through the texture API. The center of the image faces the initial forward direction when yaw is zero. The optional yaw rotates the sky around world Y, in degrees from −360 to 360. The panorama stays fixed in world direction at infinite distance as you walk or turn.
+
+```json
+{"operation":"scene.setSky","params":{"sky":{"textureId":"<ID from texture.list>","yaw":90}}}
+```
 
 ## Controller input modes
 
@@ -595,7 +645,11 @@ The required recipe fields are a 32-bit unsigned `seed`, the local rectangle's `
 
 - `rotationRanges` takes three `[min,max]` pairs for XYZ Euler angles in degrees. Omit it for identity rotation.
 - `scaleRanges` takes three `[min,max]` pairs for positive X, Y, and Z scale. For one scale factor sampled per instance and applied to all axes, use `uniformScale` instead. Omit both for unit scale.
-- Use equal endpoints for fixed values. Generated positions have a local Y of zero. Use the collection transform to adjust the world position or orientation of the patch.
+- Use equal endpoints for fixed values. Without a terrain reference, generated positions have a local Y of zero. Use the collection transform to adjust the world position or orientation of the patch.
+
+To fit a patch to terrain, add `"terrain":{"terrainId":"<ID from terrain.list>","origin":[0,-542,0]}` inside the recipe. Use the same XYZ origin as the terrain you want the patch to match. The server samples world-space X/Z in the uploaded grid and converts each elevation back to collection-local Y. The collection must be upright, and its entire footprint must fit inside the map. Yaw and scale are supported. Per-instance rotation still comes from the recipe.
+
+Fitting happens on `scatter.create` and `scatter.update`. The saved recipe keeps its terrain reference and the transform used at fit time, so changing the selected scene terrain or restarting the server leaves the patch in place. If you move the collection and want it to follow the terrain at its new location, call `scatter.update` with the recipe again.
 
 Use `scatter.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `scatter.update` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
 

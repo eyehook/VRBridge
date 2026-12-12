@@ -1,3 +1,6 @@
+import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
+import { readTerrainGrid, terrainMetadata } from './terrain.js';
+import { createHeightfield } from '../client/heightfield.js';
 import { behaviorCollections, behaviorLiveOperations } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
@@ -16,8 +19,9 @@ import { readTextureMetadata } from './textures.js';
 
 export async function openScene(limits, transport) {
   const { initial, save } = await openSceneStorage();
+  const terrainAsset = initial.terrain && await terrainMetadata(initial.terrain.terrainId);
   return createSceneState(limits, {
-    initial, save, publish: transport.publishScene, queryViewer: transport.execute,
+    initial, save, terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
   });
 }
@@ -75,9 +79,10 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
 }
 
 export function createSceneState(limits, {
-  initial, save, publish, queryViewer, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
+  initial, save, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
 }) {
-  let { nextId } = initial;
+  let { nextId, floor = null, sky = null, terrain = null } = initial;
+  let terrainSampler;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
   let collections = initial.collections ?? new Map();
   let tracks = restoreAnimations(initial.animations ?? [], initial.objects);
@@ -86,7 +91,7 @@ export function createSceneState(limits, {
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
-  const operations = [...Object.values(definitions), ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
+  const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
   const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map() });
   let behaviors = removeOrphanedBehaviors({
     volume: new Map((initial.behaviors?.volume ?? []).map(row => [row.id, row])),
@@ -389,8 +394,18 @@ export function createSceneState(limits, {
     const nextBehaviors = cleared ? emptyBehaviors()
       : hasDeletion ? removeOrphanedBehaviors(behaviors, nextObjects, nextTracks) : behaviors;
     const savedBehaviors = serializeBehaviors(nextBehaviors);
+    const nextFloor = change.type === 'scene.floor' ? change.floor : floor;
+    const nextSky = change.type === 'scene.sky' ? change.sky : sky;
+    const nextTerrain = change.type === 'scene.terrain' ? change.terrain : terrain;
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), behaviors: savedBehaviors }, signal);
+      animations: saveAnimations(nextTracks), behaviors: savedBehaviors, floor: nextFloor, sky: nextSky, terrain: nextTerrain }, signal);
+    terrain = nextTerrain;
+    if (change.type === 'scene.terrain') {
+      terrainAsset = change.terrainAsset;
+      if (terrainSampler?.key !== terrainSamplerKey(terrain)) terrainSampler = undefined;
+    }
+    floor = nextFloor;
+    sky = nextSky;
     const behaviorsChanged = nextBehaviors !== behaviors;
     behaviors = nextBehaviors;
     for (const id of particlePlayback.keys()) if (!nextObjects.has(id)) particlePlayback.delete(id);
@@ -448,7 +463,7 @@ export function createSceneState(limits, {
       const editedBehaviors = { ...behaviors, [kind]: next };
       const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
       const saved = serializeBehaviors(nextBehaviors);
-      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), behaviors: saved }, signal);
+      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), behaviors: saved, floor, sky, terrain }, signal);
       behaviors = nextBehaviors;
       publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
       return definition ? row : { id };
@@ -552,6 +567,20 @@ export function createSceneState(limits, {
     return reply.result;
   });
 
+  async function fitScatter(recipe, count, object, signal) {
+    if (!recipe.terrain) return generateScatter(recipe, count);
+    const { terrainId, origin } = recipe.terrain;
+    const asset = terrainId === terrainAsset?.id ? terrainAsset : await terrainMetadata(terrainId);
+    if (!asset) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown scatter terrain asset.');
+    const context = await evaluation([object.parent], signal);
+    const frame = world(object, context).toArray();
+    const field = terrainSamplerKey(recipe.terrain) === terrainSamplerKey(terrain)
+      ? await getTerrainSampler(asset, origin)
+      : createHeightfield(asset.manifest, origin, await readTerrainGrid(asset));
+    signal?.throwIfAborted();
+    return generateScatter(recipe, count, field, frame);
+  }
+
   async function create({ type, geometry, meshId, instances, recipe, particles, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
     const issue = geometryIssue(type, size);
@@ -573,7 +602,7 @@ export function createSceneState(limits, {
     if (type === 'instanced') {
       const count = recipe ? scatterCount(recipe) : instances.length;
       checkCapacity(count);
-      const collection = recipe ? generateScatter(recipe, count)
+      const collection = recipe ? await fitScatter(recipe, count, data, signal)
         : { nextId: count, rows: new Map(instances.map((instance, index) => [index + 1, prepareInstance(instance)])) };
       if (recipe) data.generator = scatterGenerator;
       data.instanceCount = count;
@@ -599,8 +628,8 @@ export function createSceneState(limits, {
     const current = lookupScatter(id);
     const instanceCount = scatterCount(recipe);
     checkCapacity(Math.max(0, instanceCount - current.rows.size));
-    const collection = generateScatter(recipe, instanceCount);
     const object = { ...lookup(id), instanceCount };
+    const collection = await fitScatter(recipe, instanceCount, object, signal);
     const change = { type: 'scene.upsert', object, resetInstances: true };
     await commit(new Map(objects).set(id, object), nextId, change, signal,
       new Map(collections).set(id, collection), instanceCount ? packInstances(collection.rows) : undefined);
@@ -765,6 +794,78 @@ export function createSceneState(limits, {
     await commit(next, nextId, { type: 'scene.delete', id }, signal, nextCollections, undefined, nextTracks);
     return { id, deleted: true };
   });
+  registry.registerDefinition(definitions.getFloor, () => ({ floor }));
+  mutate(definitions.setFloor, async ({ floor: appearance }, signal) => {
+    if (appearance?.textureId && !await textureMetadata(appearance.textureId)) {
+      throw new OperationError('TEXTURE_NOT_FOUND', 'No uploaded texture has that ID.');
+    }
+    const next = appearance?.color ? { color: appearance.color.toLowerCase() } : appearance;
+    await commit(objects, nextId, { type: 'scene.floor', floor: next }, signal);
+    return { floor };
+  });
+
+  registry.registerDefinition(definitions.getSky, () => ({ sky }));
+  mutate(definitions.setSky, async ({ sky: appearance }, signal) => {
+    let next = appearance;
+    if (appearance?.textureId) {
+      const metadata = await textureMetadata(appearance.textureId);
+      if (!metadata) throw new OperationError('TEXTURE_NOT_FOUND', 'No uploaded texture has that ID.');
+      if (metadata.width !== 2 * metadata.height) {
+        throw new OperationError('INVALID_PARAMETERS', 'Sky panoramas must have a 2:1 width-to-height ratio.');
+      }
+    } else if (appearance) {
+      next = { horizon: appearance.horizon.toLowerCase(), overhead: appearance.overhead.toLowerCase() };
+    }
+    await commit(objects, nextId, { type: 'scene.sky', sky: next }, signal);
+    return { sky };
+  });
+
+  function terrainSamplerKey(selection) {
+    return selection && JSON.stringify([selection.terrainId, selection.origin]);
+  }
+
+  function getTerrainSampler(asset, origin) {
+    if (!terrainSampler) {
+      const entry = {
+        key: terrainSamplerKey(terrain),
+        ready: readTerrainGrid(asset).then(bytes => createHeightfield(asset.manifest, origin, bytes)),
+      };
+      terrainSampler = entry;
+      // Allow retries after a read failure without evicting a newer selection.
+      entry.ready.catch(() => {
+        if (terrainSampler === entry) terrainSampler = undefined;
+      });
+    }
+    return terrainSampler.ready;
+  }
+
+  registry.registerDefinition(terrainOperations.height, async ({ x, z }, signal) => {
+    if (!terrain) return { available: false, reason: 'noTerrain' };
+    if (!terrainAsset) throw new OperationError('OBJECT_NOT_FOUND', 'The saved terrain asset is missing.');
+    const asset = terrainAsset;
+    const { origin } = terrain;
+    const { minX, maxX, minZ, maxZ } = terrainBounds(asset.manifest, origin);
+    if (x < minX || x > maxX || z < minZ || z > maxZ) return { available: false, reason: 'outside' };
+    const field = await getTerrainSampler(asset, origin);
+    signal?.throwIfAborted();
+    return { available: true, y: field.height(x, z) };
+  });
+
+  registry.registerDefinition(terrainOperations.get, () => ({ terrain }));
+  mutate(terrainOperations.set, async ({ terrain: selection }, signal) => {
+    const asset = selection && await terrainMetadata(selection.terrainId);
+    if (selection) {
+      if (!asset) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown terrain asset.');
+      const { minX, minZ, maxX, maxZ } = terrainBounds(asset.manifest, selection.origin);
+      const [spawnX, spawnZ] = selection.spawn;
+      if (spawnX < minX || spawnX > maxX || spawnZ < minZ || spawnZ > maxZ) {
+        throw new OperationError('INVALID_PARAMETERS', 'The spawn must be inside the terrain bounds.');
+      }
+    }
+    await commit(objects, nextId, { type: 'scene.terrain', terrain: selection, terrainAsset: asset }, signal);
+    return { terrain };
+  });
+
   mutate(definitions.clear, async (_, signal) => {
     const removed = objects.size;
     await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map(), undefined, new Map());
@@ -774,7 +875,7 @@ export function createSceneState(limits, {
   return {
     operations,
     *snapshot() {
-      yield [{ type: 'scene.snapshot', objects: [...objects.values()],
+      yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, sky, terrain, terrainAsset,
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size ? { animations: [...tracks.values()] } : {}) }];
       for (const [id, { rows }] of collections) {

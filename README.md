@@ -8,7 +8,7 @@ Install Node.js 22 or newer and run `npm ci` once. The launcher can also use the
 
 Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platform Tools on the Mac, and connect the headset with a USB data cable. Unlock the Quest and approve USB debugging. Run `./start.sh` or double-click `Start-VR.command`. Open the printed localhost URL in Quest Browser and choose **Enter VR**. ADB reverse forwards the port over USB, and browsers recognize localhost as a secure context for WebXR.
 
-Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The floor grid marks one-meter squares.
+Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The default floor grid marks one-meter squares. You can replace it with a solid color or a repeating texture using the [floor appearance API](API.md#flat-floor-appearance). The [sky appearance API](API.md#sky-appearance) sets the horizon and overhead colors or an uploaded 360° panorama.
 
 Each VR session starts in **Default**, with right **A** and **B** available for scene bindings. Ask Codex “Switch to Admin mode” to use the built-in controller tools or “Switch to Default mode” to return. Returning to Default closes settings and cancels any unfinished mark, preserving the last confirmed mark.
 
@@ -22,7 +22,7 @@ In **Admin**, press right **B** to open or close settings. Aim with the right co
 
 ### Spatial Mark Mode
 
-1. In **Admin**, press **A** on the right controller. Aim its pointer at the floor to move the red wireframe cube along world Y = 0.
+1. In **Admin**, press **A** on the right controller. Aim its pointer at the floor or active terrain to position the red wireframe cube.
 2. Press the right trigger to lock X and Z. Aim along the vertical guide to adjust height, then release and press the trigger again to confirm. The cube turns green and the pointer and guide disappear.
 3. Hold the right grip in either phase to snap the adjustable coordinates to the world-aligned 0.25 m grid. Release it to resume continuous placement. Press **A** during either phase to cancel and restore the previous green mark.
 
@@ -33,6 +33,10 @@ For “Create a red sphere at the mark,” “Move the blue box to the mark,” 
 For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop settings preview, which opens on Console. Use the mouse to select tabs and adjust the slider. Tracked poses and device-relative placement require an immersive session.
 
 Reload the page to pick up browser file changes. Restart the bridge after changing server code or `VERSION`, then reload the viewer. The server rejects viewers whose page version differs from the running bridge. The bridge defaults to port 8080. Use `PORT=8090 ./start.sh` to select another port, and Ctrl+C to stop. For HTTPS and WSS, set `VRBRIDGE_TLS_CERT` and `VRBRIDGE_TLS_KEY` to PEM files for a localhost certificate trusted by both devices before launching.
+
+## Heightmap terrain
+
+Upload and select a [heightmap](API.md#heightmap-terrain) to replace the flat floor. The viewer uses the saved floor color or texture, and thumbstick movement follows the terrain. The seated offset adds height above the local surface.
 
 ## Interactive scenes
 

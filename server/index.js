@@ -1,3 +1,4 @@
+import { serveTerrain } from './terrain.js';
 import { readFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -82,6 +83,10 @@ async function handle(request, response) {
   }
   if (path === '/mesh/uploads' || path.startsWith('/mesh/uploads/')) {
     await handleMesh(request, response, path === '/mesh/uploads' ? undefined : path.slice('/mesh/uploads/'.length));
+    return;
+  }
+  if (path.startsWith('/terrain/assets/')) {
+    await serveTerrain(request, response, path.slice('/terrain/assets/'.length));
     return;
   }
   if (path.startsWith('/assets/')) {

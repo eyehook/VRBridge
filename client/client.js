@@ -1,7 +1,12 @@
+import { terrainTravelFraction } from './heightfield.js';
+import { createTerrain } from './terrain.js';
 import { particleStatsOperation } from './particle-schema.js';
 import * as THREE from 'three';
 import { createRegistry } from './operations.js';
 import { createSceneRenderer } from './scene.js';
+import { createGround } from './ground.js';
+import { createSky } from './sky.js';
+import { createTextureCache } from './texture-cache.js';
 import { createParentTracking, createTracking } from './tracking.js';
 import { connectApplication } from './connection.js';
 import { pollTranscript } from './transcript.js';
@@ -17,14 +22,12 @@ const connection = document.querySelector('#connection');
 const enterVR = document.querySelector('#enter-vr');
 const xrStatus = document.querySelector('#xr-status');
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#bacbd8');
 const controls = document.querySelector('.controls');
 const rig = new THREE.Group();
 scene.add(rig);
 const move = createLocomotion(rig);
 const updateHandMarkers = createHandMarkers(rig);
 const registry = createRegistry();
-const spatialMark = createSpatialMark(registry, scene, rig);
 
 const desktopCamera = new THREE.PerspectiveCamera(55, 1, 0.05, 30);
 desktopCamera.position.y = 1.55;
@@ -36,15 +39,35 @@ renderer.xr.setReferenceSpaceType('local-floor');
 renderer.xr.setFoveation(0);
 document.querySelector('main').append(renderer.domElement);
 
-const ground = new THREE.Group();
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(120, 120),
-  new THREE.MeshBasicMaterial({ color: '#f4f1e8' }));
-floor.rotation.x = -Math.PI / 2;
-ground.add(floor);
-const grid = new THREE.GridHelper(120, 120, '#b5b8b8', '#b5b8b8');
-grid.position.y = 0.002;
-ground.add(grid);
-scene.add(ground);
+const textures = createTextureCache();
+const setSky = createSky(scene, textures);
+const ground = createGround(scene, textures);
+const headOffset = new THREE.Vector3();
+let pendingSpawn;
+let groundY = 0;
+
+const terrain = createTerrain(scene, () => {
+  const bounds = terrain.bounds;
+  pendingSpawn = terrain.spawn;
+  ground.setVisible(!bounds);
+  ground.recenter(bounds ? 0 : rig.position.x, bounds ? 0 : rig.position.z);
+  terrain.setMaterial(ground.material);
+  const far = bounds ? Math.max(50, Math.hypot(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) + 50) : 50;
+  xrCamera.far = far;
+  desktopCamera.far = bounds ? far : 30;
+  xrCamera.updateProjectionMatrix();
+  desktopCamera.updateProjectionMatrix();
+  const [x, z] = pendingSpawn ?? [0, 0];
+  desktopCamera.position.set(x, (terrain.height(x, z) ?? 0) + 1.55, z);
+  if (!bounds) {
+    groundY = 0;
+    if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset);
+  }
+  spatialMark.cancel();
+  renderScene.interruptParticles();
+});
+const spatialMark = createSpatialMark(registry, scene, rig, terrain);
+
 scene.add(new THREE.HemisphereLight('#e6efff', '#8a7765', 2));
 for (const [position, intensity] of [[[3, 5, 2], 3], [[-3, 4, -5], 1.5]]) {
   const light = new THREE.DirectionalLight('#ffffff', intensity);
@@ -57,7 +80,7 @@ const adminSettings = createAdminSettings({
   settings,
   commitSettings(draft) {
     Object.assign(settings, draft);
-    if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset);
+    if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset, groundY);
     saveSettings(settings);
   },
 });
@@ -139,6 +162,8 @@ const controllerInput = createControllerInput(registry, () => {
 renderer.xr.addEventListener('sessionstart', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
+  pendingSpawn = terrain.spawn;
+  groundY = 0;
   applyHeightOffset(rig, settings.heightOffset);
 });
 renderer.xr.addEventListener('sessionend', () => {
@@ -149,23 +174,56 @@ renderer.xr.addEventListener('sessionend', () => {
   rig.position.set(0, 0, 0);
   rig.quaternion.identity();
   rig.updateMatrixWorld(true);
-  ground.position.set(0, 0, 0);
+  groundY = 0;
+  ground.recenter(0, 0);
   resize();
 });
 resize();
 
-function updateXR(frame, reference, head, dt, { left, right }) {
+function updateTerrainPosition(head, previousX, previousZ) {
+  const { minX, minZ, maxX, maxZ } = terrain.bounds;
+  headOffset.copy(head.position).applyQuaternion(rig.quaternion);
+  if (pendingSpawn) {
+    rig.position.x = pendingSpawn[0] - headOffset.x;
+    rig.position.z = pendingSpawn[1] - headOffset.z;
+    pendingSpawn = undefined;
+  }
+  let x = rig.position.x + headOffset.x;
+  let z = rig.position.z + headOffset.z;
+  if (previousX !== undefined) {
+    const dx = x - previousX;
+    const dz = z - previousZ;
+    const fraction = terrainTravelFraction(terrain.bounds, previousX, previousZ, dx, dz);
+    x = previousX + fraction * dx;
+    z = previousZ + fraction * dz;
+  }
+  x = THREE.MathUtils.clamp(x, minX, maxX);
+  z = THREE.MathUtils.clamp(z, minZ, maxZ);
+  rig.position.x = x - headOffset.x;
+  rig.position.z = z - headOffset.z;
+  groundY = terrain.height(x, z);
+  applyHeightOffset(rig, settings.heightOffset, groundY);
+}
+
+function updateXR(frame, reference, head, dt, { left, right }, allowMovement) {
+  if (allowMovement) updateHandMarkers(frame, reference);
+  if (!head) return;
+  if (terrain.active) updateTerrainPosition(head);
+  if (!allowMovement) return;
+
   const x = left?.axes[2] ?? 0;
   const y = left?.axes[3] ?? 0;
   const turn = right?.gamepad.axes[2] ?? 0;
-  updateHandMarkers(frame, reference);
-  if (!head || (!x && !y && !turn)) return;
+  if (!x && !y && !turn) return;
+  const previousX = rig.position.x + headOffset.x;
+  const previousZ = rig.position.z + headOffset.z;
   move(head, x, y, turn, dt);
-  ground.position.set(Math.round(rig.position.x), 0, Math.round(rig.position.z));
+  if (terrain.active) updateTerrainPosition(head, previousX, previousZ);
+  else ground.recenter(rig.position.x, rig.position.z);
 }
 
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
-const renderScene = createSceneRenderer(scene, parentTracking.frames);
+const renderScene = createSceneRenderer(scene, parentTracking.frames, { ground, terrain, textures, setSky });
 renderScene.registerBehaviors(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
 let trackedReference;
@@ -192,25 +250,29 @@ renderer.setAnimationLoop((time, frame) => {
     controllerEvents = input.events;
     const toggledSettings = input.admin?.settings;
     if (toggledSettings) setSettingsOpen(!adminSettings.open);
+    updateXR(frame, reference, viewer?.transform, dt, input, !adminSettings.open && !toggledSettings);
     if (adminSettings.open) {
       const pose = reference && input.right?.targetRayMode === 'tracked-pointer'
         ? frame.getPose(input.right.targetRaySpace, reference) : null;
       adminSettings.updateXR(viewer?.transform, rig.matrixWorld, pose, input.admin.selectSettings, dt);
-    } else if (!toggledSettings) {
-      updateXR(frame, reference, viewer?.transform, dt, input);
-      if (input.admin) spatialMark.update(frame, reference, input.right, input.admin);
+    } else if (!toggledSettings && input.admin) {
+      spatialMark.update(frame, reference, input.right, input.admin);
     }
+    if (terrain.active && viewer) terrain.update(rig.position.x + headOffset.x, rig.position.z + headOffset.z);
     parentTracking.update(frame, reference, viewer);
   } else if (adminSettings.open) {
     adminSettings.updateDesktop(desktopCamera, dt);
   }
-  if (!frame) parentTracking.update();
+  if (!frame) {
+    terrain.update(desktopCamera.position.x, desktopCamera.position.z);
+    parentTracking.update();
+  }
   renderScene.tick(undefined, controllerEvents);
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
 });
 
 createTracking(registry, renderer.xr, rig);
-registerScreenshot(registry, { renderer, rig, desktopCamera, getScene: () => adminSettings.open ? adminSettings.scene : scene });
+registerScreenshot(registry, { renderer, rig, xrCamera, desktopCamera, getScene: () => adminSettings.open ? adminSettings.scene : scene });
 connectApplication({
   version,
   registry,

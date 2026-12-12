@@ -14,12 +14,14 @@ import { primitive } from './primitive.js';
 
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 
-export function createSceneRenderer(scene, referenceFrames = new Map()) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache() } = {}) {
   const managed = new Map();
   const errors = new Map();
   const emitters = new Map();
   let particleSession;
-  const textures = createTextureCache();
+  let floorError = false;
+  let skyError = false;
+  let terrainError = false;
   const meshes = createMeshCache();
 
   const evaluator = createTransformEvaluator();
@@ -388,6 +390,30 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
     if (visibility.has(id)) entry.mesh.visible = visibility.get(id);
   }
 
+  async function updateAppearance(apply, appearance, signal, label) {
+    if (!apply) return false;
+    try {
+      await apply(appearance, signal);
+      return false;
+    } catch (error) {
+      signal?.throwIfAborted();
+      console.error(`VRBridge ${label} could not load:`, error);
+      return true;
+    }
+  }
+
+  async function updateTerrain(message, signal) {
+    if (!terrain) return;
+    try {
+      await terrain.set(message.terrain ?? null, message.terrainAsset, signal);
+      terrainError = false;
+    } catch (error) {
+      signal?.throwIfAborted();
+      terrainError = true;
+      console.error('VRBridge terrain could not load:', error);
+    }
+  }
+
   async function render(message, signal) {
     signal?.throwIfAborted();
     switch (message.type) {
@@ -440,8 +466,22 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
           authoredParticlePlayback.set(object.id, signature);
         }
         behavior.sync(message.behaviors, freshSession);
+        skyError = await updateAppearance(updateSky, message.sky ?? null, signal, 'sky');
+        floorError = await updateAppearance(ground?.setAppearance, message.floor ?? null, signal, 'floor');
+        if (ground) terrain?.setMaterial(ground.material);
+        await updateTerrain(message, signal);
         break;
       }
+      case 'scene.sky':
+        skyError = await updateAppearance(updateSky, message.sky, signal, 'sky');
+        break;
+      case 'scene.terrain':
+        await updateTerrain(message, signal);
+        break;
+      case 'scene.floor':
+        floorError = await updateAppearance(ground?.setAppearance, message.floor, signal, 'floor');
+        if (ground) terrain?.setMaterial(ground.material);
+        break;
       case 'scene.behaviors':
         behavior.sync(message.behaviors, false, message.edited);
         break;
@@ -535,7 +575,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map()) {
         break;
     }
     tickSceneOnly();
-    return errors.size;
+    return errors.size + Number(floorError) + Number(skyError) + Number(terrainError);
   }
   return Object.assign(render, {
     tick, interruptParticles,

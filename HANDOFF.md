@@ -1,6 +1,10 @@
 # VRBridge handoff
 
-Last updated December 11, 2026. Branch `main`. Version `0.2.22`.
+Last updated December 11, 2026. Branch `main`. Version `0.2.28`.
+
+Terrain accepts one gzip-compressed 16-bit height grid and a manifest. The browser builds stitched LOD meshes, follows the sampled surface during thumbstick movement, and uses the same surface for spatial marking. The server answers height queries from the saved selection, even with the viewer disconnected, and caches the selected grid after the first in-bounds query. The saved floor appearance also styles terrain. Scatter recipes can reference a terrain asset and origin to fit instance heights on the server. The fit is reproduced on restart.
+
+The flat floor accepts a saved color, a world-aligned repeating texture from the existing asset store, or null for the default grid. It remains at world Y = 0 and survives `scene.clear`. The sky saves either a horizon-to-overhead gradient or a static 2:1 panorama with optional yaw. Null restores the default solid background.
 
 Admin B now opens an upright settings panel with VR and Console tabs. The VR tab applies a 0–2 m seated height adjustment to the shared XR rig in 0.05 m steps. The modal uses a local Tactile source copy. Edits update a draft until the panel closes, which applies and saves the settings together. Console uses the existing transcript poller, which continues while the modal is closed.
 
@@ -14,12 +18,15 @@ Default routes controller events to scene bindings. Entering Admin or losing a c
 
 ## Verification
 
-- All 38 tests passed with `node --test`. Settings tests covered local storage validation, all 41 slider values during one simulated XR drag with the rig held steady, applying and saving on panel close, discarding pending edits, controller and player frames, parented objects, Console updates, and asset serving. The loopback test covers trigger cleanup in the viewer, cascading removal, preservation of surviving actions, and stale definitions on restart.
-- Headless Chrome passed the desktop settings toggle, tab selection, dragging to 2.00 m, saving only when the panel closes, persistence after reload, and transcript polling while closed.
+- All 43 tests passed with `node --test`. The loopback test verifies concurrent offline terrain height queries after restart, origin changes, and terrain reset. Terrain scatter checks cover world-space elevation fitting with yaw and scale, persistence, refitting after a move, and return to flat scatter. Floor checks covered live changes, world-aligned tiling across recentering, texture validation and isolation, grid reset, and restart persistence. Sky checks covered live updates, panorama validation, restart persistence, and reset. Settings tests covered local storage validation, all 41 slider values during one simulated XR drag with the rig held steady, applying and saving on panel close, discarding pending edits, controller and player frames, parented objects, Console updates, and asset serving. The loopback test covers trigger cleanup in the viewer, cascading removal, preservation of surviving actions, and stale definitions on restart.
+- Headless Chrome loaded and rendered the complete 5,324 × 3,916 Snow Mountain base heightmap, verified a height query against the source grid, and reset to the flat floor. It also verified the sky gradient, panorama rendering and rotation, floor rendering, and reset. It also passed the desktop settings toggle, tab selection, dragging to 2.00 m, saving only when the panel closes, persistence after reload, and transcript polling while closed.
+- On Quest, the user confirmed that spatial marking hits the hillside and thumbstick movement stops at the terrain edge. The pine grove and grass patch fit the terrain, and the hills, sky, and vegetation returned after stopping and restarting the bridge and reloading the viewer. These scene assets are stored locally in Git-ignored scene data.
 - In the live Quest scene, the user confirmed that both trigger-held hand flames worked with full velocity inheritance, that the cube smoke switched on and off at the five-meter boundary, and that Admin marking and the return to Default worked. For Admin Settings, the user also confirmed the seated height offset and live Console updates on Quest. The live scene is stored locally and is outside the Git commit.
 - Git whitespace checks passed.
 
 ## Remaining work
+
+- On Quest, check panorama seams and sharpness and floor texture appearance while walking across recenter boundaries. Measure frame timing across terrain LOD transitions and check the seated offset while walking uphill and downhill on Quest.
 
 - On Quest, exercise an automatic door and parented vision cone. Verify Admin entry while a press action is active and measure frame time with a small number of enabled trigger pairs amid many unrelated scene objects.
 - On Quest, verify disable and re-enable with a dissipating plume, then test the fountain, animated smoke, and rotating sprinkler. Measure frame time, draw calls, buffer uploads, and memory stability while varying particle size, blending, and overlapping emitter count.

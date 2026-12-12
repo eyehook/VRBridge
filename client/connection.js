@@ -66,7 +66,7 @@ export function connectApplication({ version, registry, renderScene, onStatus })
           if (session.signal.aborted) return;
           const errors = await renderScene(command, session.signal);
           if (!session.signal.aborted) {
-            onStatus(true, errors ? `Connected · ${errors} scene object(s) could not load` : undefined);
+            onStatus(true, errors ? `Connected · ${errors} scene item(s) could not load` : undefined);
           }
         }).catch(error => {
           if (!session.signal.aborted) {

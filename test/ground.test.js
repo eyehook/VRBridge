@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { RepeatWrapping, Scene, Texture, Vector2 } from 'three';
+import { createGround } from '../client/ground.js';
+import { createSceneRenderer } from '../client/scene.js';
+
+test('flat floor applies live appearances and anchors an isolated tiling sampler to the world', async () => {
+  const scene = new Scene();
+  const source = new Texture();
+  let acquired = 0;
+  let released = 0;
+  const textures = {
+    acquire() {
+      acquired++;
+      return { ready: Promise.resolve(source), release: () => released++ };
+    },
+  };
+  const ground = createGround(scene, textures);
+  const render = createSceneRenderer(scene, new Map(), { ground, textures });
+  const [floor, grid] = scene.children[0].children;
+
+  async function setFloor(appearance) {
+    assert.equal(await render({ type: 'scene.floor', floor: appearance }), 0);
+  }
+  assert.equal(grid.visible, true);
+  await setFloor({ color: '#506437' });
+  assert.equal(floor.material.color.getHexString(), '506437');
+  assert.equal(grid.visible, false);
+
+  await setFloor({ textureId: 'texture', tileSize: 2.5 });
+  const map = floor.material.map;
+  assert.notEqual(map, source);
+  assert.notEqual(source.wrapS, RepeatWrapping);
+  assert.equal(map.wrapS, RepeatWrapping);
+  assert.equal(map.wrapT, RepeatWrapping);
+
+  function tileAtFixedWorldPoint() {
+    const { x, z } = floor.parent.position;
+    map.updateMatrix();
+    return map.transformUv(new Vector2(0.5 + (0.4 - x) / 120, 0.5 + (0.7 + z) / 120));
+  }
+  const original = tileAtFixedWorldPoint();
+  ground.recenter(-17, 31);
+  assert.ok(tileAtFixedWorldPoint().distanceTo(original) < 1e-12);
+  await setFloor({ textureId: 'texture', tileSize: 4 });
+  assert.equal(acquired, 1);
+  assert.equal(map.repeat.x, 30);
+
+  let disposed = false;
+  map.addEventListener('dispose', () => { disposed = true; });
+  await render({ type: 'scene.snapshot', objects: [] });
+  assert.equal(disposed, true);
+  assert.equal(released, 1);
+  assert.equal(grid.visible, true);
+  assert.equal(floor.material.map, null);
+  assert.equal(floor.material.color.getHexString(), 'f4f1e8');
+});

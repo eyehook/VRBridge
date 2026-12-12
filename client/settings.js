@@ -21,8 +21,8 @@ export function saveSettings(settings, getStorage = () => globalThis.localStorag
   }
 }
 
-export function applyHeightOffset(rig, heightOffset) {
+export function applyHeightOffset(rig, heightOffset, groundY = 0) {
   // Locomotion translates X and Z and turns around world up.
-  rig.position.y = heightOffset;
+  rig.position.y = groundY + heightOffset;
   rig.updateMatrixWorld(true);
 }

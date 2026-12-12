@@ -3,7 +3,7 @@ import { PerspectiveCamera, WebGLRenderer } from 'three';
 import { OperationError } from './operations.js';
 import { sampleFrame } from './tracking.js';
 
-export function registerScreenshot(registry, { renderer, rig, desktopCamera, getScene }) {
+export function registerScreenshot(registry, { renderer, rig, xrCamera, desktopCamera, getScene }) {
   let captureRenderer;
   const camera = new PerspectiveCamera(55, 16 / 9, 0.05, 50);
 
@@ -22,6 +22,8 @@ export function registerScreenshot(registry, { renderer, rig, desktopCamera, get
         camera.quaternion.copy(desktopCamera.quaternion);
         camera.scale.copy(desktopCamera.scale);
       }
+      camera.far = renderer.xr.isPresenting ? xrCamera.far : desktopCamera.far;
+      camera.updateProjectionMatrix();
       signal.throwIfAborted();
       if (!captureRenderer) {
         captureRenderer = new WebGLRenderer({ antialias: true });

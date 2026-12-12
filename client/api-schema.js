@@ -1,3 +1,4 @@
+import { terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
 import { object } from './operations.js';
@@ -13,6 +14,19 @@ export const tuple = (length, items = number) => ({ type: 'array', minItems: len
 const position = tuple(3);
 const rotation = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const rgb = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' };
+export const floorSchema = { oneOf: [
+  { type: 'null' },
+  object({ color: rgb }, ['color']),
+  object({ textureId: textureIdSchema, tileSize: { type: 'number', minimum: 0.01, maximum: 1000 } },
+    ['textureId', 'tileSize']),
+] };
+const floorState = object({ floor: floorSchema }, ['floor']);
+export const skySchema = { oneOf: [
+  { type: 'null' },
+  object({ horizon: rgb, overhead: rgb }, ['horizon', 'overhead']),
+  object({ textureId: textureIdSchema, yaw: { type: 'number', minimum: -360, maximum: 360 } }, ['textureId']),
+] };
+const skyState = object({ sky: skySchema }, ['sky']);
 const unit = { type: 'number', minimum: 0, maximum: 1 };
 const material = { color: rgb, roughness: unit, metalness: unit, opacity: unit };
 const materialProperties = { ...material, doubleSided: boolean, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
@@ -144,6 +158,7 @@ export function sceneOperations(limits) {
     rotationRanges: tuple(3, angleRange),
     scaleRanges: tuple(3, scaleRange),
     uniformScale: scaleRange,
+    terrain: terrainPlacementSchema,
   }, ['seed', 'area', 'density']);
   const members = batch(reference);
   const groupRef = object({ group: reference }, ['group']);
@@ -165,7 +180,7 @@ export function sceneOperations(limits) {
       groupRef, hierarchyResult),
     deleteGroup: operation('group.delete', 'Delete the group and all descendants.',
       groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
-    createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle. Recipe area is [width,depth] in meters, density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range.',
+    createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle. Recipe area is [width,depth] in meters, density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range. Supply recipe.terrain to fit the instances to an uploaded heightmap.',
       object({ ...transforms, parent, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
     updateScatter: operation('scatter.update', 'Replace the full recipe of a procedural collection and regenerate its instances.',
       object({ id, recipe }, ['id', 'recipe']), collectionDescriptor),
@@ -204,6 +219,14 @@ export function sceneOperations(limits) {
     object(), sceneDescriptors),
     delete: operation('scene.delete', 'Remove one managed object and release its resources.',
     byId, object({ id, deleted: boolean }, ['id', 'deleted'])),
+    getFloor: operation('scene.getFloor', 'Read the saved flat floor appearance. Null represents the grid.',
+      object(), floorState),
+    setFloor: operation('scene.setFloor', 'Set a solid color or a texture repeating every tileSize meters. Use null to restore the grid.',
+      floorState, floorState),
+    getSky: operation('scene.getSky', 'Read the saved sky gradient or panorama. Null represents the default solid sky.',
+      object(), skyState),
+    setSky: operation('scene.setSky', 'Set sky colors or a 2:1 equirectangular texture with optional yaw in degrees. Use null to restore the default.',
+      skyState, skyState),
     clear: operation('scene.clear', 'Remove all managed objects while preserving the application environment.',
     object(), object({ removed: { type: 'integer' } }, ['removed'])),
   };

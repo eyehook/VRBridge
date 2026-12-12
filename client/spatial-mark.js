@@ -32,7 +32,7 @@ function setLine(line, x1, y1, z1, x2, y2, z2) {
   vertices.needsUpdate = true;
 }
 
-export function createSpatialMark(registry, scene, rig) {
+export function createSpatialMark(registry, scene, rig, terrain) {
   const box = new BoxGeometry(markerSize, markerSize, markerSize);
   const marker = new LineSegments(new EdgesGeometry(box), new LineBasicMaterial({ color: 0xff0000 }));
   box.dispose();
@@ -50,6 +50,7 @@ export function createSpatialMark(registry, scene, rig) {
   let confirmed = null;
   let lockedX = 0;
   let lockedZ = 0;
+  let lockedGroundY = 0;
   let valid = false;
 
   function readPosition() {
@@ -96,13 +97,24 @@ export function createSpatialMark(registry, scene, rig) {
 
     endpoint.copy(origin).addScaledVector(direction, idleRayLength);
     if (mode === MARK_HORIZONTAL) {
-      const distance = -origin.y / direction.y;
-      if (Math.abs(direction.y) >= minGroundSlope && distance > 0 && Number.isFinite(distance)) {
-        candidate.copy(origin).addScaledVector(direction, distance);
-        candidate.set(snapMark ? snap(candidate.x) : candidate.x, 0, snapMark ? snap(candidate.z) : candidate.z);
-        valid = finite(candidate);
-        if (valid) endpoint.copy(candidate);
+      if (terrain?.active) {
+        valid = terrain.intersect(origin, direction, candidate);
+        if (valid && snapMark) {
+          const x = snap(candidate.x);
+          const z = snap(candidate.z);
+          const y = terrain.height(x, z);
+          if (y !== null) candidate.set(x, y, z);
+          else valid = false;
+        }
+      } else {
+        const distance = -origin.y / direction.y;
+        if (Math.abs(direction.y) >= minGroundSlope && distance > 0 && Number.isFinite(distance)) {
+          candidate.copy(origin).addScaledVector(direction, distance);
+          candidate.set(snapMark ? snap(candidate.x) : candidate.x, 0, snapMark ? snap(candidate.z) : candidate.z);
+          valid = finite(candidate);
+        }
       }
+      if (valid) endpoint.copy(candidate);
       marker.visible = valid;
     } else {
       // Project onto the horizontal plane to find the ray parameter nearest the vertical line.
@@ -128,13 +140,14 @@ export function createSpatialMark(registry, scene, rig) {
       }
       lockedX = preview.x;
       lockedZ = preview.z;
+      lockedGroundY = preview.y;
       mode = MARK_VERTICAL;
     }
 
     setLine(ray, origin.x, origin.y, origin.z, endpoint.x, endpoint.y, endpoint.z);
     ray.visible = true;
     if (mode === MARK_VERTICAL) {
-      setLine(guide, lockedX, 0, lockedZ, lockedX, preview.y, lockedZ);
+      setLine(guide, lockedX, lockedGroundY, lockedZ, lockedX, preview.y, lockedZ);
       guide.visible = true;
     }
   }
