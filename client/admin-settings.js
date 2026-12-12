@@ -19,7 +19,30 @@ export function placeSettings(anchor, head) {
   anchor.translateZ(-panelDistance);
 }
 
-export function createAdminSettings({ settings, commitSettings }) {
+function profileText(profile) {
+  const status = 'Paused while settings are open';
+  if (!profile?.frameCount) return status + '\nClose settings to collect a fresh sample.';
+  const duration = value => value === null ? '—' : value.toFixed(2) + ' ms';
+  const metrics = values => [values?.median, values?.p95, values?.worst]
+    .map(value => duration(value ?? null)).join('   /   ');
+  const count = value => value?.toLocaleString('en-US') ?? '—';
+  const source = profile.source === 'xr' ? 'XR' : 'Desktop';
+  const rate = profile.refreshRateHz === null ? '' : '  ·  ' + profile.refreshRateHz + ' Hz';
+  return [
+    status,
+    source + rate + '  ·  Last ' + profile.windowMs / 1000 + ' s',
+    count(profile.frameCount) + (profile.frameCount === 1 ? ' scene frame' : ' scene frames'),
+    'Frame interval  ·  median / p95 / worst',
+    metrics(profile.frameIntervalMs),
+    'CPU callback  ·  median / p95 / worst',
+    metrics(profile.cpuFrameMs),
+    'Estimated missed frames   ' + count(profile.estimatedMissedFrames),
+    'Draw calls   ' + count(profile.drawCalls) + '       Triangles   ' + count(profile.triangles),
+    'Managed mesh instances   ' + count(profile.instances),
+  ].join('\n');
+}
+
+export function createAdminSettings({ settings, commitSettings, profiler }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#000000');
   const frameRoot = new THREE.Group();
@@ -58,6 +81,20 @@ export function createAdminSettings({ settings, commitSettings }) {
         onChange(value) { draft.heightOffset = value; },
       }],
     },
+    {
+      id: 'debug', label: 'Debug', show: visible => { if (visible) refreshProfile(); },
+      controls: [
+        { id: 'profile', type: 'label', width: rightColumnWidth, height: 380, fontSize: 26 },
+        {
+          id: 'resetProfile', type: 'button', label: 'Reset', width: 180, height: 58, fontSize: 25,
+          enabled: Boolean(profiler),
+          onActivate() {
+            profiler.reset();
+            refreshProfile();
+          },
+        },
+      ],
+    },
     { id: 'console', label: 'Console', controls: [], show: showTranscript },
   ];
   let open = false;
@@ -87,6 +124,10 @@ export function createAdminSettings({ settings, commitSettings }) {
   const panel = new XRRenderer(model, THREE, { unit });
   anchor.add(panel.object);
   showTranscript(false);
+
+  function refreshProfile() {
+    model.update('profile', { label: profileText(profiler?.snapshot()) });
+  }
 
   function showTranscript(visible) {
     transcript.mesh.visible = visible;

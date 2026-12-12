@@ -5,6 +5,7 @@ const forward = new Vector3(0, 0, -1);
 const epsilon = 1e-8;
 const geometries = new WeakMap();
 const compiled = new WeakMap();
+const profiles = new WeakMap();
 
 function interval(samples, value, key) {
   let low = 0;
@@ -129,6 +130,27 @@ function geometry(path) {
   return result;
 }
 
+function boundDistance(path, length, distance) {
+  if (!path.closed) return Math.max(0, Math.min(length, distance));
+  const remainder = distance % length;
+  return remainder < 0 ? remainder + length : remainder;
+}
+
+export function pathLength(path) {
+  return geometry(path).length;
+}
+
+export function samplePath(path, distances) {
+  const definition = geometry(path);
+  const position = new Vector3();
+  const tangent = new Vector3();
+  return distances.map(requestedDistance => {
+    const distance = boundDistance(path, definition.length, requestedDistance);
+    definition.evaluate(distance, definition.locate(distance, 1), position, tangent);
+    return { distance, position: position.toArray(), tangent: tangent.toArray() };
+  });
+}
+
 export const easings = {
   linear: t => t,
   'ease-in': t => t * t,
@@ -229,12 +251,10 @@ function transportedNormals(path, definition, reference) {
   return normals;
 }
 
-export function compilePath(track) {
-  const { path, orientation, easing } = track;
-  const previous = compiled.get(track.motion);
-  if (previous?.path === path && previous.orientation === orientation && previous.easing === easing) return previous;
-  const definition = geometry(path);
-  const segments = motion(track, definition.length);
+function compileProfile(track, length) {
+  const previous = profiles.get(track.motion);
+  if (previous?.path === track.path && previous.easing === track.easing) return previous;
+  const segments = motion(track, length);
   const end = segments.at(-1);
   const duration = end.time + end.duration;
   if (!(duration > 0 && duration <= 86400) || segments.some(segment => !(segment.time + segment.duration > segment.time))) {
@@ -244,6 +264,18 @@ export function compilePath(track) {
   const lastMoving = segments.findLastIndex(segment => segment.from !== segment.to);
   const reverseStart = lastMoving < 0 || lastMoving === segments.length - 1 ? duration : segments[lastMoving + 1].time;
   const reverseEnd = firstMoving < 0 ? duration : segments[firstMoving].time;
+  const profile = { path: track.path, easing: track.easing, segments, duration, reverseStart, reverseEnd };
+  profiles.set(track.motion, profile);
+  return profile;
+}
+
+export function compilePath(track) {
+  const { path, orientation, easing } = track;
+  const cacheKey = orientation ?? track.motion;
+  const previous = compiled.get(cacheKey);
+  if (previous?.path === path && previous.motion === track.motion && previous.easing === easing) return previous;
+  const definition = geometry(path);
+  const profile = compileProfile(track, definition.length);
   const mode = orientation?.mode ?? 'independent';
   const reference = orientation?.up ? new Vector3().fromArray(orientation.up).normalize() : up;
   const axis = orientation?.forward ? new Vector3().fromArray(orientation.forward).normalize() : forward;
@@ -251,8 +283,8 @@ export function compilePath(track) {
   if (mode === 'upright' && Math.abs(axis.y) > epsilon) throw new Error('Upright orientation requires a horizontal local forward axis.');
   const normals = mode === 'tangent' && definition.curve ? transportedNormals(path, definition, reference) : null;
   const axisCorrection = new Quaternion().setFromUnitVectors(axis, forward);
-  const result = { ...definition, duration, segments, path, orientation, easing, mode, reference, normals, axisCorrection, reverseStart, reverseEnd };
-  compiled.set(track.motion, result);
+  const result = { ...definition, ...profile, motion: track.motion, mode, reference, normals, axisCorrection };
+  compiled.set(cacheKey, result);
   return result;
 }
 
@@ -278,9 +310,11 @@ export function createPathEvaluator() {
       if (segment.time >= path.reverseStart) direction = 1;
       if (segment.time < path.reverseEnd && path.reverseEnd < path.duration) direction = -1;
     }
-    const distance = elapsed === segment.duration ? segment.to
+    const leadDistance = elapsed === segment.duration ? segment.to
       : segment.easing ? segment.from + (segment.to - segment.from) * segment.easing(elapsed / segment.duration)
         : Math.max(segment.from, Math.min(segment.to, segment.from + elapsed * (segment.speed + segment.acceleration * elapsed / 2)));
+    const distance = track.distanceOffset
+      ? boundDistance(track.path, path.length, leadDistance + track.distanceOffset) : leadDistance;
     const index = path.locate(distance, stationary ? -direction : direction);
     path.evaluate(distance, index, position, mode === 'independent' ? null : heading);
     if (track.space === 'world' && parentWorld) position.applyMatrix4(inverse.copy(parentWorld).invert());

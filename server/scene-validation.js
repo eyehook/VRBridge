@@ -1,0 +1,76 @@
+import { object, OperationError } from '../client/operations.js';
+
+const alias = { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$' };
+const operation = { type: 'string', minLength: 1, maxLength: 96 };
+const index = { type: 'integer', minimum: 0 };
+const error = object({ code: { type: 'string' }, message: { type: 'string' } }, ['code', 'message']);
+
+export const validateBatchOperation = {
+  name: 'scene.validateBatch',
+  description: 'Dry-run ordered scene authoring operations against a copy of the current scene. Use as on creates and {"$ref":"alias"} in later parameters. Refer to API.md for supported operations.',
+  parameters: object({
+    operations: { type: 'array', minItems: 1, maxItems: 64, items:
+      object({ operation, params: { type: 'object' }, as: alias }, ['operation']) },
+  }, ['operations']),
+  response: object({
+    valid: { type: 'boolean' },
+    results: { type: 'array', items: { oneOf: [
+      object({ index, operation, success: { enum: [true] } }, ['index', 'operation', 'success']),
+      object({ index, operation, success: { enum: [false] }, error }, ['index', 'operation', 'success', 'error']),
+    ] } },
+  }, ['valid', 'results']),
+};
+
+const idCreators = new Set([
+  'scene.create', 'group.create', 'instances.create', 'scatter.create',
+  'path.create', 'animation.create', 'volume.create', 'trigger.create',
+]);
+const authoringOperations = new Set([
+  ...idCreators,
+  'scene.update', 'scene.delete', 'scene.clear', 'scene.setFloor', 'scene.setSky',
+  'group.ungroup', 'group.delete', 'parent.add', 'parent.remove', 'parent.update',
+  'instances.add', 'instances.update', 'instances.remove', 'scatter.update', 'terrain.set',
+  'path.delete', 'animation.follow', 'animation.update', 'animation.delete',
+  'volume.update', 'volume.delete', 'trigger.update', 'trigger.delete',
+]);
+
+function resolveAliases(value, aliases, depth = 0) {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 32) throw new OperationError('INVALID_PARAMETERS', 'Batch parameters are nested too deeply.');
+  if (Array.isArray(value)) return value.map(item => resolveAliases(item, aliases, depth + 1));
+  if (Object.hasOwn(value, '$ref')) {
+    if (Object.keys(value).length !== 1 || typeof value.$ref !== 'string') {
+      throw new OperationError('INVALID_PARAMETERS', 'An alias reference must contain only a string $ref.');
+    }
+    if (!aliases.has(value.$ref)) {
+      throw new OperationError('UNRESOLVED_ALIAS', 'The reference must name an earlier successful create in this batch.');
+    }
+    return aliases.get(value.$ref);
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveAliases(item, aliases, depth + 1)]));
+}
+
+export async function validateBatch(operations, execute, signal) {
+  const aliases = new Map();
+  const results = [];
+  for (const [index, { operation, params = {}, as }] of operations.entries()) {
+    signal?.throwIfAborted();
+    const entry = { index, operation };
+    try {
+      if (!authoringOperations.has(operation)) {
+        throw new OperationError('UNSUPPORTED_BATCH_OPERATION', 'This operation is unavailable in a scene authoring dry run.');
+      }
+      if (as !== undefined && (!idCreators.has(operation) || aliases.has(as))) {
+        throw new OperationError('INVALID_PARAMETERS', 'Use a unique alias on a create operation that returns an ID.');
+      }
+      const reply = await execute(operation, resolveAliases(params, aliases), signal);
+      signal?.throwIfAborted();
+      if (reply.success && as !== undefined) aliases.set(as, reply.result.id);
+      results.push(reply.success ? { ...entry, success: true } : { ...entry, success: false, error: reply.error });
+    } catch (error) {
+      if (!(error instanceof OperationError)) throw error;
+      results.push({ ...entry, success: false, error: { code: error.code, message: error.message } });
+    }
+  }
+  return { valid: results.every(result => result.success), results };
+}

@@ -8,14 +8,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { DoubleSide, ExtrudeGeometry, FrontSide, Object3D, Quaternion, Scene, Shape, Vector3 } from 'three';
+import { Color, DoubleSide, ExtrudeGeometry, FrontSide, Object3D, Quaternion, Scene, Shape, Vector3 } from 'three';
 import { instanceBytes, unpackInstances } from '../client/instance-format.js';
 import { createRegistry } from '../client/operations.js';
 import { createParentTracking } from '../client/tracking.js';
 import { createSceneRenderer } from '../client/scene.js';
+import { createFrameProfiler, profileOperation } from '../client/frame-profiler.js';
 import { particleStatsOperation } from '../client/particle-schema.js';
 
-function archBytes(halfWidth, includeAttributes = true) {
+function archBytes(halfWidth, includeAttributes = true, includeColors = false) {
   const shape = new Shape();
   shape.moveTo(-halfWidth, 0);
   shape.lineTo(-halfWidth, 1);
@@ -28,10 +29,10 @@ function archBytes(halfWidth, includeAttributes = true) {
   shape.closePath();
   const geometry = new ExtrudeGeometry(shape, { depth: 0.25, bevelEnabled: false });
   const { position, normal, uv } = geometry.attributes;
-  const bytes = Buffer.alloc(16 + position.count * (includeAttributes ? 36 : 16));
+  const bytes = Buffer.alloc(16 + position.count * ((includeAttributes ? 36 : 16) + (includeColors ? 12 : 0)));
   bytes.write('VRBM');
   bytes.writeUInt16LE(1, 4);
-  bytes.writeUInt16LE(includeAttributes ? 3 : 0, 6);
+  bytes.writeUInt16LE((includeAttributes ? 3 : 0) | (includeColors ? 4 : 0), 6);
   bytes.writeUInt32LE(position.count, 8);
   bytes.writeUInt32LE(position.count / 3, 12);
   let offset = 16;
@@ -39,6 +40,12 @@ function archBytes(halfWidth, includeAttributes = true) {
     for (const value of attribute.array) {
       bytes.writeFloatLE(value, offset);
       offset += 4;
+    }
+  }
+  if (includeColors) {
+    for (let i = 0; i < position.count; i++) {
+      const channel = Math.floor(i / 3) % 3;
+      for (let j = 0; j < 3; j++, offset += 4) bytes.writeFloatLE(j === channel ? 0.5 : 0, offset);
     }
   }
   for (let i = 0; i < position.count; i++, offset += 4) bytes.writeUInt32LE(i, offset);
@@ -113,7 +120,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const source = await module.text();
     if (name === 'three.module') assert.ok(source.includes("'./three.core.js'"));
   }
-  for (const path of ['/admin-settings.js', '/settings.js', '/ground.js', '/sky.js',
+  for (const path of ['/admin-settings.js', '/frame-profiler.js', '/settings.js', '/ground.js', '/sky.js',
     '/vendor/tactile/core.js', '/vendor/tactile/layout.js', '/vendor/tactile/xr.js']) {
     const module = await fetch(base + path);
     assert.equal(module.status, 200, path);
@@ -234,6 +241,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const screenshot = await fetch(base + '/screenshot', { method: 'POST' });
   assert.equal(screenshot.status, 404);
   assert.equal((await screenshot.json()).error.code, 'NOT_FOUND');
+  assert.equal((await call('diagnostics.profile')).error.code, 'DISCONNECTED');
   const pose = await fetch(base + '/pose');
   assert.equal(pose.status, 503);
   assert.deepEqual(await pose.json(), { pose: null, reason: 'disconnected' });
@@ -252,12 +260,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getSky', 'scene.setSky', 'scene.clear',
     'terrain.get', 'terrain.set', 'terrain.getHeight',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
-    'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'scene.getTransform',
+    'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
+    'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'volume.create', 'volume.update', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
-    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'action.execute',
-    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'action.execute', 'scene.validateBatch',
+    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
@@ -308,13 +317,20 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const standby = new WebSocket(wsUrl, token, { origin: base });
   assert.match((await once(standby, 'error'))[0].message, /409/);
 
+  const profiler = createFrameProfiler();
+  profiler.record(0, 1, null, { calls: 3, triangles: 12 }, 4);
+  const viewerProfile = createRegistry();
+  viewerProfile.registerDefinition(profileOperation, () => profiler.snapshot());
   let inputMode = 'default';
   const commands = [];
   let interrupt;
   let waitForInterrupt = false;
   const interrupted = new Promise(resolve => { interrupt = resolve; });
-  socket.on('message', data => {
+  socket.on('message', async data => {
     const message = JSON.parse(data);
+    if (message.operation === 'diagnostics.profile') {
+      socket.send(JSON.stringify(await viewerProfile.dispatch(message)));
+    }
     if (message.operation === 'input.setMode' || message.operation === 'input.getMode') {
       if (message.operation === 'input.setMode') inputMode = message.params.mode;
       socket.send(JSON.stringify({
@@ -343,6 +359,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   });
 
   assert.deepEqual((await (await post({ operation: 'api.describe' })).json()).result, discovery.result);
+  assert.deepEqual((await call('diagnostics.profile')).result, profiler.snapshot());
   const capture = async () => (await (await post({ operation: 'diagnostics.capture' })).json()).result;
   const status = async captureId => (await (await post({
     operation: 'diagnostics.captureStatus', params: { captureId },
@@ -1112,6 +1129,354 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('trigger.get', { id: retained })).result.definition.actions, [showBox]);
     await call('scene.clear');
     assert.deepEqual((await call('trigger.list')).result, []);
+  });
+
+  await t.test('saved paths and synchronized followers share geometry through playback and restart', async t => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const path = {
+      points: [[0, 0, 0], [5, 0, 0], [5, 0, -5], [0, 0, -5]],
+      closed: true, interpolation: 'catmull-rom',
+    };
+    const route = await run('path.create', { name: 'Loop', path });
+    assert.deepEqual(await run('path.list'), [route]);
+    assert.equal((await call('path.create', { name: 'Loop', path })).error.code, 'INVALID_PARAMETERS');
+    const names = ['Lead', 'First follower', 'Second follower'];
+    const entities = [];
+    for (const name of names) entities.push(await run('scene.create', { type: 'box', name }));
+    const followerParams = {
+      pathId: route.id, loop: 'repeat',
+      motion: { mode: 'distance-time', units: 'normalized', keyframes: [
+        { time: 0, distance: 0 }, { time: 4, distance: 0.25 }, { time: 6, distance: 0.25 },
+        { time: 12, distance: 1 },
+      ] },
+      followers: entities.map(({ id }, index) => ({
+        targetId: id, distanceOffset: -index, orientation: { mode: index === 1 ? 'upright' : 'tangent' },
+      })),
+    };
+    assert.equal((await call('animation.follow', {
+      ...followerParams, followers: [followerParams.followers[0], followerParams.followers[0]],
+    })).error.code, 'INVALID_PARAMETERS');
+    assert.deepEqual(await run('animation.list'), []);
+    const { syncId, tracks } = await run('animation.follow', followerParams);
+    assert.equal(tracks.length, 3);
+    assert.equal((await call('path.delete', { id: route.id })).error.code, 'INVALID_PARAMETERS');
+
+    const independent = await run('scene.create', { type: 'box', name: 'Independent' });
+    const independentTrack = await run('animation.create', {
+      targetId: independent.id, property: 'position', pathId: route.id, motion: { mode: 'constant-speed', speed: 2 },
+    });
+    assert.equal(independentTrack.length, route.length);
+    const rendered = new Scene();
+    const render = createSceneRenderer(rendered);
+    const viewer = createRegistry();
+    render.registerBehaviors(viewer);
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+    assert.deepEqual(snapshot.paths, { [route.id]: path });
+    assert.ok(snapshot.animations.every(track => !Object.hasOwn(track, 'path')));
+    await render(snapshot);
+    let applied = Promise.resolve();
+    socket.on('message', data => {
+      const message = JSON.parse(data);
+      if (message.type !== 'scene.playback') return;
+      applied = applied.then(() => render(message));
+    });
+
+    async function checkPositions(leadDistance) {
+      const { samples } = await run('path.sample', {
+        id: route.id, distances: entities.map((_, index) => leadDistance - index),
+      });
+      for (const [index, entity] of entities.entries()) {
+        const { world } = await run('scene.getTransform', { id: entity.id });
+        const expected = new Vector3(...samples[index].position);
+        assert.ok(new Vector3(...world.evaluated.position).distanceTo(expected) < 1e-6);
+        const mesh = rendered.getObjectByName(names[index]);
+        assert.ok(mesh.position.distanceTo(expected) < 1e-6);
+        const facing = new Vector3(0, 0, -1).applyQuaternion(mesh.quaternion);
+        assert.ok(facing.dot(new Vector3(...samples[index].tangent)) > 0.999999);
+      }
+    }
+    async function seek(time, selector = { syncId }) {
+      const updated = once(socket, 'message');
+      const result = await run('animation.seek', { ...selector, time });
+      await updated;
+      await applied;
+      assert.deepEqual(result.map(track => track.playback.time), [time, time, time]);
+    }
+    await seek(5, { id: tracks[1].id });
+    await checkPositions(route.length / 4);
+    await seek(6);
+    await checkPositions(route.length / 4);
+    await seek(9);
+    await checkPositions(route.length * 0.625);
+    await seek(12);
+    await checkPositions(route.length);
+    await seek(0);
+    await checkPositions(0);
+
+    const action = await viewer.dispatch({
+      requestId: 'test', operation: 'action.execute',
+      params: { type: 'animation.seek', target: tracks[2].id, time: 5 },
+    });
+    assert.equal(action.success, true, JSON.stringify(action.error));
+    render.tick(performance.now());
+    const dwell = await run('path.sample', { id: route.id, distances: [route.length / 4, route.length / 4 - 1, route.length / 4 - 2] });
+    for (const [index, name] of names.entries()) {
+      assert.ok(rendered.getObjectByName(name).position.distanceTo(new Vector3(...dwell.samples[index].position)) < 1e-6);
+    }
+    const playing = await run('animation.play', { syncId });
+    assert.equal(playing.length, 3);
+    assert.ok(playing.every(track => track.playback.status === 'playing' && track.playback.time === playing[0].playback.time));
+    const paused = await run('animation.pause', { targetId: entities[1].id });
+    assert.ok(paused.every(track => track.playback.status === 'paused' && track.playback.time === paused[0].playback.time));
+    const resumed = await run('animation.resume', { syncId });
+    assert.ok(resumed.every(track => track.playback.status === 'playing'));
+
+    socket.terminate();
+    await stopBridge();
+    const saved = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
+    assert.equal(saved.paths.length, 1);
+    assert.ok(saved.animations.every(track => track.pathId === route.id && !Object.hasOwn(track, 'path')));
+    base = await startBridge(4096);
+    assert.deepEqual(await run('path.get', { id: route.id }), route);
+    const restored = await run('animation.pause', { syncId });
+    assert.deepEqual(restored.map(track => track.id), tracks.map(track => track.id));
+    assert.ok(restored.every(track => track.playback.time === restored[0].playback.time));
+    assert.equal((await run('animation.get', { id: independentTrack.id })).pathId, route.id);
+    for (const track of [...tracks, independentTrack]) await run('animation.delete', { id: track.id });
+    await run('path.delete', { id: route.id });
+    assert.deepEqual(await run('path.list'), []);
+    await run('scene.clear');
+  });
+
+  await t.test('VRBM vertex colors render on standalone and instanced meshes after restart', async t => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const upload = body => fetch(base + '/mesh/uploads', {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
+    });
+    const source = archBytes(1, true, true);
+    for (const value of [-0.01, 1.01, NaN]) {
+      const invalid = Buffer.from(source);
+      invalid.writeFloatLE(value, 16 + 32 * source.readUInt32LE(8));
+      const response = await upload(invalid);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error.code, 'INVALID_MESH');
+    }
+    const truncated = await upload(source.subarray(0, -1));
+    assert.equal(truncated.status, 400);
+    const colored = await upload(source);
+    assert.equal(colored.status, 200);
+    const { result: asset } = await colored.json();
+    assert.equal(asset.hasColors, true);
+    assert.equal(asset.hasUvs, true);
+    assert.equal(asset.hasNormals, true);
+    const { result: plain } = await (await upload(archBytes(1))).json();
+    assert.equal(plain.hasColors, false);
+
+    const mesh = await run('scene.create', { type: 'mesh', name: 'Colored arch', meshId: asset.meshId });
+    const collection = await run('instances.create', {
+      name: 'Colored collection', meshId: asset.meshId, instances: [{}, { position: [3, 0, 0] }],
+    });
+    await stopBridge();
+    const legacyMetadata = join(checkout, 'scene-data', 'meshes', plain.meshId, 'mesh.json');
+    const { hasColors, ...legacy } = JSON.parse(await readFile(legacyMetadata, 'utf8'));
+    assert.equal(hasColors, false);
+    await writeFile(legacyMetadata, JSON.stringify(legacy));
+    base = await startBridge(4096);
+    const assets = await run('mesh.list');
+    assert.deepEqual(assets.find(({ meshId }) => meshId === asset.meshId), asset);
+    assert.deepEqual(assets.find(({ meshId }) => meshId === plain.meshId), plain);
+    const download = await fetch(base + '/mesh/uploads/' + asset.meshId);
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), source);
+
+    const nativeFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, options) => nativeFetch(new URL(url, base), options));
+    const scene = new Scene();
+    const render = createSceneRenderer(scene);
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const [snapshot, header, bytes] = await new Promise(resolve => {
+      const messages = [];
+      socket.on('message', (data, binary) => {
+        messages.push(binary ? data : JSON.parse(data));
+        if (messages.length === 3) resolve(messages);
+      });
+    });
+    assert.equal(await render(snapshot), 0);
+    assert.equal(header.id, collection.id);
+    assert.equal(await render({ ...header, instances: bytes }), 0);
+    const standalone = scene.getObjectByName(mesh.name);
+    const instances = scene.getObjectByName(collection.name);
+    assert.equal(instances.isInstancedMesh, true);
+    assert.equal(instances.count, 2);
+    assert.equal(instances.geometry, standalone.geometry);
+    assert.equal(instances.geometry.groups.length, 0);
+    assert.equal(instances.material.vertexColors, true);
+    assert.equal(standalone.material.vertexColors, true);
+    assert.equal(standalone.material.color.getHex(), 0xffffff);
+    assert.deepEqual([...standalone.geometry.getAttribute('color').array.slice(0, 21)], [
+      0.5, 0, 0, 0.5, 0, 0, 0.5, 0, 0,
+      0, 0.5, 0, 0, 0.5, 0, 0, 0.5, 0,
+      0, 0, 0.5,
+    ]);
+
+    for (const { id, meshId } of [mesh, collection]) {
+      const original = id === mesh.id ? standalone : instances;
+      const revision = await run('scene.update', { id, meshId: plain.meshId });
+      const material = original.material;
+      const before = material.version;
+      assert.equal(await render({ type: 'scene.upsert', object: revision }), 0);
+      assert.equal(material.vertexColors, false);
+      assert.equal(original.geometry.hasAttribute('color'), false);
+      assert.ok(material.version > before);
+      const restored = await run('scene.update', { id, meshId });
+      assert.equal(await render({ type: 'scene.upsert', object: restored }), 0);
+      assert.equal(material.vertexColors, true);
+    }
+    await run('scene.clear');
+  });
+
+  await t.test('material color tracks step, fade, compose and survive restart', async t => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const lens = await run('scene.create', { type: 'sphere', name: 'Signal lens', material: { color: '#112233' } });
+    const group = await run('group.create', { label: 'Signal group' });
+    const colorParams = {
+      targetId: lens.id, property: 'color', easing: 'step',
+      keyframes: [{ time: 0, value: '#FF0000' }, { time: 2, value: '#00ff00' }, { time: 4, value: '#00ff00' }],
+    };
+    for (const changes of [
+      { targetId: group.id }, { space: 'world' },
+      { keyframes: [{ time: 0, value: 'red' }, { time: 2, value: '#00ff00' }] },
+      { keyframes: [{ time: 0, value: [1, 0, 0] }, { time: 2, value: [0, 1, 0] }] },
+    ]) {
+      const rejected = await call('animation.create', { ...colorParams, ...changes });
+      assert.equal(rejected.error.code, 'INVALID_PARAMETERS');
+    }
+    const color = await run('animation.create', colorParams);
+    assert.equal(color.keyframes[0].value, '#ff0000');
+    assert.equal((await call('animation.create', colorParams)).error.code, 'INVALID_PARAMETERS');
+    for (const [property, values] of [
+      ['position', [[0, 0, 0], [2, 0, 0]]],
+      ['rotation', [[0, 0, 0, 1], [0, 1, 0, 0]]],
+      ['scale', [[1, 1, 1], [2, 2, 2]]],
+    ]) {
+      await run('animation.create', {
+        targetId: lens.id, property, keyframes: values.map((value, index) => ({ time: index * 4, value })),
+      });
+    }
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.equal((await run('animation.list', { targetId: lens.id })).length, 4);
+    assert.deepEqual(await run('animation.get', { id: color.id }), color);
+
+    const rendered = new Scene();
+    const render = createSceneRenderer(rendered);
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    await render(JSON.parse((await once(socket, 'message'))[0]));
+    const mesh = rendered.getObjectByName(lens.name);
+    async function change(operation, params) {
+      const published = once(socket, 'message');
+      await run(operation, params);
+      await render(JSON.parse((await published)[0]));
+    }
+    assert.equal(mesh.material.color.getHex(), 0xff0000);
+    await change('animation.seek', { id: color.id, time: 1.999 });
+    assert.equal(mesh.material.color.getHex(), 0xff0000);
+    await change('animation.seek', { targetId: lens.id, time: 2 });
+    assert.equal(mesh.material.color.getHex(), 0x00ff00);
+    assert.equal(mesh.position.x, lens.position[0] + 1);
+    assert.equal(mesh.scale.x, 1.5);
+
+    await change('animation.update', { id: color.id, easing: 'linear' });
+    await change('animation.seek', { id: color.id, time: 1 });
+    assert.ok(mesh.material.color.equals(new Color(0.5, 0.5, 0)));
+    await change('scene.update', { id: lens.id, material: { color: '#224466' } });
+    assert.ok(mesh.material.color.equals(new Color(0.5, 0.5, 0)));
+    assert.equal((await run('scene.get', { id: lens.id })).material.color, '#224466');
+    await change('animation.delete', { id: color.id });
+    assert.equal(mesh.material.color.getHex(), 0x224466);
+    assert.equal(mesh.position.x, lens.position[0] + 1);
+    await run('scene.clear');
+  });
+
+  await t.test('scene authoring dry runs validate dependencies and leave the active scene untouched', async t => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const existing = await run('group.create', { label: 'Existing' });
+    const file = join(checkout, 'scene-data', 'scene.json');
+    const before = await readFile(file);
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+    assert.deepEqual(snapshot.objects, [existing]);
+    const notifications = [];
+    socket.on('message', data => notifications.push(JSON.parse(data)));
+    const operations = [
+      { operation: 'scene.create', as: 'lens', params: { type: 'sphere', name: 'Signal lens' } },
+      { operation: 'group.create', params: { label: 'Signal', children: [{ $ref: 'lens' }] } },
+      { operation: 'animation.create', params: {
+        targetId: { $ref: 'lens' }, property: 'color',
+        keyframes: [{ time: 0, value: '#ff0000' }, { time: 1, value: '#00ff00' }],
+      } },
+    ];
+    const valid = await run('scene.validateBatch', { operations });
+    assert.deepEqual(valid, { valid: true, results: operations.map(({ operation }, index) => ({
+      operation, index, success: true,
+    })) });
+    const result = await run('scene.validateBatch', { operations: [
+      ...operations,
+      { operation: 'scene.create', as: 'missing', params: { type: 'mesh', meshId: '0'.repeat(64) } },
+      { operation: 'group.create', params: { label: 'Signal' } },
+      { operation: 'scene.update', params: { id: { $ref: 'missing' }, visible: false } },
+      { operation: 'scene.create', as: 'lens', params: { type: 'box' } },
+      { operation: 'animation.create', params: {
+        targetId: { $ref: 'lens' }, property: 'color',
+        keyframes: [{ time: 0, value: '#000000' }, { time: 1, value: '#ffffff' }],
+      } },
+      { operation: 'group.delete', params: { group: 'Existing' } },
+      { operation: 'group.create', params: { label: 'Existing' } },
+      { operation: 'input.setMode', params: { mode: 'admin' } },
+      { operation: 'scene.validateBatch', params: { operations } },
+      { operation: 'scene.update', params: { id: { $ref: 'lens', extra: true }, visible: false } },
+    ] });
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.results.map(row => row.index), Array.from({ length: 13 }, (_, index) => index));
+    assert.deepEqual(result.results.map(row => row.error?.code ?? true), [
+      true, true, true, 'MESH_NOT_FOUND', 'INVALID_PARAMETERS', 'UNRESOLVED_ALIAS',
+      'INVALID_PARAMETERS', 'INVALID_PARAMETERS', true, true,
+      'UNSUPPORTED_BATCH_OPERATION', 'UNSUPPORTED_BATCH_OPERATION', 'INVALID_PARAMETERS',
+    ]);
+    assert.deepEqual(await run('scene.list'), [existing]);
+    assert.deepEqual(await run('animation.list'), []);
+    assert.deepEqual(await readFile(file), before);
+
+    const changed = once(socket, 'message');
+    const created = await run('scene.create', { type: 'box' });
+    await changed;
+    assert.equal(Number(created.id.split('-').at(-1)), Number(existing.id.split('-').at(-1)) + 1);
+    assert.deepEqual(notifications, [{ type: 'scene.upsert', object: created }]);
+    await run('scene.clear');
   });
 
 });

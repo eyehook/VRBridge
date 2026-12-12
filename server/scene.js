@@ -5,7 +5,7 @@ import { behaviorCollections, behaviorLiveOperations } from '../client/behavior-
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { createTransformEvaluator } from '../client/animation.js';
-import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, saveAnimations } from './animation.js';
+import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, restorePaths, saveAnimations, savePaths } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
@@ -13,6 +13,7 @@ import { createRegistry, invalid, OperationError } from '../client/operations.js
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
 import { openSceneStorage } from './scene-storage.js';
+import { validateBatch, validateBatchOperation } from './scene-validation.js';
 import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshBounds, readMeshMetadata } from './meshes.js';
 import { readTextureMetadata } from './textures.js';
@@ -80,12 +81,25 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
 
 export function createSceneState(limits, {
   initial, save, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
+  validationTracks,
 }) {
   let { nextId, floor = null, sky = null, terrain = null } = initial;
   let terrainSampler;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
   let collections = initial.collections ?? new Map();
-  let tracks = restoreAnimations(initial.animations ?? [], initial.objects);
+  let paths = restorePaths(initial.paths ?? []);
+  let tracks = validationTracks ?? restoreAnimations(initial.animations ?? [], initial.objects, paths);
+
+  function animationPayload(rows) {
+    const pathAssets = new Map();
+    const animations = rows.map(track => {
+      if (!track.pathId) return track;
+      const { path, ...definition } = track;
+      pathAssets.set(track.pathId, path);
+      return definition;
+    });
+    return { animations, ...(pathAssets.size ? { paths: Object.fromEntries(pathAssets) } : {}) };
+  }
   const evaluator = createTransformEvaluator();
   const tracksFor = id => [...tracks.values()].filter(track => track.targetId === id);
   let queue = Promise.resolve();
@@ -387,20 +401,20 @@ export function createSceneState(limits, {
     }
   }
 
-  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks) {
+  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks, nextPaths = paths) {
     signal?.throwIfAborted();
-    const cleared = change.type === 'scene.clear';
+    const cleared = change?.type === 'scene.clear';
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
       : hasDeletion ? removeOrphanedBehaviors(behaviors, nextObjects, nextTracks) : behaviors;
     const savedBehaviors = serializeBehaviors(nextBehaviors);
-    const nextFloor = change.type === 'scene.floor' ? change.floor : floor;
-    const nextSky = change.type === 'scene.sky' ? change.sky : sky;
-    const nextTerrain = change.type === 'scene.terrain' ? change.terrain : terrain;
+    const nextFloor = change?.type === 'scene.floor' ? change.floor : floor;
+    const nextSky = change?.type === 'scene.sky' ? change.sky : sky;
+    const nextTerrain = change?.type === 'scene.terrain' ? change.terrain : terrain;
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), behaviors: savedBehaviors, floor: nextFloor, sky: nextSky, terrain: nextTerrain }, signal);
+      animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, sky: nextSky, terrain: nextTerrain }, signal);
     terrain = nextTerrain;
-    if (change.type === 'scene.terrain') {
+    if (change?.type === 'scene.terrain') {
       terrainAsset = change.terrainAsset;
       if (terrainSampler?.key !== terrainSamplerKey(terrain)) terrainSampler = undefined;
     }
@@ -413,8 +427,9 @@ export function createSceneState(limits, {
     nextId = nextCounter;
     collections = nextCollections;
     tracks = nextTracks;
+    paths = nextPaths;
     if (behaviorsChanged && !cleared) publish({ type: 'scene.behaviors', behaviors: savedBehaviors });
-    publish(change, binary);
+    if (change) publish(change, binary);
   }
 
   function mutate(definition, handler) {
@@ -463,7 +478,7 @@ export function createSceneState(limits, {
       const editedBehaviors = { ...behaviors, [kind]: next };
       const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
       const saved = serializeBehaviors(nextBehaviors);
-      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), behaviors: saved, floor, sky, terrain }, signal);
+      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), paths: savePaths(paths), behaviors: saved, floor, sky, terrain }, signal);
       behaviors = nextBehaviors;
       publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
       return definition ? row : { id };
@@ -500,8 +515,13 @@ export function createSceneState(limits, {
       return { inverse: invertFrame(matrix), rotation: orthogonalTransform(matrix).rotation };
     },
     getTracks: () => tracks,
-    commit: (next, signal, upsert, deleted = []) =>
-      commit(objects, nextId, { type: 'scene.animations', upsert, deleted }, signal, collections, undefined, next),
+    getPaths: () => paths,
+    commitPaths: (next, signal) => commit(objects, nextId, null, signal, collections, undefined, tracks, next),
+    commit: (next, signal, upsert, deleted = []) => {
+      const { animations, paths } = animationPayload(upsert);
+      return commit(objects, nextId, { type: 'scene.animations', upsert: animations, paths, deleted },
+        signal, collections, undefined, next);
+    },
     publishPlayback(next, upsert) {
       tracks = next;
       publish({ type: 'scene.playback', tracks: upsert.map(({ id, playback }) => ({ id, playback })) });
@@ -868,16 +888,37 @@ export function createSceneState(limits, {
 
   mutate(definitions.clear, async (_, signal) => {
     const removed = objects.size;
-    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map(), undefined, new Map());
+    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map(), undefined, new Map(), new Map());
     return { removed };
   });
+
+  if (!validationTracks) {
+    operations.push(validateBatchOperation);
+    mutate(validateBatchOperation, ({ operations }, signal) => {
+      const { tracks: draftTracks, ...draftInitial } = structuredClone({
+        objects: [...objects.values()], nextId, collections, paths: savePaths(paths), tracks,
+        behaviors: serializeBehaviors(), floor, sky, terrain,
+      });
+      const draft = createSceneState(limits, {
+        initial: draftInitial, validationTracks: draftTracks, terrainAsset, meshMetadata, meshBounds, textureMetadata,
+        save: async () => {}, publish() {},
+        queryViewer(operation, params, signal) {
+          if ([poseOperation.name, markOperation.name, parentSnapshotOperation.name].includes(operation)) {
+            return queryViewer(operation, params, signal);
+          }
+          throw new OperationError('UNSUPPORTED_BATCH_OPERATION', 'Dry runs can only read viewer tracking.');
+        },
+      });
+      return validateBatch(operations, draft.execute, signal);
+    });
+  }
 
   return {
     operations,
     *snapshot() {
       yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, sky, terrain, terrainAsset,
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
-        ...(tracks.size ? { animations: [...tracks.values()] } : {}) }];
+        ...(tracks.size ? animationPayload([...tracks.values()]) : {}) }];
       for (const [id, { rows }] of collections) {
         if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];
       }

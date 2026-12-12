@@ -13,7 +13,7 @@ const boolean = { type: 'boolean' };
 export const tuple = (length, items = number) => ({ type: 'array', minItems: length, maxItems: length, items });
 const position = tuple(3);
 const rotation = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
-const rgb = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' };
+export const rgb = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' };
 export const floorSchema = { oneOf: [
   { type: 'null' },
   object({ color: rgb }, ['color']),

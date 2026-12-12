@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from 'three';
+import { Color, Quaternion, Vector3 } from 'three';
 
 import { compilePath, createPathEvaluator, easings } from './path-animation.js';
 
@@ -23,7 +23,7 @@ export function playbackAt(track, now, result = {}) {
   return result;
 }
 
-export function createTransformEvaluator() {
+export function createTransformEvaluator({ materialColor = false } = {}) {
   const position = new Vector3();
   const rotation = new Quaternion();
   const scale = new Vector3();
@@ -32,15 +32,23 @@ export function createTransformEvaluator() {
   const turn = new Quaternion();
   const endpoint = new Quaternion();
   const playback = {};
+  const colors = new WeakMap();
+  const color = materialColor ? new Color() : null;
+  function readColor(source, value) {
+    if (!colors.has(source)) colors.set(source, new Color(value));
+    return colors.get(source);
+  }
   const evaluatePath = createPathEvaluator();
   return {
-    position, rotation, scale,
+    position, rotation, scale, color,
     evaluate(object, tracks, now, parentWorld) {
       position.fromArray(object.position);
       rotation.fromArray(object.rotation);
       if (typeof object.scale === 'number') scale.setScalar(object.scale);
       else scale.fromArray(object.scale);
+      if (color && object.material) color.copy(readColor(object.material, object.material.color));
       for (const track of tracks) {
+        if (track.property === 'color' && !color) continue;
         playbackAt(track, now, playback);
         if (track.path) {
           evaluatePath(track, playback, position, rotation, parentWorld);
@@ -59,7 +67,9 @@ export function createTransformEvaluator() {
         const end = frames[high];
         const fraction = time >= end.time ? 1
           : easings[start.easing ?? track.easing]((time - start.time) / (end.time - start.time));
-        if (track.property === 'rotation') {
+        if (track.property === 'color') {
+          color.lerpColors(readColor(start, start.value), readColor(end, end.value), fraction);
+        } else if (track.property === 'rotation') {
           if (track.axis) {
             const angle = start.value + (end.value - start.value) * fraction;
             turn.setFromAxisAngle(vector.fromArray(track.axis), angle);
@@ -81,6 +91,13 @@ export function createTransformEvaluator() {
       return vector.fromArray(pivot).multiply(scale).applyQuaternion(rotation).negate().add(position);
     },
   };
+}
+
+export function synchronizedTracks(selected, tracks) {
+  const syncIds = new Set(selected.map(track => track.syncId).filter(Boolean));
+  if (!syncIds.size) return selected;
+  const ids = new Set(selected.map(track => track.id));
+  return [...tracks.values()].filter(track => ids.has(track.id) || syncIds.has(track.syncId));
 }
 
 export function controlPlayback(track, operation, now, time) {

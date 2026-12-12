@@ -3,7 +3,7 @@ import { OperationError } from './operations.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
 import { createBehaviorRuntime } from './behavior.js';
-import { controlPlayback, createTransformEvaluator } from './animation.js';
+import { controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -24,7 +24,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   let terrainError = false;
   const meshes = createMeshCache();
 
-  const evaluator = createTransformEvaluator();
+  const evaluator = createTransformEvaluator({ materialColor: true });
   const animations = new Map();
   const byTarget = new Map();
   let clockOffset = 0;
@@ -65,8 +65,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
       }
       const next = controlPlayback(track, operation, performance.now() + clockOffset, time);
-      runtimePlayback.set(target, next.playback);
-      animations.set(target, next);
+      for (const follower of synchronizedTracks([track], animations)) {
+        runtimePlayback.set(follower.id, next.playback);
+        animations.set(follower.id, { ...follower, playback: next.playback });
+      }
       indexAnimations();
       return;
     }
@@ -90,6 +92,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     mesh.position.copy(evaluator.geometryPosition(data.pivot));
     mesh.quaternion.copy(evaluator.rotation);
     mesh.scale.copy(evaluator.scale);
+    if (data.material) mesh.material.color.copy(evaluator.color);
   }
 
   const noTracks = [];
@@ -178,6 +181,24 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     runtimePlayback.delete(id);
   }
 
+  function hydrateAnimations(rows, paths) {
+    if (!paths) return rows;
+    const geometry = new Map();
+    const motion = new Map();
+    for (const track of animations.values()) {
+      if (track.pathId) geometry.set(track.pathId, track.path);
+      if (track.syncId) motion.set(track.syncId, track.motion);
+    }
+    return rows.map(track => {
+      if (!track.pathId) return track;
+      const path = geometry.get(track.pathId) ?? paths[track.pathId];
+      geometry.set(track.pathId, path);
+      const profile = motion.get(track.syncId) ?? track.motion;
+      if (track.syncId) motion.set(track.syncId, profile);
+      return { ...track, path, motion: profile };
+    });
+  }
+
   function storeAnimation(track) {
     const previous = animations.get(track.id);
     if (track.path && previous?.path) {
@@ -194,14 +215,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     applyTransform(mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
     mesh.visible = data.visible;
     const surface = mesh.material;
-    surface.color.set(data.material.color);
     surface.roughness = data.material.roughness;
     surface.metalness = data.material.metalness;
     surface.opacity = data.material.opacity;
     const transparent = surface.opacity < 1;
     const doubleSided = data.material.doubleSided ?? twoSidedPrimitives.has(data.type);
     const side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-    if (surface.transparent !== transparent || surface.side !== side) {
+    const vertexColors = mesh.geometry.hasAttribute('color');
+    if (surface.transparent !== transparent || surface.side !== side || surface.vertexColors !== vertexColors) {
+      surface.vertexColors = vertexColors;
       surface.side = side;
       surface.transparent = transparent;
       surface.depthWrite = !transparent;
@@ -427,9 +449,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
           runtimePlayback.clear();
           authoredPlayback.clear();
           authoredParticlePlayback.clear();
+          animations.clear();
         }
+        const incoming = hydrateAnimations(message.animations ?? [], message.paths);
         animations.clear();
-        for (const track of message.animations ?? []) {
+        for (const track of incoming) {
           if (authoredPlayback.get(track.id) !== JSON.stringify(track)) runtimePlayback.delete(track.id);
           authoredPlayback.set(track.id, JSON.stringify(track));
           animations.set(track.id, runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
@@ -546,7 +570,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       case 'scene.animations':
         interruptParticles();
         for (const id of message.deleted) forgetAnimation(id);
-        for (const track of message.upsert) {
+        for (const track of hydrateAnimations(message.upsert, message.paths)) {
           runtimePlayback.delete(track.id);
           authoredPlayback.set(track.id, JSON.stringify(track));
           storeAnimation(track);
@@ -581,6 +605,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     tick, interruptParticles,
     registerBehaviors: behavior.register,
     controllerEvents: events => behavior.evaluate(events, false),
+    instanceCount() {
+      let count = 0;
+      for (const { mesh } of managed.values()) if (mesh.isInstancedMesh) count += mesh.count;
+      return count;
+    },
     particleStats(id) {
       const entry = emitters.get(id);
       if (!entry) throw new OperationError('OBJECT_NOT_FOUND', 'No particle emitter has that ID in the viewer.');

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
-import { relativePosition, tuple } from '../client/api-schema.js';
-import { compilePath } from '../client/path-animation.js';
-import { controlPlayback, playbackAt } from '../client/animation.js';
+import { relativePosition, rgb, tuple } from '../client/api-schema.js';
+import { compilePath, pathLength, samplePath } from '../client/path-animation.js';
+import { controlPlayback, playbackAt, synchronizedTracks } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
 
 const id = { type: 'string', maxLength: 64 };
 const reference = { type: 'string', minLength: 1, maxLength: 120 };
 const name = { type: 'string', maxLength: 120 };
-const property = { enum: ['position', 'rotation', 'scale'] };
+const property = { enum: ['position', 'rotation', 'scale', 'color'] };
 const space = { enum: ['world', 'local', 'parent'] };
 const easing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
 const loop = { enum: ['once', 'repeat', 'ping-pong'] };
@@ -19,7 +19,7 @@ const quaternion = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const angle = { type: 'number', minimum: -1e6, maximum: 1e6 };
 const destination = { oneOf: [vector, relativePosition(vector)] };
 const keyframes = items => ({ type: 'array', minItems: 2, maxItems: 256, items });
-const frame = object({ time, value: { oneOf: [vector, quaternion, angle] }, easing }, ['time', 'value']);
+const frame = object({ time, value: { oneOf: [vector, quaternion, angle, rgb] }, easing }, ['time', 'value']);
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
 const options = { name, easing, loop, speed };
 const path = object({
@@ -43,35 +43,42 @@ const motion = { oneOf: [
 ] };
 const common = { id, targetId: id, ...options, duration: time };
 const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'duration'];
-const transformTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame) };
-const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance };
-const transformRequired = [...required, 'keyframes'];
+const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame) };
+const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance,
+  pathId: id, syncId: id, distanceOffset: angle };
+const pathName = { ...name, minLength: 1 };
+const pathAsset = object({ id, name: pathName, path, length: distance }, ['id', 'name', 'path', 'length']);
+const pathInput = object({ name: pathName, path }, ['name', 'path']);
+const follower = object({ targetId: reference, name, orientation, distanceOffset: angle }, ['targetId']);
+const keyframeRequired = [...required, 'keyframes'];
 const pathRequired = [...required, 'space', 'path', 'motion', 'length'];
 const transformSchema = object({
   position: tuple(3), rotation: tuple(4), scale: { oneOf: [{ type: 'number', exclusiveMinimum: 0 }, tuple(3)] },
 }, ['position', 'rotation', 'scale']);
 const worldPose = object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']);
-const savedTrack = { oneOf: [object(transformTrack, transformRequired), object(pathTrack, pathRequired)] };
+const savedTrack = { oneOf: [object(keyframeTrack, keyframeRequired), object(pathTrack, pathRequired)] };
 const playbackSchema = object({
   status: { enum: ['playing', 'paused', 'completed'] }, time, direction: { enum: [-1, 1] },
 }, ['status', 'time', 'direction']);
 const info = { oneOf: [
-  object({ ...transformTrack, playback: playbackSchema }, [...transformRequired, 'playback']),
+  object({ ...keyframeTrack, playback: playbackSchema }, [...keyframeRequired, 'playback']),
   object({ ...pathTrack, playback: playbackSchema }, [...pathRequired, 'playback']),
 ] };
 const list = { type: 'array', items: info };
 const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference }, ['targetId']),
-  object({ all: { enum: [true] } }, ['all'])] };
+  object({ all: { enum: [true] } }, ['all']), object({ syncId: id }, ['syncId'])] };
 const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
 const definitions = {
   create: { name: 'animation.create',
-    description: 'Create a paused animation track. Position takes relative keyframes or an absolute world or parent path with a motion profile. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets.',
+    description: 'Create a paused animation track. Position takes relative keyframes or an absolute world or parent path with a motion profile. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets. Color takes absolute #RRGGBB values for targets with a mesh material.',
     parameters: { oneOf: [
       object({ ...options, targetId: reference, property, axis: vector, space, keyframes: keyframes(inputFrame) },
         ['targetId', 'property', 'keyframes']),
       object({ ...options, targetId: reference, property: pathTrack.property, space: pathSpace, path, motion, orientation },
         ['targetId', 'property', 'path', 'motion']),
+      object({ ...options, targetId: reference, property: pathTrack.property, pathId: id, motion, orientation },
+        ['targetId', 'property', 'pathId', 'motion']),
     ] }, response: info },
   update: { name: 'animation.update', description: 'Edit playback options or replace keyframes, path geometry, motion, or orientation.',
     parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame), path, motion, orientation }, ['id']), response: info },
@@ -81,11 +88,27 @@ const definitions = {
     parameters: object({ targetId: reference }), response: list },
   delete: { name: 'animation.delete', description: 'Remove a track from the scene and saved data.',
     parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
-  play: control('play', 'Start playback or restart a completed track. Select by id, targetId, or all:true.'),
+  play: control('play', 'Start playback or restart a completed track. Select by id, targetId, syncId, or all:true.'),
   resume: control('resume', 'Continue paused tracks from their playheads.'),
   pause: control('pause', 'Freeze tracks at their current playheads.'),
   seek: control('seek', 'Move playheads to a time in seconds, preserving playing or paused state.',
     { oneOf: selector.oneOf.map(schema => object({ ...schema.properties, time }, [...schema.required, 'time'])) }),
+  follow: { name: 'animation.follow', description: 'Create a paused set of synchronized followers on a saved world-space path.',
+    parameters: object({ easing, speed, loop, pathId: id, motion,
+      followers: { type: 'array', minItems: 1, maxItems: 256, items: follower },
+    }, ['pathId', 'motion', 'followers']),
+    response: object({ syncId: id, tracks: list }, ['syncId', 'tracks']) },
+  pathCreate: { name: 'path.create', description: 'Save a named world-space path.', parameters: pathInput, response: pathAsset },
+  pathGet: { name: 'path.get', description: 'Read a saved path by ID.',
+    parameters: object({ id }, ['id']), response: pathAsset },
+  pathList: { name: 'path.list', description: 'List saved paths.', parameters: object({}),
+    response: { type: 'array', items: pathAsset } },
+  pathDelete: { name: 'path.delete', description: 'Delete an unused saved path.',
+    parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
+  pathSample: { name: 'path.sample', description: 'Sample world positions and forward tangents at distances along a saved path.',
+    parameters: object({ id, distances: { type: 'array', minItems: 1, maxItems: 512, items: { type: 'number' } } }, ['id', 'distances']),
+    response: object({ length: distance, samples: { type: 'array', items:
+      object({ distance, position: tuple(3), tangent: tuple(3) }, ['distance', 'position', 'tangent']) } }, ['length', 'samples']) },
   transform: { name: 'scene.getTransform', description: 'Read authored and evaluated parent-local transforms and world pivot positions and matrices by ID or group label.',
     parameters: object({ id: reference }, ['id']), response: object({
       id, pivot: vector, authored: transformSchema, evaluated: { oneOf: [transformSchema, { type: 'null' }] },
@@ -106,6 +129,11 @@ function validateFrames(track, target) {
   if (frames[0].time !== 0 || frames.at(-1).time !== track.duration ||
       frames.some((frame, index) => index && frame.time <= frames[index - 1].time)) {
     reject('Keyframe times must start at zero and strictly increase.');
+  }
+  if (property === 'color') {
+    if (!target.material || track.space) reject('Color tracks require a mesh material and have no coordinate space.');
+    if (frames.some(frame => invalid(frame.value, rgb))) reject('Color keyframes require #RRGGBB values.');
+    return;
   }
   for (const { value } of frames) {
     if (property === 'rotation' && axis) {
@@ -145,34 +173,75 @@ function checkConflicts(track, others) {
   }
 }
 
-export function restoreAnimations(saved, objects) {
-  if (!Array.isArray(saved) || saved.length > 3 * objects.length) reject('Invalid saved animations.');
+function createPathAsset(id, { name, path }) {
+  try {
+    return { id, name, path, length: pathLength(path) };
+  } catch (error) {
+    reject(error.message);
+  }
+}
+
+export function restorePaths(saved) {
+  if (!Array.isArray(saved) || saved.length > 256) reject('Invalid saved paths.');
+  const paths = new Map();
+  const names = new Set();
+  for (const asset of saved) {
+    if (invalid(asset, object({ id, name: pathName, path }, ['id', 'name', 'path'])) ||
+        paths.has(asset.id) || names.has(asset.name)) reject('Invalid saved path.');
+    paths.set(asset.id, createPathAsset(asset.id, asset));
+    names.add(asset.name);
+  }
+  return paths;
+}
+
+export function restoreAnimations(saved, objects, paths = new Map()) {
+  if (!Array.isArray(saved) || saved.length > 4 * objects.length) reject('Invalid saved animations.');
   const targets = new Map(objects.map(object => [object.id, object]));
   const tracks = new Map();
   const byTarget = new Map();
+  const synchronized = new Map();
+  const now = performance.now();
   for (const savedDefinition of saved) {
-    if (!savedDefinition || typeof savedDefinition !== 'object' ||
-        (savedDefinition.path && invalid({ ...savedDefinition, length: 0, duration: 0 }, savedTrack))) {
-      reject('Invalid saved animation.');
+    if (!savedDefinition || typeof savedDefinition !== 'object') reject('Invalid saved animation.');
+    let definition = savedDefinition;
+    if (definition.pathId !== undefined) {
+      const asset = paths.get(definition.pathId);
+      if (!asset || definition.path !== undefined || definition.space !== 'world') reject('Invalid saved path reference.');
+      definition = { ...definition, path: asset.path };
     }
-    const track = savedDefinition.path ? withPathMetrics(savedDefinition) : savedDefinition;
+    if (definition.path && invalid({ ...definition, length: 0, duration: 0 }, savedTrack)) reject('Invalid saved animation.');
+    const group = synchronized.get(definition.syncId);
+    if (definition.syncId !== undefined) {
+      if (!definition.pathId || definition.distanceOffset === undefined) reject('Invalid saved follower.');
+      if (group) {
+        if (group.pathId !== definition.pathId || group.loop !== definition.loop || group.speed !== definition.speed ||
+            group.easing !== definition.easing || JSON.stringify(group.motion) !== JSON.stringify(definition.motion)) {
+          reject('Saved followers must share a path and playback settings.');
+        }
+        definition = { ...definition, motion: group.motion };
+      }
+    } else if (definition.distanceOffset !== undefined) reject('Invalid saved distance offset.');
+    const track = definition.path ? withPathMetrics(definition) : definition;
     if (invalid(track, savedTrack) || !targets.has(track.targetId) || tracks.has(track.id)) reject('Invalid saved animation.');
     if (!track.path) validateFrames(track, targets.get(track.targetId));
     const others = byTarget.get(track.targetId) ?? [];
     checkConflicts(track, others);
-    others.push(track);
+    const restored = group ? { ...track, playback: group.playback }
+      : anchor(track, 0, track.loop === 'once' ? 'paused' : 'playing', track.loop === 'once' ? 0 : now);
+    if (track.syncId) synchronized.set(track.syncId, restored);
+    others.push(restored);
     byTarget.set(track.targetId, others);
-    tracks.set(track.id, track);
-  }
-  const now = performance.now();
-  for (const [id, track] of tracks) {
-    tracks.set(id, track.loop === 'once' ? anchor(track, 0, 'paused', 0) : anchor(track, 0, 'playing', now));
+    tracks.set(track.id, restored);
   }
   return tracks;
 }
 
-export const saveAnimations = tracks => [...tracks.values()].map(({ playback, length, duration, ...track }) =>
-  track.path ? track : { ...track, duration });
+export const savePaths = paths => [...paths.values()].map(({ length, ...asset }) => asset);
+
+export const saveAnimations = tracks => [...tracks.values()].map(({ playback, length, duration, path, ...track }) => {
+  if (!path) return { ...track, duration };
+  return track.pathId ? track : { ...track, path };
+});
 
 export function convertParentPath(track, previousParent, nextParent) {
   if (!track.path || track.space !== 'parent') return track;
@@ -206,6 +275,7 @@ function inspect({ playback, ...track }, now) {
 }
 
 async function compile(track, object, resolve, parentFrame, signal) {
+  if (track.property === 'color' && track.space) reject('Color tracks have no coordinate space.');
   if (track.property === 'scale' && track.space) reject('Scale factors are always object-local.');
   if (track.axis && (track.property !== 'rotation' || !Math.hypot(...track.axis))) reject('Supply a nonzero rotation axis.');
   const needsFrame = track.space === 'world' || track.keyframes.some(frame => frame.destination);
@@ -229,6 +299,7 @@ async function compile(track, object, resolve, parentFrame, signal) {
     } else if (inverseOrientation && track.property === 'rotation' && !track.axis && Array.isArray(value) && value.length === 4) {
       resolved = new Quaternion().fromArray(value).premultiply(inverseOrientation).multiply(frameOfParent.rotation).toArray();
     }
+    if (track.property === 'color' && typeof resolved === 'string') resolved = resolved.toLowerCase();
     frames.push({ time, value: resolved, ...(easing ? { easing } : {}) });
   }
   const result = { ...track, keyframes: frames, duration: frames.at(-1).time };
@@ -248,7 +319,37 @@ async function compile(track, object, resolve, parentFrame, signal) {
   return result;
 }
 
-export function registerAnimationOperations({ registry, mutate, getTracks, commit, publishPlayback, lookup, resolve, parentFrame, transform }) {
+export function registerAnimationOperations({ registry, mutate, getTracks, getPaths, commitPaths, commit, publishPlayback, lookup, resolve, parentFrame, transform }) {
+  function findPath(id) {
+    const asset = getPaths().get(id);
+    if (!asset) throw new OperationError('PATH_NOT_FOUND', 'No saved path has that ID. Use path.list to find IDs.');
+    return asset;
+  }
+  registry.registerDefinition(definitions.pathGet, ({ id }) => findPath(id));
+  registry.registerDefinition(definitions.pathList, () => [...getPaths().values()]);
+  registry.registerDefinition(definitions.pathSample, ({ id, distances }) => {
+    const { path, length } = findPath(id);
+    return { length, samples: samplePath(path, distances) };
+  });
+  mutate(definitions.pathCreate, async (params, signal) => {
+    const paths = getPaths();
+    if (paths.size >= 256) reject('Too many saved paths.');
+    if (!params.name.trim() || [...paths.values()].some(asset => asset.name === params.name)) {
+      reject('Supply a unique, nonblank path name.');
+    }
+    const asset = createPathAsset(randomUUID(), params);
+    await commitPaths(new Map(paths).set(asset.id, asset), signal);
+    return asset;
+  });
+  mutate(definitions.pathDelete, async ({ id }, signal) => {
+    findPath(id);
+    if ([...getTracks().values()].some(track => track.pathId === id)) reject('The path is still used by an animation.');
+    const paths = new Map(getPaths());
+    paths.delete(id);
+    await commitPaths(paths, signal);
+    return { id, deleted: true };
+  });
+
   function find(id) {
     const track = getTracks().get(id);
     if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'No animation has that ID. Use animation.list to find IDs.');
@@ -287,14 +388,35 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
   mutate(definitions.create, async (params, signal) => {
     const target = lookup(params.targetId);
     const definition = { id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id };
+    if (definition.pathId !== undefined) definition.path = findPath(definition.pathId).path;
     const track = definition.path ? await authorPath({ space: 'world', ...definition }, target, true, signal)
       : await compile(definition, target, resolve, parentFrame, signal);
     checkConflicts(track, select(params));
     return write(anchor(track, 0, 'paused', 0), signal);
   });
 
+  mutate(definitions.follow, async ({ pathId, motion, followers, easing = 'linear', speed = 1, loop = 'once' }, signal) => {
+    const { path } = findPath(pathId);
+    const syncId = randomUUID();
+    const shared = { pathId, syncId, path, motion, easing, speed, loop, space: 'world', property: 'position' };
+    const tracks = new Map(getTracks());
+    const upsert = [];
+    for (const { targetId, distanceOffset = 0, ...options } of followers) {
+      const target = lookup(targetId);
+      const track = withPathMetrics({ ...shared, ...options, id: randomUUID(), targetId: target.id, distanceOffset });
+      checkConflicts(track, [...tracks.values()].filter(other => other.targetId === target.id));
+      const next = upsert.length ? { ...track, playback: upsert[0].playback } : anchor(track, 0, 'paused', 0);
+      tracks.set(next.id, next);
+      upsert.push(next);
+    }
+    await commit(tracks, signal, upsert);
+    return { syncId, tracks: upsert.map(track => inspect(track, 0)) };
+  });
+
   mutate(definitions.update, async ({ id, ...changes }, signal) => {
     const { playback, ...previous } = find(id);
+    if (previous.syncId) reject('Synchronized follower definitions are fixed. Create a replacement set to change them.');
+    if (previous.pathId && (changes.path || changes.space === 'parent')) reject('Saved paths use their original world geometry.');
     let track;
     if (previous.path) {
       if (changes.axis || changes.keyframes || (changes.space && changes.space !== previous.space && !changes.path)) {
@@ -336,11 +458,23 @@ export function registerAnimationOperations({ registry, mutate, getTracks, commi
   for (const operation of ['play', 'resume', 'pause', 'seek']) {
     mutate(definitions[operation], (params) => {
       const now = performance.now();
-      const selected = select(params);
+      const matches = params.syncId === undefined ? select(params)
+        : [...getTracks().values()].filter(track => track.syncId === params.syncId);
+      if (params.syncId !== undefined && !matches.length) {
+        throw new OperationError('ANIMATION_NOT_FOUND', 'No followers have that synchronization ID.');
+      }
+      const selected = synchronizedTracks(matches, getTracks());
       if (operation === 'seek' && selected.some(track => params.time > track.duration)) {
         reject('Seek time exceeds a selected track duration.');
       }
-      const updated = selected.map(track => controlPlayback(track, operation, now, params.time));
+      const clocks = new Map();
+      const updated = selected.map(track => {
+        const playback = clocks.get(track.syncId);
+        if (playback) return { ...track, playback };
+        const next = controlPlayback(track, operation, now, params.time);
+        if (track.syncId) clocks.set(track.syncId, next.playback);
+        return next;
+      });
       if (updated.length) {
         const tracks = new Map(getTracks());
         for (const track of updated) tracks.set(track.id, track);

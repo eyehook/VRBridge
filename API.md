@@ -53,6 +53,32 @@ The server owns one scene and saves its metadata, instance transforms, meshes, a
 
 A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
+### Validate a planned scene update
+
+Send `scene.validateBatch` with 1 to 64 ordered authoring operations under `params.operations`. The server runs them against a copy of the current scene with the same asset, hierarchy, animation, and capacity checks used by live writes. Successful operations accumulate in the copy, so later steps can depend on earlier ones. The saved scene and viewer stay untouched. The bridge can read tracking during validation when a placement needs it.
+
+Use `as` on a create operation that returns an ID. Refer to that earlier successful create by putting `{"$ref":"alias"}` anywhere its ID belongs in a later operation's parameters. Aliases are local to one dry run.
+
+```json
+{
+  "operation": "scene.validateBatch",
+  "params": {
+    "operations": [
+      {"operation":"scene.create","as":"lens","params":{"type":"sphere","name":"Signal lens"}},
+      {"operation":"group.create","params":{"label":"Signal","children":[{"$ref":"lens"}]}},
+      {"operation":"animation.create","params":{"targetId":{"$ref":"lens"},"property":"color","easing":"step","keyframes":[{"time":0,"value":"#ff0000"},{"time":2,"value":"#00ff00"}]}}
+    ]
+  }
+}
+```
+
+Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
+
+Supported operations cover authored scene, group, parent, instance, scatter, terrain selection, path, animation, volume, and trigger changes. Use `as` on `scene.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, and `trigger.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+
+When applying the plan, send its operations individually and replace each alias with the actual ID from the corresponding successful create. A valid result describes the scene and tracking at the time of the dry run. Live operations check the state again when applied.
+
+
 | Operation | Parameters and result |
 | --- | --- |
 | `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Particle emitters accept `particles`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Supply `parent` to author a local transform under a group or player reference. Returns the complete object. |
@@ -380,7 +406,7 @@ For one-time placement, use `{"relativeTo":"player","offset":[0,2,0]}` or `{"rel
 
 ## Transform animation
 
-A **keyframe** specifies a value at a time in seconds. A **track** animates an object, group, or collection using transform keyframes or a path. The **playhead** is the current time within a track. Use up to one track each for position, rotation, and scale on a target. Tracks have independent timing, and their values combine in the evaluated transform.
+A **keyframe** specifies a value at a time in seconds. A **track** animates an object, group, or collection using keyframes or a path. The **playhead** is the current time within a track. Use up to one track each for position, rotation, scale, and material color on a target. Tracks have independent timing. Transform tracks combine in the evaluated transform.
 
 ### Pivots and authored transforms
 
@@ -395,13 +421,14 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 - Position values are offsets in meters. They default to parent coordinates. With `space: "local"`, offsets are rotated by the target's authored rotation. With `space: "world"`, offsets are converted to parent coordinates once when submitted. A keyframe can instead supply a world or tracked `destination`. VRBridge resolves it once into the parent frame and stores the offset from the authored position. Later position edits shift the path.
 - Rotation values are relative unit quaternions in `[x,y,z,w]` order, interpolated along the shortest arc. Supply an `axis` and signed radians for explicit direction and revolution count. Rotation defaults to object-local axes. Use `space: "parent"` for parent axes, or `space: "world"` to convert the axes using the parent's orientation when the keyframes are submitted. Parent rotation and scale continue to affect all samples.
 - Group scale keyframes use a single positive factor, such as `{"time":2,"value":1.5}`. Mesh and collection scale keyframes use three positive factors, multiplied component by component with the authored scale.
+- With `property: "color"`, values are absolute material colors in `#RRGGBB` form. This works on primitives, uploaded meshes, and instance or scatter collections. A collection shares one animated color across its instances. Colors interpolate in linear RGB unless the outgoing segment uses `step`. The track overrides the authored material color during playback and while paused. `scene.get` reports the authored material, which becomes visible when the track is deleted. The animated material color multiplies any vertex colors and color texture.
 - Tracks take 2 to 256 keyframes at strictly increasing times, starting at zero and ending within 86,400 seconds. The last time defines the duration. The HTTP request size limit also applies. For an authored starting pose, use a zero offset, identity quaternion or zero radians, and unit scale factors.
 - Track `easing` defaults to `linear`. A keyframe can override easing for its outgoing segment with `linear`, `ease-in`, `ease-out`, `ease-in-out`, or `step`. Step holds the starting value through the segment until the next keyframe. Repeat a value to hold it for any duration.
 - `loop` defaults to `once`, which holds the last value on completion. `repeat` starts over at zero, and `ping-pong` alternates direction. To make repeat seamless, match the endpoint poses. A signed turn of one full revolution can end at the same orientation as it started. Playback `speed` ranges from 0.01 to 100 and defaults to 1.
 
 | Operation | Parameters and behavior |
 | --- | --- |
-| `animation.create` | Requires `targetId`, `property`, and either `keyframes` or a position track with `path` and `motion`. Returns the track, paused at zero. |
+| `animation.create` | Requires `targetId`, `property`, and either `keyframes` or a position track with `motion` and either `path` or `pathId`. Returns the track, paused at zero. |
 | `animation.update` | Takes `id` and can change `name`, `easing`, `speed`, `loop`, or replace `keyframes`, `path`, `motion`, or `orientation` as applicable. A speed change preserves the current playhead. |
 | `animation.get` | Takes `id` and returns the definition, duration, and live playback state, time, and direction. Path tracks also report their length. |
 | `animation.list` | Lists tracks in the scene or for a supplied `targetId`. |
@@ -410,7 +437,7 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 | `animation.seek` | Takes a `time` in seconds. Playing tracks keep playing. Paused or completed tracks hold the requested pose. All selected tracks must contain the requested time. |
 | `animation.delete` | Takes `id`, removes the track from live and saved scene data, and reveals the authored property value. |
 
-Playback operations select one track with `id`, all tracks for an object with `targetId`, or all tracks in the scene with `all: true`. They return the selected tracks. To reset a track and hold it at its starting pose, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
+Playback operations select a track with `id`, an object’s tracks with `targetId`, a follower set with `syncId`, or all tracks with `all: true`. Selecting any synchronized follower also selects its entire set. The result contains every affected track. To reset a track and hold it at its starting pose, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
 
 The server saves track definitions automatically. When the bridge loads a saved scene, `repeat` and `ping-pong` tracks start playing from time zero and `once` tracks load paused at zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
 
@@ -438,6 +465,12 @@ Move that same object's pivot to the confirmed mark in three seconds. Play both 
 
 ```json
 {"operation":"animation.pause","params":{"all":true}}
+```
+
+Switch a signal lens from red to green at two seconds. Start it with `animation.play`.
+
+```json
+{"operation":"animation.create","params":{"targetId":"object-2","property":"color","easing":"step","keyframes":[{"time":0,"value":"#ff0000"},{"time":2,"value":"#00ff00"}]}}
 ```
 
 ### Path animation
@@ -498,6 +531,55 @@ To stop for ten seconds halfway around that route, replace `motion` with this pr
 }
 ```
 
+### Saved paths and synchronized followers
+
+Saved paths use world coordinates and are available without a connected viewer. Multiple tracks and follower sets can reference the same path by ID.
+
+| Operation | Parameters and result |
+| --- | --- |
+| `path.create` | Takes a unique `name` and a `path` with the same geometry fields as an inline path. Returns the ID, definition, and length in meters. |
+| `path.get` / `path.list` | Read a path by `id` or list all saved paths. |
+| `path.sample` | Takes an `id` and 1 to 512 `distances` in meters. Returns the path length and, in input order, the resolved distance, world position, and forward tangent for each sample. |
+| `path.delete` | Takes an `id`. Delete its referencing tracks first. |
+| `animation.follow` | Takes a `pathId`, a shared `motion` profile, and 1 to 256 `followers`. Accepts optional `loop`, `speed`, and `easing` for the set. Creates all tracks together, initially paused at zero, and returns `syncId` and `tracks`. |
+
+Create a route and keep the returned ID.
+
+```json
+{"operation":"path.create","params":{"name":"Station Loop","path":{"interpolation":"catmull-rom","closed":true,"points":[[0,0,0],[10,0,0],[10,0,-6],[0,0,-6]]}}}
+```
+
+Bind three existing groups. The repeated distance at times 4 and 6 holds every follower for two seconds.
+
+```json
+{
+  "operation": "animation.follow",
+  "params": {
+    "pathId": "<path ID>",
+    "loop": "repeat",
+    "motion": {
+      "mode": "distance-time",
+      "units": "normalized",
+      "keyframes": [
+        {"time":0,"distance":0}, {"time":4,"distance":0.25},
+        {"time":6,"distance":0.25}, {"time":12,"distance":1}
+      ]
+    },
+    "followers": [
+      {"targetId":"Engine","orientation":{"mode":"tangent"}},
+      {"targetId":"Car 1","distanceOffset":-1.5,"orientation":{"mode":"tangent"}},
+      {"targetId":"Car 2","distanceOffset":-3,"orientation":{"mode":"upright"}}
+    ]
+  }
+}
+```
+
+Pass the returned `syncId` to `animation.play`, `animation.pause`, `animation.resume`, or `animation.seek`. A viewer action targeting one follower track applies to the whole set in the viewer.
+
+Each follower takes a `targetId` and accepts an optional `name`, `orientation`, and signed `distanceOffset` in meters. The offset defaults to zero. It is added along the path's authored direction, so negative offsets trail the lead during forward travel. Closed paths wrap around the seam and open paths clamp at either endpoint. Use `path.sample` with the same distance convention when placing sleepers or other scenery.
+
+For an independently controlled object, use `animation.create` with `property: "position"`, `pathId`, and `motion`. Saved path geometry and synchronized follower definitions are fixed at creation. Delete and recreate the affected tracks to change a follower set. Deleting an individual track leaves the rest of its set playable. Deleting all tracks leaves the path available for reuse. `scene.clear` removes paths and tracks from the saved scene. On server restart, follower sets use the same start rules as other tracks.
+
 ## Textures
 
 Both catalog operations use `POST /execute` and work while the browser is disconnected.
@@ -523,6 +605,21 @@ The browser fetches the raw image separately from the JSON command and uses it a
 
 `GET /pose` returns `{"pose":{"referenceSpace":"local-floor","position":{"x":0,"y":1.6,"z":0},"orientation":{"x":0,"y":0,"z":0,"w":1},"emulatedPosition":false}}` on success, or a null `pose` and a `reason` when unavailable.
 
+## Frame profiling
+
+Send `{"operation":"diagnostics.profile"}` to read the active viewer’s profiling snapshot. It reports a rolling window of up to 15 seconds of scene rendering, capped at 4,096 frames. A connected viewer is required. Admin Settings pauses sampling on all tabs. The **Debug** tab shows the same snapshot. **Reset** clears it, and sampling begins fresh after settings close. The first scene frame after resuming establishes the next timing baseline.
+
+| Fields | Meaning |
+| --- | --- |
+| `status`, `source`, `windowMs` | Collection state, desktop or XR source, and rolling window duration. Changing sessions or XR refresh rate starts a new sample. |
+| `frameCount`, `intervalCount` | Sampled scene frames and valid intervals between frames. |
+| `frameIntervalMs` | Median, 95th percentile, and worst time between frame callbacks. |
+| `cpuFrameMs` | Median, 95th percentile, and worst CPU-side elapsed time in the scene callback through render submission. |
+| `refreshRateHz`, `estimatedMissedFrames` | XR session refresh rate when available and an estimate from gaps between scene frames. |
+| `drawCalls`, `triangles`, `instances` | Last scene frame’s renderer draw and triangle counts and the number of managed mesh instances, including those outside the view. XR renderer counts can include work for both eyes. |
+
+Unavailable measurements are `null`. For a comparison, reset, close settings, and render the same view for 15 seconds. Open Debug to freeze the result, then repeat from the same viewpoint.
+
 ## Screenshots
 
 Send `{"operation":"diagnostics.capture"}` to `POST /execute`. The result contains `{"captureId":"<uuid>","status":"pending"}`. The active browser renders a 1280 × 720 PNG from the centered headset pose in immersive mode or the desktop camera in preview mode. It captures the currently selected VRBridge view, including the transcript view if open.
@@ -546,7 +643,7 @@ Send a binary file from the Mac using the loopback URL.
 curl -sS -H 'Content-Type: application/octet-stream' --data-binary @arch.vrbm http://localhost:8080/mesh/uploads
 ```
 
-The operation envelope returns `result.meshId`, `vertexCount`, `triangleCount`, `hasNormals`, and `hasUvs`. Identical bytes produce the same SHA-256 ID. Uploads are stored under `scene-data/meshes/` and survive restarts. Call `mesh.list` via `POST /execute` to list registered meshes, including unused ones.
+The operation envelope returns `result.meshId`, `vertexCount`, `triangleCount`, `hasNormals`, `hasUvs`, and `hasColors`. Identical bytes produce the same SHA-256 ID. Uploads are stored under `scene-data/meshes/` and survive restarts. Call `mesh.list` via `POST /execute` to list registered meshes, including unused ones.
 
 Use the ID with `scene.create` to place an independent instance, or with `scene.update` to replace the geometry of an existing mesh object.
 
@@ -560,6 +657,8 @@ Use the ID with `scene.create` to place an independent instance, or with `scene.
 
 Replacement preserves the object's ID, transforms, visibility, name, and material unless the same update changes them. An invalid replacement leaves the saved object intact. If the viewer cannot load the saved replacement, it retains the currently rendered geometry and reports a scene loading error. Instances sharing the old geometry keep it. A color texture requires UVs. When replacing a textured mesh with geometry that has no UVs, include `"material":{"textureId":null}` in the same update.
 
+Vertex colors let one uploaded mesh carry several surface colors. The viewer multiplies them by the material color and any color texture. Use the default white material color to preserve the authored palette. The same mesh works with `scene.create`, `instances.create`, and `scatter.create`.
+
 Use the `meshId` returned by `scene.get` or `scene.list` to download a mesh object's source geometry. Geometry stays in local coordinates. The scene object descriptor provides its transform and material separately.
 
 ### VRBM version 1
@@ -570,7 +669,7 @@ The header is 16 bytes. All numeric fields and payload elements use little-endia
 | --- | --- | --- |
 | 0 | 4 ASCII bytes | `VRBM` |
 | 4 | uint16 | Version `1` |
-| 6 | uint16 | Flags. Bit 0 includes normals and bit 1 includes UVs. Other bits must be zero. |
+| 6 | uint16 | Flags. Bit 0 includes normals, bit 1 includes UVs, and bit 2 includes vertex colors. Other bits must be zero. |
 | 8 | uint32 | Vertex count from 3 to 65,536. |
 | 12 | uint32 | Triangle count from 1 to 100,000. |
 
@@ -579,9 +678,10 @@ Immediately after the header, write these contiguous arrays in order with no pad
 1. Three float32 position values per vertex in local meters, in XYZ order. Y is up. Each component must be finite and within ±1,000 meters.
 2. If enabled, three float32 normal components per vertex in XYZ order. Supply unit normals. When omitted, the viewer computes normals using the indexed faces. Split vertices to preserve hard edges.
 3. If enabled, two finite float32 UV values per vertex in UV order.
-4. Three uint32 vertex indices per triangle. Indices are zero-based and must refer to declared vertices. Use counterclockwise winding as viewed from the front.
+4. If enabled, three float32 color components per vertex in linear RGB order. Each must be finite and within 0 to 1. Colors interpolate across triangles. Duplicate vertices at abrupt color boundaries and give both copies the same normal if the surface should stay smoothly lit.
+5. Three uint32 vertex indices per triangle. Indices are zero-based and must refer to declared vertices. Use counterclockwise winding as viewed from the front.
 
-The maximum upload is 3,297,168 bytes. Binary requests use a separate limit from JSON commands.
+The maximum upload is 4,083,600 bytes. Binary requests use a separate limit from JSON commands.
 
 ## Explicit mesh instancing
 

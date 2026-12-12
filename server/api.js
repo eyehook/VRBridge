@@ -4,6 +4,7 @@ import { OperationError } from '../client/operations.js';
 import { randomUUID } from 'node:crypto';
 import { describeOperation, invalid } from '../client/operations.js';
 import { captureOperation, inputModeOperations, markOperation, parentSnapshotOperation, poseOperation } from '../client/api-schema.js';
+import { profileOperation } from '../client/frame-profiler.js';
 import { failure } from '../client/protocol.js';
 import { meshListOperation, listMeshes } from './meshes.js';
 import { statusOperation } from './screenshots.js';
@@ -12,7 +13,7 @@ import { listOperation, listTextures, uploadOperation, uploadTexture } from './t
 export function createApi(scene, screenshots, queryViewer) {
   const operations = [
     describeOperation, ...scene.operations, poseOperation, markOperation, parentSnapshotOperation,
-    ...inputModeOperations, captureOperation, statusOperation, uploadOperation, listOperation, meshListOperation, terrainOperations.upload, terrainOperations.list,
+    ...inputModeOperations, captureOperation, statusOperation, profileOperation, uploadOperation, listOperation, meshListOperation, terrainOperations.upload, terrainOperations.list,
   ];
   const sceneNames = new Set(scene.operations.map(({ name }) => name));
   const definitions = new Map(operations.map(definition => [definition.name, definition]));
@@ -40,7 +41,7 @@ export function createApi(scene, screenshots, queryViewer) {
         return failure(randomUUID(), error.code, error.message);
       }
     }
-    if (inputModeOperations.includes(definition)) return queryViewer(operation, params, signal);
+    if (definition === profileOperation || inputModeOperations.includes(definition)) return queryViewer(operation, params, signal);
     return screenshots.execute(operation, params, signal);
   };
 }

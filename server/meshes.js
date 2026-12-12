@@ -17,6 +17,7 @@ const fields = {
   triangleCount: { type: 'integer' },
   hasNormals: { type: 'boolean' },
   hasUvs: { type: 'boolean' },
+  hasColors: { type: 'boolean' },
 };
 export const meshListOperation = {
   name: 'mesh.list',
@@ -36,7 +37,7 @@ async function readStored(file) {
 
 export async function readMeshMetadata(id) {
   const bytes = await readStored(join(directory, id, 'mesh.json'));
-  return bytes && JSON.parse(bytes);
+  return bytes && { hasColors: false, ...JSON.parse(bytes) };
 }
 
 export async function readMeshBounds(id) {
@@ -76,7 +77,7 @@ async function upload(request, response) {
   const meshId = createHash('sha256').update(bytes).digest('hex');
   const result = {
     meshId, vertexCount: mesh.vertexCount, triangleCount: mesh.triangleCount,
-    hasNormals: Boolean(mesh.normals), hasUvs: Boolean(mesh.uvs),
+    hasNormals: Boolean(mesh.normals), hasUvs: Boolean(mesh.uvs), hasColors: Boolean(mesh.colors),
   };
   await mkdir(directory, { recursive: true });
   const staging = await mkdtemp(join(directory, '.mesh-'));

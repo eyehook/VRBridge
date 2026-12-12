@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Object3D, Quaternion, Vector3 } from 'three';
+import { createFrameProfiler } from '../client/frame-profiler.js';
 import { createAdminSettings } from '../client/admin-settings.js';
 import { applyHeightOffset, readSettings, saveSettings, settingsKey } from '../client/settings.js';
 
@@ -44,8 +45,11 @@ test('height edits show all 41 steps and apply and save only when settings close
   const settings = { heightOffset: 0.5 };
   const commits = [];
   const storage = () => ({ setItem: (key, value) => commits.push({ key, value }) });
+  const profiler = createFrameProfiler();
+  profiler.record(0, 4, null, { calls: 7, triangles: 50 }, 2);
+  profiler.setPaused(true);
   const options = {
-    settings,
+    settings, profiler,
     commitSettings(draft) {
       Object.assign(settings, draft);
       applyHeightOffset(rig, settings.heightOffset);
@@ -92,6 +96,21 @@ test('height edits show all 41 steps and apply and save only when settings close
   aim(slider, 1, false);
   assert.equal(rig.position.y, 0.5);
   assert.deepEqual(commits, []);
+
+  const debugTab = control('tabs', 'debug');
+  aim(debugTab, 0.5, false);
+  aim(debugTab, 0.5, true);
+  aim(debugTab, 0.5, false);
+  aim(debugTab, 0.5, false);
+  assert.equal(debugTab.node.value, 'debug');
+  assert.ok(drawn.includes('Paused while settings are open'));
+  assert.ok(drawn.includes('1 scene frame'));
+  const reset = control('resetProfile');
+  aim(reset, 0.5, true);
+  aim(reset, 0.5, false);
+  assert.ok(drawn.includes('Close settings to collect a fresh sample.'));
+  assert.equal(profiler.snapshot().frameCount, 0);
+  assert.equal(profiler.snapshot().status, 'paused');
 
   modal.updateTranscript([{ role: 'user', text: 'While VR is selected' }]);
   assert.ok(!drawn.includes('While VR is selected'));

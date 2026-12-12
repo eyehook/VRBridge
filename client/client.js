@@ -17,6 +17,7 @@ import { createHandMarkers } from './hand-markers.js';
 import { createControllerInput } from './controller-input.js';
 import { createSpatialMark } from './spatial-mark.js';
 import { registerScreenshot } from './screenshot.js';
+import { createFrameProfiler, profileOperation } from './frame-profiler.js';
 
 const connection = document.querySelector('#connection');
 const enterVR = document.querySelector('#enter-vr');
@@ -76,8 +77,10 @@ for (const [position, intensity] of [[[3, 5, 2], 3], [[-3, 4, -5], 1.5]]) {
 }
 
 const settings = readSettings();
+const profiler = createFrameProfiler();
+registry.registerDefinition(profileOperation, () => profiler.snapshot());
 const adminSettings = createAdminSettings({
-  settings,
+  settings, profiler,
   commitSettings(draft) {
     Object.assign(settings, draft);
     if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset, groundY);
@@ -96,6 +99,7 @@ window.addEventListener('pageshow', () => {
 });
 
 function setSettingsOpen(open, options) {
+  profiler.setPaused(open);
   adminSettings.setOpen(open, options);
   controls.hidden = open;
 }
@@ -234,6 +238,7 @@ renderer.xr.addEventListener('sessionend', () => {
   renderScene.interruptParticles();
 });
 renderer.setAnimationLoop((time, frame) => {
+  const started = performance.now();
   const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
   lastFrame = time;
   let controllerEvents;
@@ -269,6 +274,10 @@ renderer.setAnimationLoop((time, frame) => {
   }
   renderScene.tick(undefined, controllerEvents);
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
+  if (!adminSettings.open) {
+    profiler.record(time, performance.now() - started, frame?.session ?? null,
+      renderer.info.render, renderScene.instanceCount());
+  }
 });
 
 createTracking(registry, renderer.xr, rig);
