@@ -54,16 +54,17 @@ for (const [position, intensity] of [[[3, 5, 2], 3], [[-3, 4, -5], 1.5]]) {
 
 const settings = readSettings();
 const adminSettings = createAdminSettings({
-  heightOffset: settings.heightOffset,
-  changeHeight(value) {
-    settings.heightOffset = value;
-    if (renderer.xr.isPresenting) applyHeightOffset(rig, value);
+  settings,
+  commitSettings(draft) {
+    Object.assign(settings, draft);
+    if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset);
+    saveSettings(settings);
   },
-  commitHeight() { saveSettings(settings); },
 });
 const version = document.querySelector('main').dataset.version;
 let stopTranscriptPolling = pollTranscript(version, adminSettings.updateTranscript);
 window.addEventListener('pagehide', () => {
+  setSettingsOpen(false, { discard: true });
   stopTranscriptPolling();
   stopTranscriptPolling = undefined;
 });
@@ -71,15 +72,15 @@ window.addEventListener('pageshow', () => {
   stopTranscriptPolling ??= pollTranscript(version, adminSettings.updateTranscript);
 });
 
-function setSettingsOpen(open, desktop = false) {
-  adminSettings.setOpen(open, desktop);
+function setSettingsOpen(open, options) {
+  adminSettings.setOpen(open, options);
   controls.hidden = open;
 }
 
 window.addEventListener('keydown', event => {
   if (!renderer.xr.isPresenting && event.code === 'KeyB' &&
       !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey) {
-    setSettingsOpen(!adminSettings.open, true);
+    setSettingsOpen(!adminSettings.open, { desktop: true });
   }
 });
 
@@ -136,12 +137,12 @@ const controllerInput = createControllerInput(registry, () => {
   spatialMark.cancel();
 }, events => renderScene.controllerEvents(events));
 renderer.xr.addEventListener('sessionstart', () => {
+  setSettingsOpen(false, { discard: true });
   controllerInput.reset();
-  setSettingsOpen(false);
   applyHeightOffset(rig, settings.heightOffset);
 });
 renderer.xr.addEventListener('sessionend', () => {
-  setSettingsOpen(false);
+  setSettingsOpen(false, { discard: true });
   controllerInput.reset();
   updateHandMarkers();
   lastFrame = undefined;

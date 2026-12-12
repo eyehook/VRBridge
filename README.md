@@ -14,9 +14,9 @@ Each VR session starts in **Default**, with right **A** and **B** available for 
 
 ### Admin Settings
 
-In **Admin**, press right **B** to open or close settings. Aim with the right controller and use the trigger to select **VR** or **Console**. The panel pauses locomotion and spatial marking while open. It opens upright in front of you and follows the height adjustment so the pointer stays aligned.
+In **Admin**, press right **B** to open or close settings. Aim with the right controller and use the trigger to select **VR** or **Console**. The panel pauses locomotion and spatial marking while open. It opens upright in front of you.
 
-**VR** opens first. Drag **Height offset** from 0.00 to 2.00 m in 0.05 m steps. The offset raises the entire tracked player frame. For example, a 1.20 m tracked headset height plus 0.50 m gives a 1.70 m world-space headset height. The effect is immediate. Releasing the trigger saves the preference in browser storage for this VRBridge origin. Scene operations leave the preference intact.
+**VR** opens first. Drag **Height offset** from 0.00 to 2.00 m in 0.05 m steps. The offset raises the entire tracked player frame. For example, a 1.20 m tracked headset height plus 0.50 m gives a 1.70 m world-space headset height. The slider shows the pending value while you edit. Closing settings with **B** or by returning to Default applies the change and saves it in browser storage for this VRBridge origin. Leaving the browser page or ending the XR session discards any pending changes. Scene operations leave the preference intact.
 
 **Console** shows the latest transcript. The viewer continues fetching updates while settings are closed or another tab is selected. The last tab selection lasts for the current page session.
 

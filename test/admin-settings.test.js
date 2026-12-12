@@ -25,7 +25,7 @@ test('height settings default safely, normalize stored values, and round trip lo
   assert.doesNotThrow(() => saveSettings({ heightOffset: 1 }, blocked));
 });
 
-test('Tactile captures all 41 height steps while the rig moves and commits on release', t => {
+test('height edits show all 41 steps and apply and save only when settings close', t => {
   const drawn = [];
   const canvasContext = {
     fillRect() {}, scale() {},
@@ -41,16 +41,18 @@ test('Tactile captures all 41 height steps while the rig moves and commits on re
   rig.position.set(2, 0, -3);
   rig.rotation.y = Math.PI / 3;
   applyHeightOffset(rig, 0.5);
-  const changes = [];
+  const settings = { heightOffset: 0.5 };
   const commits = [];
-  const modal = createAdminSettings({
-    heightOffset: 0.5,
-    changeHeight(value) {
-      changes.push(value);
-      applyHeightOffset(rig, value);
+  const storage = () => ({ setItem: (key, value) => commits.push({ key, value }) });
+  const options = {
+    settings,
+    commitSettings(draft) {
+      Object.assign(settings, draft);
+      applyHeightOffset(rig, settings.heightOffset);
+      saveSettings(settings, storage);
     },
-    commitHeight: value => commits.push(value),
-  });
+  };
+  let modal = createAdminSettings(options);
   const head = { position: new Vector3(0, 1.2, 0), orientation: new Quaternion() };
   const update = (pose, pressed) => modal.updateXR(head, rig.matrixWorld, pose, pressed, 0.02);
   const control = (id, option) => {
@@ -79,15 +81,17 @@ test('Tactile captures all 41 height steps while the rig moves and commits on re
   update(null, false);
   const slider = control('height');
   aim(slider, 0, true); // Ignore the press already held when opening.
-  assert.deepEqual(changes, []);
+  assert.equal(slider.node.value, 0.5);
   aim(slider, 0, false);
-  for (let step = 0; step <= 40; step++) aim(slider, step / 40, true);
-  assert.deepEqual(changes, Array.from({ length: 41 }, (_, step) => step / 20));
-  assert.equal(rig.position.y, 2);
+  for (let step = 0; step <= 40; step++) {
+    aim(slider, step / 40, true);
+    assert.equal(slider.node.value, step / 20);
+    assert.equal(rig.position.y, 0.5);
+  }
   assert.ok(drawn.includes('2.00 m'));
-  assert.deepEqual(commits, []);
   aim(slider, 1, false);
-  assert.deepEqual(commits, [2]);
+  assert.equal(rig.position.y, 0.5);
+  assert.deepEqual(commits, []);
 
   modal.updateTranscript([{ role: 'user', text: 'While VR is selected' }]);
   assert.ok(!drawn.includes('While VR is selected'));
@@ -96,8 +100,25 @@ test('Tactile captures all 41 height steps while the rig moves and commits on re
   aim(consoleTab, 0.5, false);
   assert.ok(drawn.includes('While VR is selected'));
   modal.setOpen(false);
+  assert.equal(rig.position.y, 2);
+  assert.deepEqual(commits, [{ key: settingsKey, value: '{"heightOffset":2}' }]);
   modal.updateTranscript([{ role: 'assistant', text: 'While closed' }]);
   assert.ok(!drawn.includes('While closed'));
   modal.setOpen(true);
   assert.ok(drawn.includes('While closed'));
+  modal.setOpen(false);
+  assert.equal(commits.length, 1);
+  modal = createAdminSettings(options);
+  modal.setOpen(true);
+  update(null, false);
+  const reopenedSlider = control('height');
+  assert.equal(reopenedSlider.node.value, 2);
+  aim(reopenedSlider, 0, false);
+  aim(reopenedSlider, 0, true);
+  assert.equal(reopenedSlider.node.value, 0);
+  modal.setOpen(false, { discard: true });
+  assert.equal(rig.position.y, 2);
+  assert.equal(commits.length, 1);
+  modal.setOpen(true);
+  assert.equal(control('height').node.value, 2);
 });

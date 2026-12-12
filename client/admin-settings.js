@@ -19,7 +19,7 @@ export function placeSettings(anchor, head) {
   anchor.translateZ(-panelDistance);
 }
 
-export function createAdminSettings({ heightOffset, changeHeight, commitHeight }) {
+export function createAdminSettings({ settings, commitSettings }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#000000');
   const frameRoot = new THREE.Group();
@@ -47,14 +47,15 @@ export function createAdminSettings({ heightOffset, changeHeight, commitHeight }
   let messages = [];
   let transcriptDirty = false;
 
+  let draft;
   const tabs = [
     {
       id: 'vr', label: 'VR',
       controls: [{
         id: 'height', type: 'slider', label: 'Height offset',
         width: rightColumnWidth, height: 76, fontSize: 27,
-        ...heightRange, value: heightOffset, format: value => value.toFixed(2) + ' m',
-        onChange: changeHeight, onCommit: commitHeight,
+        ...heightRange, value: settings.heightOffset, format: value => value.toFixed(2) + ' m',
+        onChange(value) { draft.heightOffset = value; },
       }],
     },
     { id: 'console', label: 'Console', controls: [], show: showTranscript },
@@ -115,7 +116,7 @@ export function createAdminSettings({ heightOffset, changeHeight, commitHeight }
     waitingForRelease = true;
   }
 
-  function setOpen(value, desktop = false) {
+  function setOpen(value, { desktop = false, discard = false } = {}) {
     if (open === value) return;
     open = value;
     placed = false;
@@ -129,6 +130,14 @@ export function createAdminSettings({ heightOffset, changeHeight, commitHeight }
     }
     anchor.visible = false;
     selectTab(model.get('tabs').value);
+    if (open) {
+      draft = { ...settings };
+      model.setValue('height', draft.heightOffset, { silent: true });
+    } else {
+      const changed = Object.keys(draft).some(key => !Object.is(draft[key], settings[key]));
+      if (!discard && changed) commitSettings(draft);
+      draft = undefined;
+    }
   }
 
   function syncFrame(matrix) {
@@ -159,8 +168,6 @@ export function createAdminSettings({ heightOffset, changeHeight, commitHeight }
     beamPositions.setXYZ(1, origin.x, origin.y, origin.z);
     beamPositions.needsUpdate = true;
     beam.visible = true;
-    // A slider callback may have translated the rig during the pointer update.
-    syncFrame(matrix);
   }
 
   function updateDesktop(camera, dt) {
