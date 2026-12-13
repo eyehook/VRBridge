@@ -1,23 +1,20 @@
 # VRBridge handoff
 
-Last updated December 12, 2026. Branch `main`. Version `0.2.43`.
+Last updated December 12, 2026. Branch `main`. Version `0.2.45`.
 
 ## Changes in this push
 
-- [Orpheus](examples/bathysphere/README.md) is a seated bathysphere with physical controls, an analog gauge, four marine habitats and a four-minute dive. The local installation uses the standard launcher. On a new checkout, generate the scene once against an empty bridge using the example instructions. Scene storage stays local.
-- A saved bounded control integrates signed pressable rates and drives 25 tracks in the viewer. The 22 swimmers and schools rise at a steady rate with staggered arrivals. This replaces the early checkpoint workaround. See [API feedback](BATHYSPHERE_API_FEEDBACK.md).
-- [Control inspection](API.md#bounded-controls-and-reversible-playback) exposes input and first-change timing. Trigger lists and action batches share a clock sample and update affected playback entries directly.
+- Added the [VRBridge Constitution](CONSTITUTION.md) and its seven-question architectural review checklist. The 15 articles leave backward compatibility open while the API evolves.
+- Updated [project instructions](AGENTS.md) to require constitutional review, disclosure of conflicts, and compliant alternatives.
 
 ## Verification
 
-- All 62 tests passed with `node --test`. Coverage includes two-hand cancellation, reversal, clamping, tracking loss, timing across flat segments, batch failure and swimmer motion.
-- A fresh build produced 87 objects and 87 tracks. The local API verified all 22 staggered tracks and their control membership. Earlier desktop captures verified gauge and habitat changes after restart.
-- The initial Quest sample recorded 90 Hz without estimated missed frames. That measurement predates the new control and staggered passes.
+- Verified consecutive article numbering, the checklist link and the removal of the backward compatibility article. Git whitespace checks passed.
+- Documentation and version changes only. Runtime tests were not rerun.
 
 ## Remaining work
 
 - Repeat Quest profiling during descent and reversal. Compare activation and first-change timestamps, and check for visible recycling near the porthole edges.
-
 
 - On Quest, verify a pressable-triggered ride with elevation changes, entering Admin mid-ride, and teleporting to end a ride. Check position and controller parenting during motion, followed by terrain walking.
 
