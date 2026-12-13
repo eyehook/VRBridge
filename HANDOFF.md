@@ -1,21 +1,21 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.53`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.54`.
 
 ## Changes in this push
 
-- Added saved, shadow-free hemisphere, directional, and point lights with `light.create`, `light.get`, `light.list`, `light.update`, and `light.delete`. Lights support grouping and parenting. New scenes start with one hemisphere light and one directional light.
-- The bridge writes manifest format 6 and gives format 5 scenes the new default lighting when loaded.
-- Reworked the Bathysphere builder to move the player rig and cabin through fixed habitats and mote bands. The gauge and water color still follow depth, and swimmers retain their local animations. The builder includes blue undersea fill and amber cabin lamps.
-- Removed the Bathysphere API feedback document and its README link.
-- Applied the moving-cabin conversion and lighting to the local saved Bathysphere through the public API. The slow mote sway, cyan rise, and floor-aligned control panel were subsequent edits to the Git-ignored saved scene.
+- Added saved scene timers and action-created temporary timers. Saved timers can start automatically or through actions, and expiration events can drive ordered trigger actions. Temporary one-shots remove themselves on expiration. Timers support restart, stop, runtime inspection, and deletion appropriate to their scope.
+- Added the descent bubble emitter and its five-second cutoff to the Git-ignored local Bathysphere scene through the public API. A fresh press starts emission and the timer. Release and cancellation stop both.
 
 ## Verification
 
-- All 64 automated tests passed, including light grouping, viewer updates, and restart persistence.
-- Verified the moving cabin, depth bindings, and stationary mote bands in the saved scene and a fresh rebuild. Verified the live mote animations and panel height through the API, and the user confirmed both visually. Git whitespace checks passed.
+- All 66 automated tests passed, including timer ordering, repeat behavior after frame gaps, temporary cleanup, and saved timer persistence.
+- A viewer integration check verified bubble births, the five-second cutoff while held, a fresh countdown after another press, and immediate cleanup on release or cancellation. Git whitespace checks passed.
 
 ## Remaining work
+
+- On Quest 3, compare frame times and timer dispatch latency with idle saved timers, staggered repeating timers, and many expirations on the same frame. Compare against the same scene with timers stopped.
+- Visually verify the Bathysphere bubble plume from the porthole on Quest 3.
 
 - On Quest 3, compare frame timings and estimated missed frames from the same viewpoint with the two default lights, then with several overlapping point lights and a moving grouped lamp. Measure the eight-light ceiling with representative geometry before tuning the scene limit.
 

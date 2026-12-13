@@ -98,7 +98,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover authored scene, light, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, pressable, and control changes. Use `as` on `scene.create`, `light.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, `trigger.create`, `pressable.create`, and `control.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover authored scene, light, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, pressable, control, and timer changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 When applying the plan, send its operations individually and replace each alias with the actual ID from the corresponding successful create. A valid result describes the scene and tracking at the time of the dry run. Live operations check the state again when applied.
 
@@ -252,6 +252,7 @@ Use the returned volume ID in a spatial trigger.
 - The first valid sample establishes overlap. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make a pair inactive until it is valid again.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin or losing an input source sends releases for outstanding Default-mode presses. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Any trigger can be invoked manually, subject to enablement, one-shot consumption, and cooldown.
+- Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
 
 | Action types | Target and additional fields |
@@ -272,6 +273,27 @@ Both `volume` and `trigger` support `create`, `get`, `list`, `update`, and `dele
 ### Batched actions
 
 `action.executeBatch` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs` and, on execution failure, `error.index` (zero-based) and `error.message`. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
+
+### Timers
+
+Use `timer.create`, `timer.get`, `timer.list`, `timer.update`, and `timer.delete` to author saved timers. A definition takes `delay` in seconds, optional `name`, optional `interval` in seconds for repeats, and optional `autoStart:true`. With no interval the countdown fires once per start. A saved one-shot remains available to start again. Auto-start timers begin when the viewer applies the saved definition. Removing a saved timer also removes its expiration triggers and actions that refer to it.
+
+```json
+{"operation":"timer.create","params":{"name":"Door delay","delay":5,"autoStart":true}}
+```
+
+Subscribe with a trigger source `{"type":"timer","timer":"<saved timer ID>"}`. Multiple triggers can subscribe to the same timer, in trigger creation order. Timers run locally in the viewer after controller, spatial, and pressable events. Due timers run in deadline order, with registration order breaking ties. A zero delay fires on the next timer evaluation. After a frame gap, a repeating timer fires at most once per evaluation and skips missed intervals while retaining its cadence.
+
+| Temporary action | Parameters and effect |
+| --- | --- |
+| `timer.create` | `target` names a viewer-only timer. Give it `delay` and optionally `interval`. It starts immediately. A temporary one-shot is removed at expiration, before its event runs. |
+| `timer.start` | `target` is a saved timer ID, or a temporary name with `scope:"temporary"`. Restarts from the original delay. |
+| `timer.stop` | Same target and scope as start. Cancels the countdown and keeps the timer available to restart. |
+| `timer.delete` | `target` names a temporary timer to cancel and remove. |
+
+Use `{"type":"timer","timer":"<temporary name>","scope":"temporary"}` to subscribe to a timer created by an action. The same name can be reused after deletion or one-shot expiration. Up to 256 temporary timers can exist at once. The bridge also allows up to 256 saved definitions.
+
+`timer.inspect` takes an `id` and optional `scope:"temporary"`. It reports whether the countdown is running, remaining seconds or null, expiration count, and the last expiration time in viewer-monotonic seconds or null. Timer state survives a reconnect to the same running bridge and viewer with the same definition. Reloading the viewer restores authored startup behavior and discards temporary timers.
 
 ### Moving the player
 

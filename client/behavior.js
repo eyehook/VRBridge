@@ -1,20 +1,23 @@
 import { createSpatialTest, volumeOutline } from './detection.js';
-import { behaviorLiveOperations } from './behavior-schema.js';
+import { behaviorLiveOperations, isTimerAction } from './behavior-schema.js';
 import { OperationError } from './operations.js';
+import { createTimers } from './timers.js';
 
 const pressableEvents = ['cancel', 'release', 'contact', 'press'];
 const buttons = ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'];
 const unknown = id => new OperationError('OBJECT_NOT_FOUND', `No runtime target has ID ${id}.`);
 
-export function createBehaviorRuntime(scene, resolve, apply) {
+export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000) {
   const overlap = createSpatialTest();
   let triggers = new Map();
   let volumes = new Map();
   const pending = [];
   const pendingPressable = Object.fromEntries(pressableEvents.map(event => [event, []]));
-  const now = () => performance.now() / 1000;
+  const timers = createTimers(now);
+  const timerTriggers = new Map();
 
   function sync(definitions = {}, reset = false, edited = {}) {
+    timers.sync(definitions.timer, reset, edited.timer);
     const nextVolumes = new Map();
     for (const { id, definition } of definitions.volume ?? []) {
       const previous = volumes.get(id);
@@ -50,6 +53,14 @@ export function createBehaviorRuntime(scene, resolve, apply) {
       }
     }
     triggers = nextTriggers;
+    timerTriggers.clear();
+    for (const trigger of triggers.values()) {
+      const { source } = trigger.definition;
+      if (source.type !== 'timer') continue;
+      const key = timers.sourceKey(source);
+      if (!timerTriggers.has(key)) timerTriggers.set(key, []);
+      timerTriggers.get(key).push(trigger);
+    }
   }
 
   function get(id) {
@@ -58,7 +69,11 @@ export function createBehaviorRuntime(scene, resolve, apply) {
     return trigger;
   }
 
-  function execute(action, batchTime) {
+  function execute(action, batchTime, time) {
+    if (isTimerAction(action.type)) {
+      timers.execute(action, time);
+      return;
+    }
     if (action.type === 'trigger.setEnabled') {
       const trigger = get(action.target);
       if (trigger.enabled !== action.value) {
@@ -72,9 +87,10 @@ export function createBehaviorRuntime(scene, resolve, apply) {
 
   function executeBatch(actions) {
     const last = { completed: 0, actionMs: performance.now() };
+    const time = now();
     for (const action of actions) {
       try {
-        execute(action, last.actionMs);
+        execute(action, last.actionMs, time);
         last.completed++;
       } catch (error) {
         last.error = { index: last.completed, message: error.message };
@@ -93,8 +109,17 @@ export function createBehaviorRuntime(scene, resolve, apply) {
     return last;
   }
 
+  function fireTimer(key, time) {
+    let fired = false;
+    for (const trigger of timerTriggers.get(key) ?? []) {
+      if (fire(trigger, time).fired) fired = true;
+    }
+    return fired;
+  }
+
   function evaluate(events, spatial, pressables) {
     const time = now();
+    if (spatial) timers.collect(time);
     for (const trigger of triggers.values()) {
       if (!trigger.enabled || trigger.consumed) continue;
       const { source } = trigger.definition;
@@ -123,6 +148,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
       for (const trigger of batch) if (fire(trigger, time).fired) fired = true;
       batch.length = 0;
     }
+    if (timers.expire(time, fireTimer)) fired = true;
     for (const { definition, outline } of volumes.values()) {
       if (!outline) continue;
       const frame = resolve(definition.anchor);
@@ -138,6 +164,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
     registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => executeBatch(actions));
+    registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => fire(get(id), now()));
     registry.registerDefinition(rearm, ({ id }) => {
       const trigger = get(id);
@@ -151,7 +178,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()) };
     });
     registry.registerDefinition(action, definition => {
-      execute(definition);
+      execute(definition, undefined, now());
       return { applied: true };
     });
   }

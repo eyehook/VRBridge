@@ -24,6 +24,7 @@ export const validateBatchOperation = {
 const idCreators = new Set([
   'scene.create', 'light.create', 'group.create', 'instances.create', 'scatter.create',
   'path.create', 'animation.create', 'volume.create', 'trigger.create', 'pressable.create', 'control.create',
+  'timer.create',
 ]);
 const authoringOperations = new Set([
   ...idCreators,
@@ -33,6 +34,7 @@ const authoringOperations = new Set([
   'instances.add', 'instances.update', 'instances.remove', 'scatter.update', 'terrain.set',
   'path.delete', 'animation.follow', 'animation.update', 'animation.delete',
   'volume.update', 'volume.delete', 'trigger.update', 'trigger.delete', 'pressable.update', 'pressable.delete', 'control.update', 'control.delete',
+  'timer.update', 'timer.delete',
 ]);
 
 function resolveAliases(value, aliases, depth = 0) {

@@ -2,7 +2,7 @@ import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
-import { behaviorCollections, behaviorLiveOperations, isPlayerAction } from '../client/behavior-schema.js';
+import { behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, targetsSavedTimer } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validatePlayerAction } from '../client/player-motion.js';
@@ -86,6 +86,7 @@ function normalizeLight(light) {
 }
 
 function removeOrphanedBehaviors(behaviors, objects, tracks) {
+  const { timer } = behaviors;
   const anchorExists = anchor => anchor.kind === 'reference' || objects.has(anchor.id);
   const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
   const trigger = new Map(behaviors.trigger);
@@ -97,7 +98,9 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
       control.set(id, row);
     }
   }
-  function hasTarget({ type, target }) {
+  function hasTarget(action) {
+    const { type, target } = action;
+    if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
     if (isPlayerAction(type)) return true;
     if (type.startsWith('animation.')) return tracks.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
@@ -111,7 +114,8 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
       const hasSource = source.type === 'pressable' ? pressable.has(source.pressable)
-        : source.type !== 'spatial' || (volume.has(source.volume) && anchorExists(source.target.anchor));
+        : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
+          : source.type !== 'spatial' || (volume.has(source.volume) && anchorExists(source.target.anchor));
       const remaining = actions.filter(hasTarget);
       if (!hasSource || !remaining.length) {
         trigger.delete(id);
@@ -124,7 +128,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
     // Removing a trigger can invalidate another trigger's action.
   } while (removed);
-  return changed ? { volume, trigger, pressable, control } : behaviors;
+  return changed ? { volume, trigger, pressable, control, timer } : behaviors;
 }
 
 export function createSceneState(limits, {
@@ -154,15 +158,17 @@ export function createSceneState(limits, {
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
   const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
-  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map(), pressable: new Map(), control: new Map() });
+  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map(), pressable: new Map(), control: new Map(), timer: new Map() });
   let behaviors = removeOrphanedBehaviors({
     volume: new Map((initial.behaviors?.volume ?? []).map(row => [row.id, row])),
     trigger: new Map((initial.behaviors?.trigger ?? []).map(row => [row.id, row])),
     control: new Map((initial.behaviors?.control ?? []).map(row => [row.id, row])),
     pressable: new Map((initial.behaviors?.pressable ?? []).map(row => [row.id, row])),
+    timer: new Map((initial.behaviors?.timer ?? []).map(row => [row.id, row])),
   }, objects, tracks);
-  const serializeBehaviors = ({ volume, trigger, pressable, control } = behaviors) => ({
+  const serializeBehaviors = ({ volume, trigger, pressable, control, timer } = behaviors) => ({
     volume: [...volume.values()], trigger: [...trigger.values()], pressable: [...pressable.values()], control: [...control.values()],
+    timer: [...timer.values()],
   });
   const particleSession = randomUUID();
   const particlePlayback = new Map();
@@ -559,8 +565,16 @@ export function createSceneState(limits, {
         if (source.type === 'pressable' && !behaviors.pressable.has(source.pressable)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');
         }
+        if (source.type === 'timer' && source.scope !== 'temporary' && !behaviors.timer.has(source.timer)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
+        }
         for (const action of actions) {
           if (isPlayerAction(action.type)) validatePlayerAction(action);
+          else if (isTimerAction(action.type)) {
+            if (targetsSavedTimer(action) && !behaviors.timer.has(action.target)) {
+              throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
+            }
+          }
           else if (action.type.startsWith('animation.')) {
             const track = tracks.get(action.target);
             if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
@@ -974,8 +988,9 @@ export function createSceneState(limits, {
       pressables: links('pressable', ({ target }) => ({ target })),
       triggers: links('trigger', ({ source: { target, ...source }, actions }) => ({
         source: { ...source, ...(target ? { anchor: target.anchor } : {}) },
-        actions: actions.map(({ type, target }) => ({ type, ...(target ? { target } : {}) })),
+        actions: actions.map(({ type, target, scope }) => ({ type, ...(target ? { target } : {}), ...(scope ? { scope } : {}) })),
       })),
+      timers: links('timer', ({ autoStart = false, interval }) => ({ autoStart, repeating: interval !== undefined })),
       controls: links('control', ({ inputs, tracks, playerPosition }) => ({
         pressables: inputs.map(({ pressable }) => pressable), tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
       })),

@@ -229,6 +229,7 @@ export function sceneOperations(limits) {
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, volume: id, pressable: id, anchor: summaryAnchor,
+    timer: string, scope: { enum: ['temporary', 'saved'] },
   }, ['type']);
   return {
     createLight: operation('light.create', 'Create a shadow-free light. Position is parent-local when parent is supplied. A directional vector points where the light shines.',
@@ -246,10 +247,13 @@ export function sceneOperations(limits) {
         entities: array(object(summaryEntity, ['id', 'type'])),
         volumes: behaviorLink({ anchor: summaryAnchor }),
         pressables: behaviorLink({ target: id }),
-        triggers: behaviorLink({ source: triggerSource, actions: array(object({ type: string, target: id }, ['type'])) }),
+        triggers: behaviorLink({ source: triggerSource, actions: array(object({
+          type: string, target: string, scope: { enum: ['temporary', 'saved'] },
+        }, ['type'])) }),
+        timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
         controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean }),
         animations: array(object({ id, targetId: id, property: string, pathId: id }, ['id', 'targetId', 'property'])),
-      }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'controls', 'animations'])),
+      }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'timers', 'controls', 'animations'])),
     createGroup: operation('group.create', 'Create a labeled group from root entities or create an empty group. Position defaults to the center of the current world bounds or the origin.',
       object({ ...groupSpec, children: members }, ['label']), group),
     getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',

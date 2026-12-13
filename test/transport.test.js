@@ -327,7 +327,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
     'pressable.create', 'pressable.update', 'pressable.get', 'pressable.list', 'pressable.delete',
     'control.create', 'control.update', 'control.get', 'control.list', 'control.delete',
-    'control.inspect', 'control.setValue', 'action.executeBatch',
+    'timer.create', 'timer.update', 'timer.get', 'timer.list', 'timer.delete',
+    'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
     'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
@@ -1318,6 +1319,57 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('trigger.get', { id: retained })).result.definition.actions, [showBox]);
     await call('scene.clear');
     assert.deepEqual((await call('trigger.list')).result, []);
+  });
+
+  await t.test('timer definitions and triggers persist while viewer timers execute locally', async () => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const box = await run('scene.create', { type: 'box', name: 'Timer target' });
+    assert.equal((await call('trigger.create', {
+      source: { type: 'timer', timer: 'missing' },
+      actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
+    })).error.code, 'OBJECT_NOT_FOUND');
+    const timer = await run('timer.create', { name: 'Startup', delay: 0, autoStart: true });
+    const trigger = await run('trigger.create', {
+      source: { type: 'timer', timer: timer.id },
+      actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
+    });
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual(await run('timer.get', { id: timer.id }), timer);
+    assert.deepEqual(await run('trigger.get', { id: trigger.id }), trigger);
+    assert.equal((await call('timer.inspect', { id: timer.id })).error.code, 'DISCONNECTED');
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    try {
+      const scene = new Scene();
+      const render = createSceneRenderer(scene);
+      const registry = createRegistry();
+      render.registerBehaviors(registry);
+      await render(JSON.parse((await once(socket, 'message'))[0]));
+      const mesh = scene.getObjectByName('Timer target');
+      assert.equal(mesh.visible, true);
+      render.tick();
+      assert.equal(mesh.visible, false);
+      socket.on('message', async data => {
+        const message = JSON.parse(data);
+        if (message.requestId) socket.send(JSON.stringify(await registry.dispatch(message)));
+        else await render(message);
+      });
+      assert.equal((await run('timer.inspect', { id: timer.id })).expirations, 1);
+      await run('action.execute', { type: 'timer.create', target: 'ephemeral', delay: 100 });
+      assert.equal((await run('timer.inspect', { id: 'ephemeral', scope: 'temporary' })).running, true);
+      assert.deepEqual(await run('timer.list'), [timer]);
+      await run('timer.delete', { id: timer.id });
+      assert.equal((await call('trigger.get', { id: trigger.id })).error.code, 'OBJECT_NOT_FOUND');
+      await run('scene.clear');
+      assert.equal((await call('timer.inspect', { id: 'ephemeral', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
+    } finally {
+      socket.terminate();
+    }
   });
 
   await t.test('saved paths and synchronized followers share geometry through playback and restart', async t => {

@@ -6,6 +6,76 @@ import { createControllerInput } from '../client/controller-input.js';
 import { createSpatialTest } from '../client/detection.js';
 import { createRegistry } from '../client/operations.js';
 
+test('timers fire in order, skip missed repeats, and clean up temporary one-shots', async () => {
+  const registry = createRegistry();
+  let time = 0;
+  const events = [];
+  const runtime = createBehaviorRuntime(new Scene(), () => null, ({ target }) => events.push(target), () => time);
+  runtime.register(registry);
+  const action = (type, target, fields) => ({ type, target, ...fields });
+  const event = target => action('entity.setVisible', target, { value: true });
+  const trigger = (id, timer, actions, scope) => ({ id, definition: { source: { type: 'timer', timer, scope }, actions } });
+  const definitions = {
+    timer: [
+      { id: 'saved', definition: { delay: 2, autoStart: true } },
+      { id: 'repeat', definition: { delay: 2, interval: 1, autoStart: true } },
+    ],
+    trigger: [
+      trigger('repeat', 'repeat', [event('repeat')]),
+      trigger('first', 'saved', [event('first'), action('timer.create', 'flash', { delay: 0 })]),
+      trigger('second', 'saved', [event('second')]),
+      trigger('flash', 'flash', [event('flash')], 'temporary'),
+      trigger('pulse', 'pulse', [event('pulse')], 'temporary'),
+    ],
+  };
+  runtime.sync(definitions);
+  const call = (operation, params) => registry.dispatch({ requestId: 'test', operation, params });
+  async function run(operation, params) {
+    const reply = await call(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const execute = (type, target, fields) => run('action.execute', action(type, target, fields));
+  const inspect = (id, scope = 'saved') => run('timer.inspect', { id, scope });
+  const tick = next => {
+    time = next;
+    runtime.evaluate([], true);
+  };
+
+  tick(1);
+  runtime.sync(structuredClone(definitions));
+  assert.equal((await inspect('saved')).remaining, 1);
+  tick(2);
+  assert.deepEqual(events, ['first', 'second', 'repeat']);
+  assert.equal((await inspect('saved')).running, false);
+  assert.equal((await inspect('flash', 'temporary')).running, true);
+  tick(2);
+  assert.equal(events.at(-1), 'flash');
+  assert.equal((await call('timer.inspect', { id: 'flash', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
+  tick(8.25);
+  assert.equal((await inspect('repeat')).expirations, 2);
+  assert.equal((await inspect('repeat')).remaining, .75);
+
+  await execute('timer.stop', 'repeat');
+  await execute('timer.start', 'saved');
+  await execute('timer.create', 'pulse', { delay: 1, interval: 1 });
+  assert.equal((await call('action.execute', action('timer.create', 'pulse', { delay: 0 }))).error.code, 'INVALID_PARAMETERS');
+  tick(9.25);
+  assert.equal(events.at(-1), 'pulse');
+  await execute('timer.stop', 'pulse', { scope: 'temporary' });
+  assert.equal((await inspect('pulse', 'temporary')).remaining, null);
+  await execute('timer.start', 'pulse', { scope: 'temporary' });
+  tick(10.25);
+  assert.deepEqual(events.slice(-3), ['first', 'second', 'pulse']);
+  assert.equal((await inspect('pulse', 'temporary')).expirations, 2);
+  await execute('timer.delete', 'pulse');
+  assert.equal((await call('timer.inspect', { id: 'pulse', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
+  assert.equal((await call('action.execute', action('timer.delete', 'saved'))).error.code, 'OBJECT_NOT_FOUND');
+  runtime.sync(definitions, true);
+  assert.equal((await inspect('saved')).expirations, 0);
+  assert.equal((await call('timer.inspect', { id: 'flash', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
+});
+
 test('spatial tests handle oriented boxes, cones and point containment', () => {
   const intersects = createSpatialTest();
   const frame = new Matrix4();
