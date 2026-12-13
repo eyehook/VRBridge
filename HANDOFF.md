@@ -1,21 +1,22 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.72`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.77`.
 
 ## Changes in this push
 
-- Serve random-expression.js and spatial-query.js so viewer imports finish before connection startup. Restart the bridge to load the updated route table.
-- Individual primitives and uploaded meshes now support saved walkable and collidable flags. The viewer resolves terrain, stairs, ramps, stacked floors and clearance locally during XR thumbstick walking. API.md includes a complete two-level example.
-- Collision checks sweep a foot-to-head line. Foot support samples are at most 2.5 cm apart. Avoid narrower features and dense single meshes.
+- Completed all ten [Milestone 1 tasks](MILESTONES.md) in three implementation batches through v0.2.76. This documentation update increments the patch to v0.2.77.
+- Added selective discovery, capacity reporting, startup and connection diagnostics, field-level validation errors and consistent HTTP mappings.
+- Shared behavior validation across edits, dry runs and restoration. Unified action execution and clarified timer scopes. Group requests now take `id`. Full behavior and scatter replacements use `.replace`. See [migration notes](API.md#operation-conventions-and-migration).
+- Added `scene.inspectTransform` for viewer world matrices, pivot positions, tracking status and sample times.
 
 ## Verification
 
-- The user confirmed the viewer connected after restarting. A simulated walk through the local three-story building reached 6.8 m and returned to ground at 30, 72 and 90 Hz. The saved building remains in ignored scene-data/.
-
-- All 104 Node tests passed, including viewer module graph loading, isolated bridge restart and surface fixtures. Git whitespace checks passed. The API example reached 3.36 m and returned to ground at simulated 30, 72, 90 and 120 Hz using 5 m/s.
-- Apple M2, Node 24.22.3, 129 × 129 flat heightfield, 5 m/s at 90 Hz. After 1,000 warmups, 10,000 resolver calls had median/p95 costs of 0.0004/0.0006 ms on terrain alone, 0.0039/0.0050 ms crossing risers with 32 eligible boxes and 0.061/0.071 ms with 1,000. Boxes were spaced 30 cm apart with 18 cm rises, sampling the first 30 transitions. These timings exclude rendering, tracking and XR integration.
+- All 113 Node tests passed after the final implementation batch using isolated fixtures. Git whitespace checks passed.
+- On Apple M2 with Node 24.22.3, 10,000 in-process transform reads across 100 children measured 0.0039 ms median and 0.0053 ms p95 after 1,000 warmups. Network latency and headset rendering were excluded.
 
 ## Remaining work
+
+- Next is M2.01, atomic authoring batches. Measure live diagnostic costs and verify tracking transitions on Quest 3.
 
 - On Quest 3, verify walking comfort, head clearance, seated offsets, turning and disconnected operation on the two-level example. Measure frame times and missed frames with dense meshes and many surfaces.
 
