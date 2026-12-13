@@ -1,7 +1,7 @@
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
-import { sceneLoadOperation } from './api-schema.js';
+import { inspectTransformOperation, sceneLoadOperation } from './api-schema.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
 import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
@@ -38,6 +38,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const byTarget = new Map();
   let clockOffset = 0;
   let animationTime = 0;
+  let sampleTime = 0;
 
   const visibility = new Map();
   const emission = new Map();
@@ -187,6 +188,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   function tickSceneOnly(frameTime = performance.now()) {
     const now = frameTime + clockOffset;
     animationTime = now;
+    sampleTime = frameTime;
     evaluated.clear();
     controls.placePlayer();
     for (const id of pressables.targets()) evaluateEntry(id, now);
@@ -235,6 +237,28 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       const status = entry.trackingStatus;
       entry.particles.tick(frameTime, status !== 'unavailable', status === 'current');
     }
+  }
+
+  // Inspect the existing render nodes without advancing clocks, controls or contacts.
+  function inspectTransform({ id }) {
+    const sample = { id, source: 'runtime', sampledAt: performance.timeOrigin + sampleTime };
+    const unavailable = reason => ({ ...sample, available: false, reason, world: null });
+    if (!sceneLoaded) return unavailable(syncFailure ?? 'No scene snapshot has been applied.');
+    const entry = managed.get(id);
+    if (!entry) return unavailable(errors.get(id)?.reason ?? 'Entity unavailable in viewer.');
+    // Static descendants are not necessarily evaluated every tick. Their tracked
+    // ancestor is, so read its status instead of relying on a cached child flag.
+    let root = entry;
+    while (root.data.parent?.kind === 'group') {
+      root = managed.get(root.data.parent.id);
+      if (!root) return unavailable('Missing parent in viewer.');
+    }
+    const tracking = root.data.parent ? root.trackingStatus : 'current';
+    if (!tracking || tracking === 'unavailable') return unavailable('Parent tracking unavailable.');
+    entry.mesh.updateWorldMatrix(true, false);
+    const matrix = entry.mesh.matrixWorld;
+    const position = pivotPoint.fromArray(entry.data.pivot ?? zeroPivot).applyMatrix4(matrix).toArray();
+    return { ...sample, available: true, tracking, world: { position, matrix: matrix.toArray() } };
   }
 
   function indexAnimations() {
@@ -799,6 +823,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     readiness: () => ({ sceneLoaded, lastError: syncFailure ?? null }),
     registerDiagnostics(registry) {
       registry.registerDefinition(sceneLoadOperation, sceneLoad);
+      registry.registerDefinition(inspectTransformOperation, inspectTransform);
     },
     registerBehaviors(registry) {
       controls.register(registry);

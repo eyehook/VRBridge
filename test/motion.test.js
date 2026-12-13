@@ -14,6 +14,7 @@ async function fixture(initial = { objects: [], nextId: 0 }) {
   const registry = createRegistry();
   const render = createSceneRenderer(scene, new Map());
   render.registerBehaviors(registry);
+  render.registerDiagnostics(registry);
   let saved, pending, time = performance.now();
   const state = createSceneState({ maxObjects: 128, maxDimension: 1000, maxScale: 1000 }, {
     initial, save: async data => { saved = structuredClone(data); },
@@ -242,4 +243,30 @@ test('invalid mappings are rejected before saving', async () => {
   await run('state.create', { key: 'flag', initial: false });
   await assert.rejects(run('trigger.create', { source, actions: [{ type: 'state.set', key: 'flag', operand: angleDegrees }] }));
   assert.deepEqual(await run('trigger.list'), []);
+});
+
+test('runtime sample includes a moving parent, local playback and a scaled off-center pivot', async () => {
+  const { run, tick, scene, saved } = await fixture();
+  const parent = await run('group.create', { label: 'Rail', position: [2,0,0], scale: 2 });
+  const child = await run('scene.create', { type: 'box', name: 'Indicator',
+    parent: { kind: 'group', id: parent.id }, position: [1,0,0], pivot: [0.1,0,0] });
+  await run('motion.create', { target: parent.id, velocity: [2,0,0], radius: 0.1 });
+  const track = await run('animation.create', { targetId: child.id, property: 'position',
+    keyframes: [{ time: 0, value: [0,0,0] }, { time: 1, value: [0,2,0] }] });
+  await run('action.execute', { type: 'animation.seek', target: track.id, time: 0.5 });
+  tick(0);
+  tick(0.05);
+  const before = structuredClone(saved());
+  const sample = await run('scene.inspectTransform', { id: child.id });
+  assert.equal(sample.source, 'runtime');
+  assert.equal(sample.tracking, 'current');
+  assert.ok(sample.sampledAt > 1e12);
+  near(sample.world.position[0], 4.1);
+  near(sample.world.position[1], 2);
+  near(sample.world.matrix[12], 3.9);
+  assert.deepEqual(sample.world.matrix, scene.getObjectByName('Indicator').matrixWorld.toArray());
+  assert.deepEqual(await run('scene.inspectTransform', { id: child.id }), sample);
+  near((await run('scene.inspectTransform', { id: 'Rail' })).world.position[0], 2.1);
+  assert.deepEqual((await run('scene.getTransform', { id: child.id })).world.evaluated.position, [4,0,0]);
+  assert.deepEqual(saved(), before);
 });

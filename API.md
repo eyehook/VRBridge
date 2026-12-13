@@ -158,8 +158,39 @@ When applying the plan, send its operations individually and replace each alias 
 | `scene.get` | Takes an ID or group label in `id` and returns the entity with authored parent-local transforms. |
 | `scene.list` | Returns an array of managed objects with their authored transforms. |
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
+| `scene.inspectTransform` | Takes an ID or group label in `id`. Samples the viewer's latest world pivot and matrix after queued scene edits. Requires a connected viewer. |
 | `scene.delete` | Takes `id`, removes a mesh, instance collection, or emitter from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene, including removal of its lights, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
+
+### Comparing saved and live placement
+
+Use `scene.get` for the saved parent-local transform. Use `scene.getTransform` for authored and server-evaluated poses. Server evaluation can include sampled parent frames and pressable offsets. It cannot reproduce viewer-only movement, local playback overrides or control-driven playheads. To inspect those effects on an object or an ancestor, request the viewer's most recent evaluation.
+
+```json
+{"operation":"scene.inspectTransform","params":{"id":"Rail"}}
+```
+
+Example result for a group translated along X
+
+```json
+{
+  "id": "object-7",
+  "source": "runtime",
+  "sampledAt": 1797206400123,
+  "available": true,
+  "tracking": "current",
+  "world": {
+    "position": [2.1,0,0],
+    "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 2.1,0,0,1]
+  }
+}
+```
+
+`world.position` is the pivot in meters. The column-major matrix maps local geometry to world coordinates, so its translation may differ from the pivot. The timestamp is the viewer's evaluation time in Unix epoch milliseconds. The read does not advance simulations. A just-issued playback action can take until the next tick to appear. Hidden objects can still have valid transforms.
+
+`tracking:"lastKnown"` means the viewer is holding a tracked ancestor's prior pose. The timestamp describes evaluation, not the age of that pose. Use `player.getParentFrames` for tracking timestamps. When the snapshot, entity or parent frame is unavailable the result contains `available:false`, `world:null` and a reason. A missing authored ID fails with `OBJECT_NOT_FOUND`. A disconnected viewer returns `DISCONNECTED`. There is no fallback to a server estimate.
+
+### Primitive geometry
 
 Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Planes, circles, rings, and teapots are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry uses local shape coordinates. Raw meshes use their authored local coordinates.
 

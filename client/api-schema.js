@@ -48,6 +48,19 @@ export const sceneLoadOperation = operation('diagnostics.sceneLoad',
   }, ['source', 'available', 'objects', 'environment']));
 
 export const tuple = (length, items = number) => ({ type: 'array', minItems: length, maxItems: length, items });
+const sampleFields = { id: string, source: { enum: ['runtime'] }, sampledAt: number };
+const sampleKeys = [...Object.keys(sampleFields), 'available'];
+export const inspectTransformOperation = operation('scene.inspectTransform',
+  'Read the latest viewer-evaluated world matrix and pivot by ID or group label. sampledAt is viewer epoch milliseconds.',
+  object({ id: { type: 'string', minLength: 1, maxLength: 120 } }, ['id']),
+  { oneOf: [
+    object({ ...sampleFields, available: { enum: [true] }, tracking: { enum: ['current', 'lastKnown'] },
+      world: object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']) },
+    [...sampleKeys, 'tracking', 'world']),
+    object({ ...sampleFields, available: { enum: [false] }, reason: string, world: { type: 'null' } },
+      [...sampleKeys, 'reason', 'world']),
+  ] });
+
 export const worldPosition = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
 export const animationEasing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
 export const animationTime = { type: 'number', minimum: 0, maximum: 86400 };

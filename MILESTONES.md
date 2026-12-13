@@ -2,17 +2,19 @@
 
 Review baseline · December 13, 2026 · v0.2.72
 
-**Next up is M1.05.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
+**Milestone 1 is complete. Next up is M2.01.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
 
 The five highest-value outcomes from the review are actionable errors (M1.01), accurate live transforms (M1.05), atomic authoring (M2.01), assembly duplication (M2.04) and filtered inspection (M2.05).
 
-All new operation names and payloads below are proposals. [API.md](API.md) describes the current contract.
+Operation names and payloads in open tasks are proposals. [API.md](API.md) describes the current contract.
 
 ## 1. API consistency and reliability
 
 Batch A · v0.2.74 · 109 tests passed. Discovery measured 836,766 bytes full, 16,156 summary and 99,191 for scene.create. The summary avoids repeating schema definitions. Full schemas remain self-contained for clients. Startup and status tests used simulated failures and an isolated bridge.
 
 Batch B · v0.2.75 · 111 tests passed. Direct, draft and restored behavior validation agreed on four invalid fixtures. Group IDs and replacement names changed as described in [API migration notes](API.md#operation-conventions-and-migration). On Apple M2 with Node 24.22.3, constructing scene state with 256 manual triggers and one player.stop action each took 0.124 ms median and 0.305 ms p95 over 100 runs after 20 warmups, excluding disk I/O.
+
+Batch C · v0.2.76 · 113 tests passed. [Live transform inspection](API.md#comparing-saved-and-live-placement) covered moving and tracked parents, pivot offsets, playback, pressables, controls and disconnection. On Apple M2 with Node 24.22.3, 10,000 in-process reads across 100 children of one group took 0.0039 ms median and 0.0053 ms p95 after 1,000 warmups. This excludes network latency and headset rendering. Quest 3 frame impact remains unmeasured.
 
 - [x] **M1.01 — Report the exact invalid field.** In [client/operations.js](client/operations.js), preserve the relevant validation error when selecting a `oneOf` branch. With the default 10 m dimension limit, creating a box of width 17 must identify `params.geometry.width` and the limit. Creating one with `walkable: 1` must identify the boolean requirement, just as updating it does. Test unknown types and ambiguous alternatives too.
 
@@ -22,13 +24,13 @@ Batch B · v0.2.75 · 111 tests passed. Direct, draft and restored behavior vali
 
 - [x] **M1.04 — Expose capacity and usage.** Report effective object, instance, light, behavior, particle, request and batch limits with current usage where applicable. Include configured dimension and scale limits. Test a bridge with overridden limits and show how much capacity a proposed assembly needs.
 
-- [ ] **M1.05 — Distinguish authored, evaluated and live transforms.** [Server evaluation](server/scene.js) includes sampled pressable offsets, while [the viewer](client/scene.js) also applies local motion offsets. Add an explicit runtime inspection option with source, availability, sample time and world matrix. Verify a moving parent, animated child, displaced pressable, control-driven track and disconnected viewer. Preserve existing offline reads.
+- [x] **M1.05 — Distinguish authored, evaluated and live transforms.** [Server evaluation](server/scene.js) includes sampled pressable offsets, while [the viewer](client/scene.js) also applies local motion offsets. Add an explicit runtime inspection option with source, availability, sample time and world matrix. Verify a moving parent, animated child, displaced pressable, control-driven track and disconnected viewer. Preserve existing offline reads.
 
-- [x] **M1.06 — Share semantic validation.** Reuse checks across [persistent edits](server/scene.js), [scene loading](server/scene-storage.js), dry runs and future imports. Exercise invalid player paths, dangling action targets, invalid seeks and conflicting control bindings through each entry point. Preserve valid older scenes and document any migration.
+- [x] **M1.06 — Share semantic validation.** Reuse checks across [persistent edits](server/scene.js), [scene loading](server/scene-storage.js), dry runs and future imports. Exercise invalid player paths, dangling action targets, invalid seeks and conflicting control bindings through each entry point. Reject invalid saved relationships explicitly and document migration.
 
 - [x] **M1.07 — Diagnose viewer startup.** The v0.2.72 module fix and import regression test are already complete. Add a page-level startup failure message that works before the main module initializes. Distinguish server reachability, viewer connection, version mismatch, scene readiness, immersive mode and tracking. Simulate a missing module and verify the user gets an actionable message. Report unknown viewer state explicitly.
 
-- [x] **M1.08 — Standardize operation contracts.** Document `id` for resources, `target` for action recipients, `get` for authored state and `inspect` for runtime state. Identify patch versus full replacement semantics in discovery. Cover exceptions such as `group.get({group})` and behavior updates. Specify and test currently loose response schemas, including trigger inspection and invocation. Keep existing request forms working.
+- [x] **M1.08 — Standardize operation contracts.** Document `id` for resources, `target` for action recipients, `get` for authored state and `inspect` for runtime state. Identify patch versus full replacement semantics in discovery. Standardize group requests on `id` and full behavior replacements on `.replace`. Specify and test trigger inspection and invocation schemas. Document breaking changes.
 
 - [x] **M1.09 — Share action execution.** Route single actions, batches and trigger lists through the same execution logic in [client/behavior.js](client/behavior.js). Preserve single-action errors, ordered partial completion, cooldowns, matched-target context and seeded random streams. Test equivalent outcomes and report the failed index, code and unapplied remainder for batches.
 

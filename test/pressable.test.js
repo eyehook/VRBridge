@@ -32,6 +32,7 @@ async function fixture(initial = { objects: [], nextId: 0 }) {
   };
   const render = createSceneRenderer(scene, references, { playerMotion });
   render.registerBehaviors(registry);
+  render.registerDiagnostics(registry);
   tracking.update();
   let rendered;
   let saved;
@@ -106,6 +107,7 @@ test('pressables follow the capsule surface, reject side and rear entrances and 
   assert.deepEqual(seen(), ['contact']);
   near((await inspect()).depression, 0.007);
   near(capMesh.position.z, 0.007);
+  near((await run('scene.inspectTransform', { id: cap.id })).world.position[2], 0.007);
   near((await run('scene.getTransform', { id: cap.id })).world.evaluated.position[2], 0.007);
   assert.deepEqual((await run('scene.get', { id: cap.id })).position, [0, 0, 0]);
   const outline = scene.children.find(child => child.isLineSegments);
@@ -202,6 +204,7 @@ test('an animated mount and a pressable group compose with descendants and resto
   near((await run('pressable.inspect', { id: pressable.id })).depression, 0.02);
   const depressed = rest.clone().addScaledVector(axis, 0.02).toArray();
   close(mesh.getWorldPosition(new Vector3()).toArray(), depressed);
+  close((await run('scene.inspectTransform', { id: cap.id })).world.position, depressed);
   close((await run('scene.getTransform', { id: cap.id })).world.evaluated.position, depressed);
   assert.equal(mesh.visible, false);
 
@@ -259,7 +262,11 @@ test('bounded controls share a reversible playhead, cancel opposing holds and re
   const inspect = () => run('control.inspect',{id});
   const check = async value => {
     near((await inspect()).value,value);
-    for (const x of [0,1]) near(scene.getObjectByName('meter'+x).position.x,value);
+    for (const x of [0,1]) {
+      near(scene.getObjectByName('meter'+x).position.x,value);
+      const { targetId } = await run('animation.get', { id: tracks[x] });
+      near((await run('scene.inspectTransform', { id: targetId })).world.position[0], value);
+    }
   };
   hand('left',[0,0,-.13]); hand('right',[1,0,-.13]); tick();
   await check(3);
@@ -424,4 +431,25 @@ test('Prism paddle follows analog deflection, holds on release and clamps at the
     await run('control.setValue', { id, value: sign * .8 });
     await sample(sign, sign * .805);
   }
+});
+
+test('runtime inspection reports unavailable and held tracking for static descendants', async () => {
+  const { run, hand, tick } = await fixture();
+  const group = await run('group.create', { label: 'Wrist', parent: { kind: 'reference', reference: 'leftController' } });
+  const { id } = await run('scene.create', { type: 'box', position: [0,0,0], parent: { kind: 'group', id: group.id } });
+  const inspect = () => run('scene.inspectTransform', { id });
+  const missing = await inspect();
+  assert.equal(missing.available, false);
+  assert.equal(missing.world, null);
+  hand('left', [1,2,3]);
+  tick();
+  const current = await inspect();
+  assert.equal(current.tracking, 'current');
+  close(current.world.position, [1,2,3]);
+  hand('left', null);
+  tick();
+  const held = await inspect();
+  assert.equal(held.tracking, 'lastKnown');
+  assert.deepEqual(held.world, current.world);
+  assert.ok(held.sampledAt > current.sampledAt);
 });

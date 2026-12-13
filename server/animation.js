@@ -100,7 +100,7 @@ const definitions = {
     parameters: object({ id, distances: { type: 'array', minItems: 1, maxItems: 512, items: { type: 'number' } } }, ['id', 'distances']),
     response: object({ length: distance, samples: { type: 'array', items:
       object({ distance, position: tuple(3), tangent: tuple(3) }, ['distance', 'position', 'tangent']) } }, ['length', 'samples']) },
-  transform: { name: 'scene.getTransform', description: 'Read authored and evaluated parent-local transforms and world pivot positions and matrices by ID or group label.',
+  transform: { name: 'scene.getTransform', description: 'Read authored and server-evaluated transforms by ID or group label. Use scene.inspectTransform for viewer-local effects.',
     parameters: object({ id: reference }, ['id']), response: object({
       id, pivot: vector, authored: transformSchema, evaluated: { oneOf: [transformSchema, { type: 'null' }] },
       tracking: object({ reference, status: { enum: ['current', 'lastKnown', 'unavailable'] },

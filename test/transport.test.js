@@ -348,7 +348,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'terrain.get', 'terrain.set', 'terrain.getHeight',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
-    'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform',
+    'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
     'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
@@ -1317,6 +1317,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(playerControl.success, true, JSON.stringify(playerControl.error));
     assert.ok(volume.id);
     assert.ok(trigger.id);
+    assert.equal((await call('scene.inspectTransform', { id: box.id })).error.code, 'DISCONNECTED');
     assert.equal((await call('trigger.invoke', { id: trigger.id })).error.code, 'DISCONNECTED');
     await stopBridge();
     base = await startBridge(4096);
@@ -1365,6 +1366,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const mesh = rendered.getObjectByProperty('isMesh', true);
     const { result: load } = await call('diagnostics.sceneLoad');
     assert.equal(load.available, true);
+    const sample = (await call('scene.inspectTransform', { id: 'Controls' })).result;
+    assert.equal(sample.id, assembly.id);
+    assert.equal(sample.available, true);
+    assert.equal(sample.source, 'runtime');
+    assert.equal(sample.world.matrix.length, 16);
     assert.deepEqual(load.objects.find(row => row.id === box.id), { id: box.id, status: 'loaded', resources: [] });
     assert.deepEqual((await call('pressable.inspect', { id: pressable.id })).result, {
       id: pressable.id, enabled: true, contact: false, activated: false, depression: 0, lastCancellation: null,

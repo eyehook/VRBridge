@@ -13,7 +13,7 @@ import { createTransformEvaluator } from '../client/animation.js';
 import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, restorePaths, saveAnimations, savePaths } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
+import { inspectTransformOperation, geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
 import { createRegistry, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
@@ -169,7 +169,7 @@ export function createSceneState(limits, {
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
-  const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
+  const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
   const behaviorKinds = [...Object.keys(behaviorCollections), 'state'];
   const emptyBehaviors = () => Object.fromEntries(behaviorKinds.map(kind => [kind, new Map()]));
   let behaviors = Object.fromEntries(behaviorKinds.map(kind =>
@@ -726,6 +726,16 @@ export function createSceneState(limits, {
       return reply.result;
     });
   }
+
+  registry.registerDefinition(inspectTransformOperation, async ({ id: value }, signal) => {
+    const { id } = reference(value);
+    const reply = await queryViewer(inspectTransformOperation.name, { id }, signal);
+    if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
+    if (invalid(reply.result, inspectTransformOperation.response, 'result') || reply.result.id !== id) {
+      throw new OperationError('INVALID_RESPONSE', 'The viewer returned an invalid transform sample.');
+    }
+    return reply.result;
+  });
 
   registerAnimationOperations({
     registry, mutate, lookup: reference, resolve,

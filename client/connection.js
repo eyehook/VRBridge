@@ -1,6 +1,6 @@
 import { behaviorLiveOperations } from './behavior-schema.js';
 import { particleStatsOperation } from './particle-schema.js';
-import { parentSnapshotOperation, sceneLoadOperation } from './api-schema.js';
+import { inspectTransformOperation, parentSnapshotOperation, sceneLoadOperation } from './api-schema.js';
 import { failure } from './protocol.js';
 
 export function connectApplication({ version, registry, renderScene, onStatus }) {
@@ -83,7 +83,7 @@ export function connectApplication({ version, registry, renderScene, onStatus })
       try {
         if (Object.values(behaviorLiveOperations).some(({ name }) => name === command.operation) || command.operation === 'diagnostics.capture' ||
             command.operation === parentSnapshotOperation.name || command.operation === particleStatsOperation.name ||
-            command.operation === sceneLoadOperation.name) await sceneQueue;
+            command.operation === inspectTransformOperation.name || command.operation === sceneLoadOperation.name) await sceneQueue;
         const result = await registry.dispatch(command, controller.signal);
         if (!controller.signal.aborted && socket.readyState === WebSocket.OPEN) {
           let payload;
