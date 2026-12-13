@@ -55,3 +55,29 @@ test('flat floor applies live appearances and anchors an isolated tiling sampler
   assert.equal(floor.material.map, null);
   assert.equal(floor.material.color.getHexString(), 'f4f1e8');
 });
+
+test('flat ground visibility composes with terrain and preserves its appearance', async () => {
+  const scene = new Scene();
+  const ground = createGround(scene);
+  const render = createSceneRenderer(scene, new Map(), { ground });
+  const [planeGroup] = scene.children;
+  const color = '#506437';
+
+  await render({ type: 'scene.snapshot', objects: [], floor: { color }, floorVisible: false });
+  assert.equal(planeGroup.visible, false);
+  ground.setTerrainActive(true);
+  ground.setTerrainActive(false);
+  assert.equal(planeGroup.visible, false);
+  assert.equal(ground.material.color.getHexString(), color.slice(1));
+
+  ground.setTerrainActive(true);
+  await render({ type: 'scene.floorVisibility', visible: true });
+  assert.equal(planeGroup.visible, false);
+  ground.setTerrainActive(false);
+  assert.equal(planeGroup.visible, true);
+  assert.equal(ground.material.color.getHexString(), color.slice(1));
+
+  await render({ type: 'scene.floorVisibility', visible: false });
+  await render({ type: 'scene.snapshot', objects: [] });
+  assert.equal(planeGroup.visible, true);
+});

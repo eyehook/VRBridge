@@ -74,7 +74,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover authored scene, group, parent, instance, scatter, terrain selection, path, animation, volume, and trigger changes. Use `as` on `scene.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, and `trigger.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover authored scene, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, and pressable changes. Use `as` on `scene.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, `trigger.create`, and `pressable.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 When applying the plan, send its operations individually and replace each alias with the actual ID from the corresponding successful create. A valid result describes the scene and tracking at the time of the dry run. Live operations check the state again when applied.
 
@@ -145,6 +145,14 @@ The scene starts with a one-meter grid at world Y = 0. Read its saved appearance
 
 Textures use the existing upload API. Tile size is in meters and can range from 0.01 to 1,000. Tiles are anchored to the world as the floor recenters during walking. The floor appearance is saved with the scene and survives `scene.clear`. The flat floor is at Y = 0. When a heightmap is active, its surface uses the same color or texture. A null floor appearance gives the terrain the default solid floor color.
 
+To hide the flat ground plane and its grid, send:
+
+```json
+{"operation":"scene.setFloorVisibility","params":{"visible":false}}
+```
+
+Use `visible:true` to show the flat floor with its saved appearance. `scene.getFloorVisibility` reads the saved preference, which defaults to true and survives `scene.clear`. An active heightmap displays its own surface and always covers the flat floor. The visibility setting affects rendering. Movement and spatial marking can still use the invisible flat surface at Y = 0.
+
 ## Heightmap terrain
 
 Import a single gzip-compressed, row-major grid of little-endian unsigned 16-bit elevations. The first sample is the northwestern or minimum-X/Z corner. Columns run along positive X, rows along positive Z, and the grid contains exactly `rows × columns` samples. The import limit is 22 million samples and 48 MiB compressed. Use `terrain.list` to find uploaded terrain IDs.
@@ -191,7 +199,7 @@ Use `input.getMode` without parameters to read the controller mode. Use `input.s
 
 The bridge saves volume and trigger definitions with the rest of the scene. An ordered action list belongs to its trigger. The viewer evaluates triggers and executes actions locally. Action effects, cooldown progress, overlap history, and one-shot consumption exist only in the running viewer. Reloading the viewer restores authored defaults. `scene.clear` clears saved behaviors along with scene objects.
 
-Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its spatial source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes any detection volume anchored to it. On load, the bridge applies the same cleanup to stale definitions from older scenes. Temporary tracking loss leaves definitions intact.
+Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes its pressable and any detection volume anchored to it. On load, the bridge applies the same cleanup to stale definitions from older scenes. Temporary tracking loss leaves definitions intact.
 
 Use `volume.create` with an anchor and a shape. The following example attaches a two-meter cone to a managed entity's evaluated pivot.
 
@@ -220,7 +228,7 @@ Use the returned volume ID in a spatial trigger.
 - The first valid sample establishes overlap. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make a pair inactive until it is valid again.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin or losing an input source sends releases for outstanding Default-mode presses. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Any trigger can be invoked manually, subject to enablement, one-shot consumption, and cooldown.
-- Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Same-frame triggers run in creation order. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
+- Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
 
 | Action types | Target and additional fields |
 | --- | --- |
@@ -229,10 +237,101 @@ Use the returned volume ID in a spatial trigger.
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
+| `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
+| `player.followPath` | Inline 3D world `path` and its `motion` profile. Starts a new ride. |
+| `player.stop` | Ends the ride at its current position. |
 
 An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
 
 Both `volume` and `trigger` support `create`, `get`, `list`, `update`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Update takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
+
+### Moving the player
+
+Use player movement actions in a trigger’s ordered `actions` list or run one immediately through `action.execute`. Positions are absolute world XYZ in meters and place the virtual player rig origin, which is the floor-level reference in XR. The physical headset and controller offsets and the player's facing direction are preserved.
+
+```json
+{"operation":"action.execute","params":{"type":"player.teleport","position":[0,2,-6]}}
+```
+
+A ride starts immediately at the first position sampled by the motion profile, moves locally in the viewer, and stays at its final position. Use a linear path for straight segments or Catmull–Rom for a smooth curve. The action accepts the same [motion profiles as object paths](#path-animation). A constant speed is in meters per second. Use spatial speed for speed changes along the route, or distance-time keyframes to set timing and station dwells. Supply the path geometry inline. A closed path can travel one complete circuit and end back at its start.
+
+```json
+{
+  "operation": "action.execute",
+  "params": {
+    "type": "player.followPath",
+    "path": {
+      "points": [[0,2,-6],[0,5,-10],[3,8,-16],[8,3,-22],[12,2,-24]],
+      "interpolation": "catmull-rom",
+      "closed": false
+    },
+    "motion": {
+      "mode": "distance-time",
+      "units": "normalized",
+      "keyframes": [
+        {"time":0,"distance":0,"easing":"ease-in"},
+        {"time":6,"distance":0.58,"easing":"ease-out"},
+        {"time":11,"distance":1}
+      ]
+    }
+  }
+}
+```
+
+One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. With terrain loaded, thumbstick walking resumes terrain following once the player is within bounds. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
+
+## Physical pressables
+
+In Default mode, push a tracked controller hand pill through the front of a pressable’s contact box. The target follows the capsule surface along the configured axis. Each managed entity or group can have one pressable. Author the housing and cap as ordinary scene geometry. Attach the pressable to the cap or to a group whose children should move together.
+
+Call `pressable.create` with a definition like this one for a panel facing the user:
+
+```json
+{
+  "name": "Start cap",
+  "target": "object-2",
+  "shape": {"type": "box", "dimensions": [0.115, 0.095, 0.1]},
+  "offset": [0, 0, -0.035],
+  "axis": [0, 0, -1],
+  "travel": 0.02,
+  "threshold": 0.015,
+  "returnSpeed": 0.1,
+  "debug": false,
+  "enabled": true
+}
+```
+
+- `axis` is a nonzero direction in the target’s local coordinates. The bridge normalizes it. Contact-box depth points along this axis, and the negative-depth face is the pressing surface. Box X is target local Y crossed with the axis, using local X instead when `abs(axis.y) >= 0.99`. Box Y completes the right-handed frame.
+- `offset` locates the box center in target-local coordinates relative to the resting pivot. It defaults to `[0,0,0]`. The example puts the front face 0.015 m in front of the pivot at unit scale. Box dimensions follow target and parent scale. Turn on `debug` to display the resting box.
+- `travel` and `threshold` are absolute world meters. Threshold must be at or below travel. `returnSpeed` is world meters per second. The cap follows the deepest qualifying hand while contact lasts and returns at the configured speed afterward.
+- A hand must cross the front face within its footprint. A side or rear entry alone cannot start contact. The hand can move laterally or beyond maximum travel while it still overlaps the box. Size box depth for the planned stroke and overtravel. Contact is sampled once per frame.
+- The resting pose includes the target’s authored transform, its animation, and its evaluated parent. Displacement is applied after the base pose. Children and spatial triggers see the displaced pose. `scene.getTransform` includes the sampled pressable offset while a viewer is connected and reports the base pose offline.
+
+Bind any existing action through `trigger.create`:
+
+```json
+{
+  "source": {"type": "pressable", "pressable": "<pressable ID>", "event": "press"},
+  "actions": [{"type": "entity.setVisible", "target": "object-3", "value": true}]
+}
+```
+
+| Event | When it fires |
+| --- | --- |
+| `contact` | The first valid hand acquires contact. |
+| `press` | Depression reaches the threshold. Holding or handing off to the other controller cannot fire another press during the same contact. |
+| `release` | The final hand physically leaves contact. A partial press can still release. |
+| `cancel` | Active contact is interrupted by loss of the last tracked hand, Admin or settings, disabling, editing the definition, or a player position jump. |
+
+The next activation requires a fresh contact cycle. After loading, cancellation, or re-enabling, a hand already inside must withdraw and cross the front face again. Bind cleanup to both `release` and `cancel` for a held effect. Previously fired actions remain in effect until changed by another action or a scene reload.
+
+`pressable.create`, `get`, `list`, `update`, and `delete` follow the same signatures as volumes. Enable or disable through `pressable.update` with the full definition and the new `enabled` value. Enablement defaults to true. Definitions and bindings save automatically. Removing a pressable or its target removes the associated triggers. The cap starts at rest after reload. `pressable.inspect` takes `{id}` and queries the viewer for contact, activation, depression, effective enablement, and the last cancellation reason (`trackingLost`, `admin`, `disabled`, `edited`, or `repositioned`). A definition read through `pressable.get` is available offline.
+
+### Three-button panel
+
+The [panel example](examples/pressable-panel.json) is a ready-to-submit `scene.validateBatch` request. To build it, execute the listed operations in order as individual requests, resolving each `$ref` with the ID returned by its earlier create. To repeat the example in one scene, give the groups unique labels.
+
+The left indicator turns on at contact. The center and yawed right indicators require a full press. All three turn off on release or cancellation. Start in Default, approach from the front and try a partial press, a held press with a two-hand handoff, a side or rear brush, and an interruption through Admin. Animate the tilted mount to check that its resting box follows the parent. Toggle `debug` on a pressable to see its pressing surface, and use `pressable.inspect` to compare observed travel and event state.
 
 ## Object grouping
 
@@ -766,3 +865,7 @@ The server stores the versioned recipe and regenerates the same layout on restar
 - **Simulation space** — Coordinate system in which particles move between birth and expiration.
 - **Lifetime track** — Keyframes indexed by normalized particle age that scale size, color, or opacity.
 - **Submitted slots** — The vertex range sent to the GPU for the current draw, including any expired slots that the shader clips.
+
+- **Pressable** is a saved component that moves a managed entity along a local axis in response to a tracked hand pill.
+- **Resting frame** is the evaluated target pose before its own pressable displacement.
+- **Contact cycle** starts at the first qualifying hand contact and ends on release or cancellation. It permits one activation.

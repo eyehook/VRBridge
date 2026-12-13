@@ -12,7 +12,8 @@ import { connectApplication } from './connection.js';
 import { pollTranscript } from './transcript.js';
 import { createAdminSettings } from './admin-settings.js';
 import { applyHeightOffset, readSettings, saveSettings } from './settings.js';
-import { createLocomotion } from './locomotion.js';
+import { createLocomotion, hasWalkingInput } from './locomotion.js';
+import { createPlayerMotion } from './player-motion.js';
 import { createHandMarkers } from './hand-markers.js';
 import { createControllerInput } from './controller-input.js';
 import { createSpatialMark } from './spatial-mark.js';
@@ -49,8 +50,9 @@ let groundY = 0;
 
 const terrain = createTerrain(scene, () => {
   const bounds = terrain.bounds;
+  playerMotion.reset();
   pendingSpawn = terrain.spawn;
-  ground.setVisible(!bounds);
+  ground.setTerrainActive(Boolean(bounds));
   ground.recenter(bounds ? 0 : rig.position.x, bounds ? 0 : rig.position.z);
   terrain.setMaterial(ground.material);
   const far = bounds ? Math.max(50, Math.hypot(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) + 50) : 50;
@@ -60,6 +62,10 @@ const terrain = createTerrain(scene, () => {
   desktopCamera.updateProjectionMatrix();
   const [x, z] = pendingSpawn ?? [0, 0];
   desktopCamera.position.set(x, (terrain.height(x, z) ?? 0) + 1.55, z);
+  if (!renderer.xr.isPresenting) {
+    rig.position.set(0, 0, 0);
+    rig.updateMatrixWorld(true);
+  }
   if (!bounds) {
     groundY = 0;
     if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset);
@@ -159,6 +165,7 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 let lastFrame;
+document.addEventListener('visibilitychange', () => { lastFrame = undefined; });
 const controllerInput = createControllerInput(registry, () => {
   setSettingsOpen(false);
   spatialMark.cancel();
@@ -166,6 +173,8 @@ const controllerInput = createControllerInput(registry, () => {
 renderer.xr.addEventListener('sessionstart', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
+  playerMotion.reset();
+  rig.position.set(0, 0, 0);
   pendingSpawn = terrain.spawn;
   groundY = 0;
   applyHeightOffset(rig, settings.heightOffset);
@@ -173,6 +182,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 renderer.xr.addEventListener('sessionend', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
+  playerMotion.reset();
   updateHandMarkers();
   lastFrame = undefined;
   rig.position.set(0, 0, 0);
@@ -209,53 +219,94 @@ function updateTerrainPosition(head, previousX, previousZ) {
   applyHeightOffset(rig, settings.heightOffset, groundY);
 }
 
-function updateXR(frame, reference, head, dt, { left, right }, allowMovement) {
+function updateXR(frame, reference, head, dt, { left, right }, allowMovement, wasRiding) {
   if (allowMovement) updateHandMarkers(frame, reference);
-  if (!head) return;
-  if (terrain.active) updateTerrainPosition(head);
-  if (!allowMovement) return;
-
+  if (!head || wasRiding) return;
   const x = left?.axes[2] ?? 0;
   const y = left?.axes[3] ?? 0;
   const turn = right?.gamepad.axes[2] ?? 0;
-  if (!x && !y && !turn) return;
+  headOffset.copy(head.position).applyQuaternion(rig.quaternion);
+  if (terrain.active && playerMotion.placed && allowMovement && hasWalkingInput(x, y) &&
+      terrain.height(rig.position.x + headOffset.x, rig.position.z + headOffset.z) !== null) {
+    playerMotion.reset();
+  }
+  const onTerrain = terrain.active && !playerMotion.placed;
+  if (onTerrain) updateTerrainPosition(head);
+  if (!allowMovement || (!x && !y && !turn)) return;
+
   const previousX = rig.position.x + headOffset.x;
   const previousZ = rig.position.z + headOffset.z;
   move(head, x, y, turn, dt);
-  if (terrain.active) updateTerrainPosition(head, previousX, previousZ);
-  else ground.recenter(rig.position.x, rig.position.z);
+  if (onTerrain) updateTerrainPosition(head, previousX, previousZ);
+  else if (!terrain.active) ground.recenter(rig.position.x, rig.position.z);
 }
 
+const playerDelta = new THREE.Vector3();
+const playerMotion = createPlayerMotion((position, jump) => {
+  const immersive = renderer.xr.isPresenting;
+  if (jump) playerDelta.subVectors(position, rig.position);
+  rig.position.copy(position);
+  rig.updateMatrixWorld(true);
+  pendingSpawn = undefined;
+  groundY = position.y - settings.heightOffset;
+  if (!immersive) {
+    desktopCamera.position.copy(position);
+    desktopCamera.position.y += 1.55;
+    desktopCamera.updateMatrixWorld(true);
+  }
+  const x = position.x + (immersive ? headOffset.x : 0);
+  const z = position.z + (immersive ? headOffset.z : 0);
+  if (!terrain.active) ground.recenter(x, z);
+  if (jump) {
+    if (terrain.active) terrain.update(x, z);
+    playerJumped = true;
+    parentTracking.translate(playerDelta, immersive);
+    spatialMark.cancel();
+    renderScene.interruptParticles();
+  }
+});
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
-const renderScene = createSceneRenderer(scene, parentTracking.frames, { ground, terrain, textures, setSky });
+const renderScene = createSceneRenderer(scene, parentTracking.frames, { ground, terrain, textures, setSky, playerMotion });
 renderScene.registerBehaviors(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
 let trackedReference;
-renderer.xr.addEventListener('sessionstart', () => renderScene.interruptParticles());
-renderer.xr.addEventListener('sessionend', () => {
-  trackedReference?.removeEventListener('reset', renderScene.interruptParticles);
-  trackedReference = undefined;
+let trackingInterrupted = false;
+let playerJumped = false;
+let adminEntries = controllerInput.adminEntries;
+function interruptTrackedMotion() {
+  trackingInterrupted = true;
   renderScene.interruptParticles();
+}
+renderer.xr.addEventListener('sessionstart', interruptTrackedMotion);
+renderer.xr.addEventListener('sessionend', () => {
+  trackedReference?.removeEventListener('reset', interruptTrackedMotion);
+  trackedReference = undefined;
+  interruptTrackedMotion();
 });
 renderer.setAnimationLoop((time, frame) => {
   const started = performance.now();
-  const dt = Math.min((time - (lastFrame ?? time)) / 1000, 0.05);
+  const elapsed = Math.max(0, (time - (lastFrame ?? time)) / 1000);
+  const dt = Math.min(elapsed, 0.05);
   lastFrame = time;
   let controllerEvents;
+  let inAdmin = false;
   if (frame) {
     const reference = renderer.xr.getReferenceSpace();
     if (trackedReference !== reference) {
-      trackedReference?.removeEventListener('reset', renderScene.interruptParticles);
+      trackedReference?.removeEventListener('reset', interruptTrackedMotion);
       trackedReference = reference;
-      trackedReference?.addEventListener('reset', renderScene.interruptParticles);
-      renderScene.interruptParticles();
+      trackedReference?.addEventListener('reset', interruptTrackedMotion);
+      interruptTrackedMotion();
     }
     const viewer = reference && frame.getViewerPose(reference);
     const input = controllerInput.sample(frame.session.inputSources);
     controllerEvents = input.events;
+    inAdmin = Boolean(input.admin);
     const toggledSettings = input.admin?.settings;
     if (toggledSettings) setSettingsOpen(!adminSettings.open);
-    updateXR(frame, reference, viewer?.transform, dt, input, !adminSettings.open && !toggledSettings);
+    const wasRiding = playerMotion.riding;
+    if (!inAdmin && !adminSettings.open && viewer && !trackingInterrupted) playerMotion.advance(elapsed);
+    updateXR(frame, reference, viewer?.transform, dt, input, !adminSettings.open && !toggledSettings, wasRiding);
     if (adminSettings.open) {
       const pose = reference && input.right?.targetRayMode === 'tracked-pointer'
         ? frame.getPose(input.right.targetRaySpace, reference) : null;
@@ -263,16 +314,25 @@ renderer.setAnimationLoop((time, frame) => {
     } else if (!toggledSettings && input.admin) {
       spatialMark.update(frame, reference, input.right, input.admin);
     }
-    if (terrain.active && viewer) terrain.update(rig.position.x + headOffset.x, rig.position.z + headOffset.z);
+    if (terrain.active && viewer) {
+      headOffset.copy(viewer.transform.position).applyQuaternion(rig.quaternion);
+      terrain.update(rig.position.x + headOffset.x, rig.position.z + headOffset.z);
+    }
     parentTracking.update(frame, reference, viewer);
   } else if (adminSettings.open) {
     adminSettings.updateDesktop(desktopCamera, dt);
   }
   if (!frame) {
+    if (!renderer.xr.isPresenting && !adminSettings.open && !document.hidden) playerMotion.advance(elapsed);
     terrain.update(desktopCamera.position.x, desktopCamera.position.z);
     parentTracking.update();
   }
-  renderScene.tick(undefined, controllerEvents);
+  const suspension = inAdmin || adminSettings.open || adminEntries !== controllerInput.adminEntries ? 'admin'
+    : !frame || trackingInterrupted ? 'trackingLost' : playerJumped ? 'repositioned' : null;
+  adminEntries = controllerInput.adminEntries;
+  trackingInterrupted = false;
+  playerJumped = false;
+  renderScene.tick(undefined, controllerEvents, suspension);
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
   if (!adminSettings.open) {
     profiler.record(time, performance.now() - started, frame?.session ?? null,

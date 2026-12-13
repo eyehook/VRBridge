@@ -2,6 +2,7 @@ import { createSpatialTest, volumeOutline } from './detection.js';
 import { behaviorLiveOperations } from './behavior-schema.js';
 import { OperationError } from './operations.js';
 
+const pressableEvents = ['cancel', 'release', 'contact', 'press'];
 const buttons = ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'];
 const unknown = id => new OperationError('OBJECT_NOT_FOUND', `No runtime target has ID ${id}.`);
 
@@ -10,6 +11,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
   let triggers = new Map();
   let volumes = new Map();
   const pending = [];
+  const pendingPressable = Object.fromEntries(pressableEvents.map(event => [event, []]));
   const now = () => performance.now() / 1000;
 
   function sync(definitions = {}, reset = false, edited = {}) {
@@ -86,7 +88,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
     return last;
   }
 
-  function evaluate(events, spatial) {
+  function evaluate(events, spatial, pressables) {
     const time = now();
     for (const trigger of triggers.values()) {
       if (!trigger.enabled || trigger.consumed) continue;
@@ -94,6 +96,9 @@ export function createBehaviorRuntime(scene, resolve, apply) {
       if (source.type === 'controller' && events.some(event =>
         event.hand === source.hand && event.event === source.event && buttons[event.button] === source.button)) {
         pending.push(trigger);
+      }
+      if (source.type === 'pressable' && pressables?.hasEvent(source.pressable, source.event)) {
+        pendingPressable[source.event].push(trigger);
       }
       if (!spatial || source.type !== 'spatial') continue;
       const volume = volumes.get(source.volume);
@@ -108,6 +113,11 @@ export function createBehaviorRuntime(scene, resolve, apply) {
     for (const trigger of pending) if (fire(trigger, time).fired) fired = true;
     pending.length = 0;
     if (!spatial) return fired;
+    for (const event of pressableEvents) {
+      const batch = pendingPressable[event];
+      for (const trigger of batch) if (fire(trigger, time).fired) fired = true;
+      batch.length = 0;
+    }
     for (const { definition, outline } of volumes.values()) {
       if (!outline) continue;
       const frame = resolve(definition.anchor);

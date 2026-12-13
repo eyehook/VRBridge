@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
-import { relativePosition, rgb, tuple } from '../client/api-schema.js';
+import { animationEasing as easing, animationTime as time, pathMotion as motion, relativePosition, rgb, tuple,
+  worldPath as path, worldPosition as vector } from '../client/api-schema.js';
 import { compilePath, pathLength, samplePath } from '../client/path-animation.js';
 import { controlPlayback, playbackAt, synchronizedTracks } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
@@ -10,11 +11,8 @@ const reference = { type: 'string', minLength: 1, maxLength: 120 };
 const name = { type: 'string', maxLength: 120 };
 const property = { enum: ['position', 'rotation', 'scale', 'color'] };
 const space = { enum: ['world', 'local', 'parent'] };
-const easing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
 const loop = { enum: ['once', 'repeat', 'ping-pong'] };
-const time = { type: 'number', minimum: 0, maximum: 86400 };
 const speed = { type: 'number', minimum: 0.01, maximum: 100 };
-const vector = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
 const quaternion = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const angle = { type: 'number', minimum: -1e6, maximum: 1e6 };
 const destination = { oneOf: [vector, relativePosition(vector)] };
@@ -22,25 +20,9 @@ const keyframes = items => ({ type: 'array', minItems: 2, maxItems: 256, items }
 const frame = object({ time, value: { oneOf: [vector, quaternion, angle, rgb] }, easing }, ['time', 'value']);
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
 const options = { name, easing, loop, speed };
-const path = object({
-  points: { type: 'array', items: vector, minItems: 2, maxItems: 128 },
-  interpolation: { enum: ['linear', 'catmull-rom'] },
-  closed: { type: 'boolean' },
-}, ['points', 'interpolation', 'closed']);
 const pathSpace = { enum: ['world', 'parent'] };
 const orientation = object({ mode: { enum: ['independent', 'tangent', 'upright'] }, forward: vector, up: vector }, ['mode']);
 const distance = { type: 'number', minimum: 0 };
-const units = { enum: ['meters', 'normalized'] };
-const travelSpeed = { type: 'number', exclusiveMinimum: 0 };
-const motion = { oneOf: [
-  object({ mode: { enum: ['constant-speed'] }, speed: travelSpeed }, ['mode', 'speed']),
-  object({ mode: { enum: ['spatial-speed'] }, units,
-    points: keyframes(object({ distance, speed: distance, dwell: time }, ['distance', 'speed'])),
-  }, ['mode', 'points']),
-  object({ mode: { enum: ['distance-time'] }, units,
-    keyframes: keyframes(object({ time, distance, easing }, ['time', 'distance'])),
-  }, ['mode', 'keyframes']),
-] };
 const common = { id, targetId: id, ...options, duration: time };
 const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'duration'];
 const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame) };

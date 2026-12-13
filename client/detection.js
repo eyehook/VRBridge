@@ -45,6 +45,11 @@ export function createSpatialTest() {
     const { x, y, z } = axis;
     local.set(e[0]*x + e[1]*y + e[2]*z, e[4]*x + e[5]*y + e[6]*z, e[8]*x + e[9]*y + e[10]*z);
     if (shape.type === 'sphere') result.copy(local).normalize().multiplyScalar(shape.radius);
+    if (shape.type === 'capsule') {
+      const end = Math.sign(local.z) * shape.segmentLength / 2;
+      result.copy(local).normalize().multiplyScalar(shape.radius);
+      result.z += end;
+    }
     if (shape.type === 'box') result.set(
       Math.sign(local.x) * shape.dimensions[0] / 2,
       Math.sign(local.y) * shape.dimensions[1] / 2,
@@ -109,8 +114,8 @@ export function createSpatialTest() {
     return best <= tolerance ** 2;
   }
 
-  return function overlaps(shape, volume, target, { dimensions, offset }) {
-    if (!dimensions) {
+  return function overlaps(shape, volume, target, { dimensions, offset, capsule }) {
+    if (!dimensions && !capsule) {
       point.setFromMatrixPosition(target);
       if (offset) point.fromArray(offset).applyMatrix4(target);
       point.applyMatrix4(inverse.copy(volume).invert());
@@ -127,7 +132,7 @@ export function createSpatialTest() {
       while (simplex.includes(scratch[index])) index++;
       const vertex = scratch[index];
       support(shape, volume, direction, vertex);
-      support(box, target, direction.negate(), other, offset);
+      support(capsule ?? box, target, direction.negate(), other, offset);
       direction.negate();
       vertex.sub(other);
       if (vertex.dot(direction) < -tolerance) return false;

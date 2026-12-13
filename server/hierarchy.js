@@ -57,7 +57,13 @@ export function worldMatrix(entity, objects, evaluator, tracksFor, now, snapshot
   const frame = parentMatrix(entity.parent,
     id => worldMatrix(objects.get(id), objects, evaluator, tracksFor, now, snapshot),
     id => objects.get(id).pivot, snapshot);
-  return frame.multiply(entityMatrix(entity, evaluator, tracksFor(entity.id), now, frame));
+  const local = entityMatrix(entity, evaluator, tracksFor(entity.id), now, frame);
+  const offset = snapshot?.pressableOffsets?.get(entity.id);
+  if (offset) {
+    const { elements } = local;
+    local.setPosition(elements[12] + offset[0], elements[13] + offset[1], elements[14] + offset[2]);
+  }
+  return frame.multiply(local);
 }
 
 export function invertFrame(matrix) {

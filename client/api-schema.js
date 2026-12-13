@@ -11,6 +11,28 @@ export const devices = ['headset', 'leftController', 'rightController'];
 const number = { type: 'number' };
 const boolean = { type: 'boolean' };
 export const tuple = (length, items = number) => ({ type: 'array', minItems: length, maxItems: length, items });
+export const worldPosition = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
+export const animationEasing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
+export const animationTime = { type: 'number', minimum: 0, maximum: 86400 };
+export const worldPath = object({
+  points: { type: 'array', items: worldPosition, minItems: 2, maxItems: 128 },
+  interpolation: { enum: ['linear', 'catmull-rom'] },
+  closed: { type: 'boolean' },
+}, ['points', 'interpolation', 'closed']);
+const motionDistance = { type: 'number', minimum: 0 };
+const motionUnits = { enum: ['meters', 'normalized'] };
+const motionKeyframes = items => ({ type: 'array', minItems: 2, maxItems: 256, items });
+export const pathMotion = { oneOf: [
+  object({ mode: { enum: ['constant-speed'] }, speed: { type: 'number', exclusiveMinimum: 0 } }, ['mode', 'speed']),
+  object({ mode: { enum: ['spatial-speed'] }, units: motionUnits,
+    points: motionKeyframes(object({ distance: motionDistance, speed: motionDistance, dwell: animationTime },
+      ['distance', 'speed'])),
+  }, ['mode', 'points']),
+  object({ mode: { enum: ['distance-time'] }, units: motionUnits,
+    keyframes: motionKeyframes(object({ time: animationTime, distance: motionDistance, easing: animationEasing },
+      ['time', 'distance'])),
+  }, ['mode', 'keyframes']),
+] };
 const position = tuple(3);
 const rotation = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 export const rgb = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' };
@@ -21,6 +43,7 @@ export const floorSchema = { oneOf: [
     ['textureId', 'tileSize']),
 ] };
 const floorState = object({ floor: floorSchema }, ['floor']);
+const floorVisibility = object({ visible: boolean }, ['visible']);
 export const skySchema = { oneOf: [
   { type: 'null' },
   object({ horizon: rgb, overhead: rgb }, ['horizon', 'overhead']),
@@ -227,6 +250,10 @@ export function sceneOperations(limits) {
       object(), floorState),
     setFloor: operation('scene.setFloor', 'Set a solid color or a texture repeating every tileSize meters. Use null to restore the grid.',
       floorState, floorState),
+    getFloorVisibility: operation('scene.getFloorVisibility', 'Read the saved flat ground plane visibility. Defaults to visible.',
+      object(), floorVisibility),
+    setFloorVisibility: operation('scene.setFloorVisibility', 'Show or hide the flat ground plane and grid. The setting is independent of terrain and floor appearance.',
+      floorVisibility, floorVisibility),
     getSky: operation('scene.getSky', 'Read the saved sky gradient or panorama. Null represents the default solid sky.',
       object(), skyState),
     setSky: operation('scene.setSky', 'Set sky colors or a 2:1 equirectangular texture with optional yaw in degrees. Use null to restore the default.',
@@ -262,6 +289,7 @@ export const parentSnapshotOperation = operation('player.getParentFrames',
   object(), object({
     timestamp: { type: 'number' }, animationTime: { type: 'number' },
     ...Object.fromEntries(parentReferences.map(reference => [reference, parentPose])),
+    pressableOffsets: { type: 'array', items: object({ id: { type: 'string' }, offset: tuple(3) }, ['id', 'offset']) },
     groupHeadings: { type: 'array', items: object({ id: { type: 'string' }, angle: { type: 'number' } }, ['id', 'angle']) },
   }, ['timestamp', 'animationTime', ...parentReferences, 'groupHeadings']));
 

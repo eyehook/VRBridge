@@ -1,0 +1,29 @@
+{
+  "operation": "scene.validateBatch",
+  "params": {
+    "operations": [
+      {"operation":"scene.create","params":{"type":"box","name":"Panel housing","position":[0,1.25,-0.95],"geometry":{"width":0.66,"height":0.25,"depth":0.1},"material":{"color":"#263241"}},"as":"housing"},
+      {"operation":"scene.create","params":{"type":"box","name":"Touch cap","position":[-0.22,1.25,-0.87],"geometry":{"width":0.115,"height":0.095,"depth":0.03},"material":{"color":"#3c9bea"}},"as":"left"},
+      {"operation":"scene.create","params":{"type":"box","name":"Touch indicator","position":[-0.22,1.335,-0.89],"geometry":{"width":0.065,"height":0.024,"depth":0.024},"material":{"color":"#3c9bea"},"visible":false},"as":"leftLamp"},
+      {"operation":"pressable.create","params":{"name":"Touch","target":{"$ref":"left"},"axis":[0,0,-1],"shape":{"type":"box","dimensions":[0.115,0.095,0.1]},"offset":[0,0,-0.035],"travel":0.02,"threshold":0.015,"returnSpeed":0.1},"as":"leftPressable"},
+      {"operation":"trigger.create","params":{"name":"Touch contact","source":{"type":"pressable","pressable":{"$ref":"leftPressable"},"event":"contact"},"actions":[{"type":"entity.setVisible","target":{"$ref":"leftLamp"},"value":true}]}},
+      {"operation":"trigger.create","params":{"name":"Touch release","source":{"type":"pressable","pressable":{"$ref":"leftPressable"},"event":"release"},"actions":[{"type":"entity.setVisible","target":{"$ref":"leftLamp"},"value":false}]}},
+      {"operation":"trigger.create","params":{"name":"Touch cancel","source":{"type":"pressable","pressable":{"$ref":"leftPressable"},"event":"cancel"},"actions":[{"type":"entity.setVisible","target":{"$ref":"leftLamp"},"value":false}]}},
+      {"operation":"scene.create","params":{"type":"box","name":"Press cap","position":[0,1.25,-0.87],"geometry":{"width":0.115,"height":0.095,"depth":0.03},"material":{"color":"#e8a640"}},"as":"center"},
+      {"operation":"scene.create","params":{"type":"box","name":"Press indicator","position":[0,1.335,-0.89],"geometry":{"width":0.065,"height":0.024,"depth":0.024},"material":{"color":"#e8a640"},"visible":false},"as":"centerLamp"},
+      {"operation":"pressable.create","params":{"name":"Press","target":{"$ref":"center"},"axis":[0,0,-1],"shape":{"type":"box","dimensions":[0.115,0.095,0.1]},"offset":[0,0,-0.035],"travel":0.02,"threshold":0.015,"returnSpeed":0.1},"as":"centerPressable"},
+      {"operation":"trigger.create","params":{"name":"Press press","source":{"type":"pressable","pressable":{"$ref":"centerPressable"},"event":"press"},"actions":[{"type":"entity.setVisible","target":{"$ref":"centerLamp"},"value":true}]}},
+      {"operation":"trigger.create","params":{"name":"Press release","source":{"type":"pressable","pressable":{"$ref":"centerPressable"},"event":"release"},"actions":[{"type":"entity.setVisible","target":{"$ref":"centerLamp"},"value":false}]}},
+      {"operation":"trigger.create","params":{"name":"Press cancel","source":{"type":"pressable","pressable":{"$ref":"centerPressable"},"event":"cancel"},"actions":[{"type":"entity.setVisible","target":{"$ref":"centerLamp"},"value":false}]}},
+      {"operation":"scene.create","params":{"type":"box","name":"Tilted press cap","position":[0.22,1.25,-0.87],"geometry":{"width":0.115,"height":0.095,"depth":0.03},"material":{"color":"#91c568"}},"as":"right"},
+      {"operation":"scene.create","params":{"type":"box","name":"Tilted press indicator","position":[0.22,1.335,-0.89],"geometry":{"width":0.065,"height":0.024,"depth":0.024},"material":{"color":"#91c568"},"visible":false},"as":"rightLamp"},
+      {"operation":"group.create","params":{"label":"Tilted button mount","position":[0.22,1.25,-0.87],"children":[{"$ref":"right"},{"$ref":"rightLamp"}]},"as":"tiltedMount"},
+      {"operation":"scene.update","params":{"id":{"$ref":"tiltedMount"},"rotation":[0,0.2588190451,0,0.9659258263]}},
+      {"operation":"pressable.create","params":{"name":"Tilted press","target":{"$ref":"right"},"axis":[0,0,-1],"shape":{"type":"box","dimensions":[0.115,0.095,0.1]},"offset":[0,0,-0.035],"travel":0.02,"threshold":0.015,"returnSpeed":0.1},"as":"rightPressable"},
+      {"operation":"trigger.create","params":{"name":"Tilted press press","source":{"type":"pressable","pressable":{"$ref":"rightPressable"},"event":"press"},"actions":[{"type":"entity.setVisible","target":{"$ref":"rightLamp"},"value":true}]}},
+      {"operation":"trigger.create","params":{"name":"Tilted press release","source":{"type":"pressable","pressable":{"$ref":"rightPressable"},"event":"release"},"actions":[{"type":"entity.setVisible","target":{"$ref":"rightLamp"},"value":false}]}},
+      {"operation":"trigger.create","params":{"name":"Tilted press cancel","source":{"type":"pressable","pressable":{"$ref":"rightPressable"},"event":"cancel"},"actions":[{"type":"entity.setVisible","target":{"$ref":"rightLamp"},"value":false}]}},
+      {"operation":"group.create","params":{"label":"Physical pressable demo panel","children":[{"$ref":"housing"},{"$ref":"left"},{"$ref":"leftLamp"},{"$ref":"center"},{"$ref":"centerLamp"},{"$ref":"tiltedMount"}]},"as":"panel"}
+    ]
+  }
+}

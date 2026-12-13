@@ -2,6 +2,8 @@ import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
+import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
+import { createPressableRuntime } from './pressable.js';
 import { createBehaviorRuntime } from './behavior.js';
 import { controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
@@ -14,7 +16,7 @@ import { primitive } from './primitive.js';
 
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 
-export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache() } = {}) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion } = {}) {
   const managed = new Map();
   const errors = new Map();
   const emitters = new Map();
@@ -38,6 +40,18 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const pivotPoint = new THREE.Vector3();
   const zeroPivot = [0, 0, 0];
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
+  const pressables = createPressableRuntime(scene, referenceFrames);
+  let pressableFrame;
+  let lastInteractionTime;
+
+  function syncBehaviors(definitions, reset, edited) {
+    for (const id of pressables.targets()) {
+      const entry = managed.get(id);
+      if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
+    }
+    pressables.sync(definitions?.pressable, reset);
+    behavior.sync(definitions, reset, edited);
+  }
 
   function resolveBehaviorAnchor(anchor) {
     if (anchor.kind === 'reference') {
@@ -56,7 +70,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     );
   }
 
-  function applyAction({ type, target, value, time }) {
+  function applyAction(action) {
+    const { type, target, value, time } = action;
+    if (isPlayerAction(type)) {
+      if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
+      playerMotion.execute(action);
+      return;
+    }
     const [kind, operation] = type.split('.');
     if (kind === 'animation') {
       const track = animations.get(target);
@@ -135,22 +155,32 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     const parentNode = frame ?? parent?.mesh;
     if (worldPaths.has(id)) parentNode?.updateWorldMatrix(true, false);
     const tracks = byTarget.get(id);
-    if (tracks) applyTransform(mesh, data, tracks, now, parentNode?.matrixWorld);
+    const pressable = pressables.get(id);
+    if (tracks || pressable) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
+    if (pressable) pressables.apply(pressable, mesh, data.pivot, entry.trackingStatus === 'current', pressableFrame);
   }
 
   function tickSceneOnly(frameTime = performance.now()) {
     const now = frameTime + clockOffset;
     animationTime = now;
     evaluated.clear();
+    for (const id of pressables.targets()) evaluateEntry(id, now);
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
     return now;
   }
 
-  function tick(frameTime = performance.now(), controllerEvents = []) {
+  const interactionFrame = { dt: 0, suspension: null };
+  function tick(frameTime = performance.now(), controllerEvents = [], suspension = null) {
+    interactionFrame.dt = Math.max(0, (frameTime - (lastInteractionTime ?? frameTime)) / 1000);
+    interactionFrame.suspension = suspension;
+    lastInteractionTime = frameTime;
+    pressableFrame = interactionFrame;
     const now = tickSceneOnly(frameTime);
+    pressableFrame = undefined;
     // Re-evaluate if a fired action changed transforms or visibility.
-    if (behavior.evaluate(controllerEvents, true)) tickSceneOnly(frameTime);
+    if (behavior.evaluate(controllerEvents, true, pressables)) tickSceneOnly(frameTime);
+    pressables.finishFrame();
     for (const [id, entry] of emitters) {
       evaluateEntry(id, now);
       const status = entry.trackingStatus;
@@ -444,6 +474,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         particleSession = message.particleSession;
         interruptParticles();
         if (freshSession) {
+          playerMotion?.stop();
           visibility.clear();
           emission.clear();
           runtimePlayback.clear();
@@ -489,7 +520,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
           if (authoredParticlePlayback.get(object.id) !== signature) entry.particles.playback(authored, freshSession);
           authoredParticlePlayback.set(object.id, signature);
         }
-        behavior.sync(message.behaviors, freshSession);
+        syncBehaviors(message.behaviors, freshSession);
+        ground?.setVisible(message.floorVisible ?? true);
         skyError = await updateAppearance(updateSky, message.sky ?? null, signal, 'sky');
         floorError = await updateAppearance(ground?.setAppearance, message.floor ?? null, signal, 'floor');
         if (ground) terrain?.setMaterial(ground.material);
@@ -502,12 +534,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       case 'scene.terrain':
         await updateTerrain(message, signal);
         break;
+      case 'scene.floorVisibility':
+        ground?.setVisible(message.visible);
+        break;
       case 'scene.floor':
         floorError = await updateAppearance(ground?.setAppearance, message.floor, signal, 'floor');
         if (ground) terrain?.setMaterial(ground.material);
         break;
       case 'scene.behaviors':
-        behavior.sync(message.behaviors, false, message.edited);
+        syncBehaviors(message.behaviors, false, message.edited);
         break;
       case 'scene.particlePlayback':
         authoredParticlePlayback.set(message.playback.id, JSON.stringify(message.playback));
@@ -586,7 +621,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
-        behavior.sync({}, true);
+        playerMotion?.stop();
+        syncBehaviors({}, true);
         visibility.clear();
         emission.clear();
         runtimePlayback.clear();
@@ -603,7 +639,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   }
   return Object.assign(render, {
     tick, interruptParticles,
-    registerBehaviors: behavior.register,
+    registerBehaviors(registry) {
+      behavior.register(registry);
+      registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));
+    },
     controllerEvents: events => behavior.evaluate(events, false),
     instanceCount() {
       let count = 0;
@@ -617,6 +656,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     },
     parentFrameSnapshot: () => ({
       animationTime,
+      pressableOffsets: pressables.offsets(),
       groupHeadings: [...headings].map(([id, heading]) => ({ id, angle: heading.angle ?? 0 })),
     }),
     setClockOffset: offset => { clockOffset = offset; },

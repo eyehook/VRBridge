@@ -39,11 +39,21 @@ For “Where is the mark?”, call `player.getMarkedPosition` without params. Re
 
 Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.
 
+Use `scene.setFloorVisibility` with `{"visible":false}` to hide the flat ground plane and grid. Use `{"visible":true}` to show the saved appearance. This setting persists across `scene.clear`. An active heightmap is controlled through `terrain.set`.
+
 ## Scene triggers and actions
 
 Use `volume.create` for a detection volume and `trigger.create` to bind an event to an ordered action list. Anchor a volume to an empty managed group when it needs independent placement or animation. Use current evaluated world poses for spatial tests. Use paired controller press and release triggers for held effects. Entering Admin or losing a controller releases outstanding Default-mode presses.
 
 Trigger definitions and authored initial settings save automatically. Use `trigger.inspect` for viewer state and `action.execute` to test an action. Action effects are temporary. Use ordinary authored operations when a change should survive reload. See [scene triggers and actions](API.md#scene-triggers-and-actions).
+
+Use `player.teleport` in an action list for an absolute world rig position. Use `player.followPath` with inline world geometry and a path motion profile for a ride. Use `player.stop` to hold the current position. Run a single movement action with `action.execute`. See [moving the player](API.md#moving-the-player).
+
+## Physical pressables
+
+Use `pressable.create` to make an existing entity or group move along a local axis under either tracked hand pill in Default mode. Set a local box and offset in the resting frame, and use world meters for travel and activation threshold. Specify return speed in world meters per second. Use `debug:true` to see the box. Enable or disable by replacing the definition through `pressable.update`.
+
+Bind `contact`, `press`, `release`, and `cancel` through `trigger.create` with `{"type":"pressable","pressable":"<ID>","event":"press"}` as the source. Bind cleanup for a held effect to both `release` and `cancel`. Use `pressable.inspect` for runtime contact, depression, activation, and cancellation. See the [physical pressables guide](API.md#physical-pressables) and [three-button panel](examples/pressable-panel.json).
 
 ## Object grouping
 

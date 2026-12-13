@@ -257,7 +257,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
     'api.describe', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
     'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
-    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getSky', 'scene.setSky', 'scene.clear',
+    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.clear',
     'terrain.get', 'terrain.set', 'terrain.getHeight',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
@@ -265,7 +265,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'volume.create', 'volume.update', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
-    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'action.execute', 'scene.validateBatch',
+    'pressable.create', 'pressable.update', 'pressable.get', 'pressable.list', 'pressable.delete',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
     'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
@@ -893,6 +894,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
   await t.test('floor and sky reach connected viewers and persist until reset', async () => {
     assert.deepEqual((await call('scene.getFloor')).result, { floor: null });
+    assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: true });
+    assert.equal((await call('scene.setFloorVisibility', { visible: 'false' })).error.code, 'INVALID_PARAMETERS');
+    const dryRun = await call('scene.validateBatch', { operations: [
+      { operation: 'scene.setFloorVisibility', params: { visible: false } },
+    ] });
+    assert.equal(dryRun.result.valid, true);
+    assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: true });
     assert.equal((await call('scene.setFloor', { floor: { textureId: wood.id, tileSize: 0 } })).error.code,
       'INVALID_PARAMETERS');
     assert.equal((await call('scene.setFloor', { floor: { textureId: 'f'.repeat(64), tileSize: 2 } })).error.code,
@@ -915,6 +923,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('scene.setSky', { sky: panorama })).result, { sky: panorama });
     const floor = { textureId: wood.id, tileSize: 2.5 };
     assert.deepEqual((await call('scene.setFloor', { floor })).result, { floor });
+    assert.deepEqual((await call('scene.setFloorVisibility', { visible: false })).result, { visible: false });
     await call('scene.clear');
     await stopBridge();
     base = await startBridge(4096);
@@ -925,11 +934,17 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     try {
       const snapshot = JSON.parse((await once(viewer, 'message'))[0]);
       assert.deepEqual(snapshot.floor, floor);
+      assert.equal(snapshot.floorVisible, false);
+      assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: false });
       assert.deepEqual(snapshot.sky, panorama);
       assert.deepEqual((await call('scene.getSky')).result, { sky: panorama });
       const updated = once(viewer, 'message');
       assert.deepEqual((await call('scene.setFloor', { floor: null })).result, { floor: null });
       assert.deepEqual(JSON.parse((await updated)[0]), { type: 'scene.floor', floor: null });
+      assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: false });
+      const visibilityUpdated = once(viewer, 'message');
+      assert.deepEqual((await call('scene.setFloorVisibility', { visible: true })).result, { visible: true });
+      assert.deepEqual(JSON.parse((await visibilityUpdated)[0]), { type: 'scene.floorVisibility', visible: true });
       const skyUpdated = once(viewer, 'message');
       assert.deepEqual((await call('scene.setSky', { sky: null })).result, { sky: null });
       assert.deepEqual(JSON.parse((await skyUpdated)[0]), { type: 'scene.sky', sky: null });
@@ -1052,6 +1067,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       } },
       actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
     });
+    const { result: pressable } = await call('pressable.create', {
+      target: box.id, axis: [0, -5, 0], shape: { type: 'box', dimensions: [0.1, 0.1, 0.08] },
+      travel: 0.02, threshold: 0.015, returnSpeed: 0.1,
+    });
+    const { result: press } = await call('trigger.create', {
+      source: { type: 'pressable', event: 'press', pressable: pressable.id },
+      actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
+    });
     assert.ok(volume.id);
     assert.ok(trigger.id);
     assert.equal((await call('trigger.invoke', { id: trigger.id })).error.code, 'DISCONNECTED');
@@ -1059,7 +1082,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     base = await startBridge(4096);
     assert.deepEqual((await call('trigger.get', { id: trigger.id })).result, trigger);
     assert.deepEqual((await call('volume.get', { id: volume.id })).result, volume);
-    for (const file of ['controller-input', 'behavior-schema', 'behavior', 'detection']) {
+    assert.deepEqual((await call('pressable.list')).result, [pressable]);
+    assert.deepEqual((await call('trigger.get', { id: press.id })).result, press);
+    for (const file of ['controller-input', 'behavior-schema', 'behavior', 'detection', 'pressable']) {
       assert.equal((await fetch(base + '/' + file + '.js')).status, 200);
     }
 
@@ -1082,6 +1107,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     });
 
     const mesh = rendered.getObjectByProperty('isMesh', true);
+    assert.deepEqual((await call('pressable.inspect', { id: pressable.id })).result, {
+      id: pressable.id, enabled: true, contact: false, activated: false, depression: 0, lastCancellation: null,
+    });
     assert.equal((await call('trigger.invoke', { id: trigger.id })).result.completed, 1);
     assert.equal(mesh.visible, false);
     assert.equal((await call('scene.get', { id: box.id })).result.visible, true);
@@ -1116,6 +1144,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('trigger.get', { id: retained })).result.definition.actions, [showBox]);
     assert.equal((await call('trigger.invoke', { id: retained })).result.completed, 1);
 
+    await create('pressable.delete', { id: pressable.id });
+    assert.equal((await call('trigger.get', { id: press.id })).error.code, 'OBJECT_NOT_FOUND');
     await create('volume.delete', { id: volume.id });
     assert.equal((await call('trigger.inspect', { id: trigger.id })).error.code, 'OBJECT_NOT_FOUND');
     await stopBridge();

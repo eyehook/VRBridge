@@ -88,7 +88,7 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
   const unit = new Vector3(1, 1, 1);
   let timestamp = Date.now();
 
-  function record(entry, transform, tracked) {
+  function record(entry, transform, tracked, emulated = false) {
     position.copy(transform.position);
     orientation.copy(transform.orientation ?? transform.quaternion);
     if (tracked) {
@@ -98,6 +98,7 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
     entry.matrix.compose(position, orientation, unit);
     effectiveFrame(entry.matrix, 'yaw', entry.heading, entry.yawMatrix);
     entry.status = 'current';
+    entry.emulated = emulated;
     entry.sampledAt = timestamp;
   }
 
@@ -118,6 +119,22 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
 
   return {
     frames,
+    translate(delta, immersive) {
+      record(frames.get('player'), rig, false);
+      if (!immersive) {
+        record(frames.get('headset'), camera, false);
+        return;
+      }
+      for (const reference of ['headset', 'leftController', 'rightController']) {
+        const entry = frames.get(reference);
+        if (entry.status !== 'current') continue;
+        for (const matrix of [entry.matrix, entry.yawMatrix]) {
+          matrix.elements[12] += delta.x;
+          matrix.elements[13] += delta.y;
+          matrix.elements[14] += delta.z;
+        }
+      }
+    },
     update(frame, reference, viewer) {
       timestamp = Date.now();
       for (const entry of frames.values()) if (entry.status === 'current') entry.status = 'lastKnown';
@@ -129,7 +146,7 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
         const entry = frames.get(controllerReferences[input.handedness]);
         if (!entry || !input.gripSpace || entry.status === 'current') continue;
         const pose = frame.getPose(input.gripSpace, reference);
-        if (pose) record(entry, pose.transform, true);
+        if (pose) record(entry, pose.transform, true, pose.emulatedPosition);
       }
     },
   };

@@ -1,9 +1,10 @@
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { readTerrainGrid, terrainMetadata } from './terrain.js';
 import { createHeightfield } from '../client/heightfield.js';
-import { behaviorCollections, behaviorLiveOperations } from '../client/behavior-schema.js';
+import { behaviorCollections, behaviorLiveOperations, isPlayerAction } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
+import { validatePlayerAction } from '../client/player-motion.js';
 import { createTransformEvaluator } from '../client/animation.js';
 import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, restorePaths, saveAnimations, savePaths } from './animation.js';
 import { randomUUID } from 'node:crypto';
@@ -50,20 +51,22 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   const anchorExists = anchor => anchor.kind === 'reference' || objects.has(anchor.id);
   const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
   const trigger = new Map(behaviors.trigger);
+  const pressable = new Map([...behaviors.pressable].filter(([, { definition }]) => objects.has(definition.target)));
   function hasTarget({ type, target }) {
+    if (isPlayerAction(type)) return true;
     if (type.startsWith('animation.')) return tracks.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
     return objects.has(target);
   }
 
-  let changed = volume.size !== behaviors.volume.size;
+  let changed = volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
   let removed;
   do {
     removed = false;
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
-      const hasSource = source.type !== 'spatial' ||
-        (volume.has(source.volume) && anchorExists(source.target.anchor));
+      const hasSource = source.type === 'pressable' ? pressable.has(source.pressable)
+        : source.type !== 'spatial' || (volume.has(source.volume) && anchorExists(source.target.anchor));
       const remaining = actions.filter(hasTarget);
       if (!hasSource || !remaining.length) {
         trigger.delete(id);
@@ -76,14 +79,14 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
     // Removing a trigger can invalidate another trigger's action.
   } while (removed);
-  return changed ? { volume, trigger } : behaviors;
+  return changed ? { volume, trigger, pressable } : behaviors;
 }
 
 export function createSceneState(limits, {
   initial, save, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
   validationTracks,
 }) {
-  let { nextId, floor = null, sky = null, terrain = null } = initial;
+  let { nextId, floor = null, floorVisible = true, sky = null, terrain = null } = initial;
   let terrainSampler;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
   let collections = initial.collections ?? new Map();
@@ -106,13 +109,14 @@ export function createSceneState(limits, {
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
   const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
-  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map() });
+  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map(), pressable: new Map() });
   let behaviors = removeOrphanedBehaviors({
     volume: new Map((initial.behaviors?.volume ?? []).map(row => [row.id, row])),
     trigger: new Map((initial.behaviors?.trigger ?? []).map(row => [row.id, row])),
+    pressable: new Map((initial.behaviors?.pressable ?? []).map(row => [row.id, row])),
   }, objects, tracks);
-  const serializeBehaviors = ({ volume, trigger } = behaviors) => ({
-    volume: [...volume.values()], trigger: [...trigger.values()],
+  const serializeBehaviors = ({ volume, trigger, pressable } = behaviors) => ({
+    volume: [...volume.values()], trigger: [...trigger.values()], pressable: [...pressable.values()],
   });
   const particleSession = randomUUID();
   const particlePlayback = new Map();
@@ -136,7 +140,8 @@ export function createSceneState(limits, {
   const childrenOf = id => [...objects.values()].filter(child => groupParentId(child) === id);
   const noTracks = () => [];
   const world = (object, context, animated = true, entities = objects) =>
-    worldMatrix(object, entities, evaluator, animated ? tracksFor : noTracks, context.now, context.snapshot);
+    worldMatrix(object, entities, evaluator, animated ? tracksFor : noTracks, context.now,
+      animated || !context.snapshot ? context.snapshot : { ...context.snapshot, pressableOffsets: undefined });
   const frameFor = (parent, context) => parentMatrix(parent, id => world(lookup(id), context),
     id => lookup(id).pivot, context.snapshot);
 
@@ -154,7 +159,7 @@ export function createSceneState(limits, {
     return parent?.reference;
   }
 
-  async function evaluation(parents, signal, allowUnavailable = false) {
+  async function evaluation(parents, signal, allowUnavailable = false, withPressables = false) {
     const needsPose = parents.some(referenceParent);
     const needsYaw = parents.some(parent => {
       while (parent?.kind === 'group') {
@@ -163,12 +168,13 @@ export function createSceneState(limits, {
       }
       return false;
     });
-    if (needsPose || needsYaw) {
+    if (needsPose || needsYaw || withPressables) {
       const reply = await queryViewer(parentSnapshotOperation.name, {}, signal);
       if (reply.success && !invalid(reply.result, parentSnapshotOperation.response)) {
-        const { timestamp, animationTime, groupHeadings, ...poses } = reply.result;
+        const { timestamp, animationTime, groupHeadings, pressableOffsets = [], ...poses } = reply.result;
         return { now: animationTime,
-          snapshot: { ...poses, timestamp, groupHeadings: new Map(groupHeadings.map(({ id, angle }) => [id, angle])) } };
+          snapshot: { ...poses, timestamp, groupHeadings: new Map(groupHeadings.map(({ id, angle }) => [id, angle])),
+            pressableOffsets: withPressables ? new Map(pressableOffsets.map(({ id, offset }) => [id, offset])) : undefined } };
       }
       if (needsPose && !allowUnavailable) {
         throw new OperationError(reply.success ? 'INVALID_RESPONSE' : reply.error.code,
@@ -409,16 +415,18 @@ export function createSceneState(limits, {
       : hasDeletion ? removeOrphanedBehaviors(behaviors, nextObjects, nextTracks) : behaviors;
     const savedBehaviors = serializeBehaviors(nextBehaviors);
     const nextFloor = change?.type === 'scene.floor' ? change.floor : floor;
+    const nextFloorVisible = change?.type === 'scene.floorVisibility' ? change.visible : floorVisible;
     const nextSky = change?.type === 'scene.sky' ? change.sky : sky;
     const nextTerrain = change?.type === 'scene.terrain' ? change.terrain : terrain;
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, sky: nextSky, terrain: nextTerrain }, signal);
+      animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain }, signal);
     terrain = nextTerrain;
     if (change?.type === 'scene.terrain') {
       terrainAsset = change.terrainAsset;
       if (terrainSampler?.key !== terrainSamplerKey(terrain)) terrainSampler = undefined;
     }
     floor = nextFloor;
+    floorVisible = nextFloorVisible;
     sky = nextSky;
     const behaviorsChanged = nextBehaviors !== behaviors;
     behaviors = nextBehaviors;
@@ -452,14 +460,33 @@ export function createSceneState(limits, {
     }
     async function write(id, definition, signal) {
       if (definition && kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id);
+      if (definition && kind === 'pressable') {
+        lookup(definition.target);
+        for (const row of behaviors.pressable.values()) {
+          if (row.id !== id && row.definition.target === definition.target) {
+            throw new OperationError('INVALID_PARAMETERS', 'The target already has a pressable.');
+          }
+        }
+        const largest = Math.max(...definition.axis.map(Math.abs));
+        if (!largest || definition.threshold > definition.travel) {
+          throw new OperationError('INVALID_PARAMETERS', 'The axis must be nonzero and threshold must not exceed travel.');
+        }
+        const axis = definition.axis.map(value => value / largest);
+        const length = Math.hypot(...axis);
+        definition = { ...definition, axis: axis.map(value => value / length) };
+      }
       if (definition && kind === 'trigger') {
         const { source, actions } = definition;
         if (source.type === 'spatial') {
           if (!behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
           if (source.target.anchor.kind === 'entity') lookup(source.target.anchor.id);
         }
+        if (source.type === 'pressable' && !behaviors.pressable.has(source.pressable)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');
+        }
         for (const action of actions) {
-          if (action.type.startsWith('animation.')) {
+          if (isPlayerAction(action.type)) validatePlayerAction(action);
+          else if (action.type.startsWith('animation.')) {
             const track = tracks.get(action.target);
             if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
             if (action.type === 'animation.seek' && action.time > track.duration) {
@@ -478,7 +505,7 @@ export function createSceneState(limits, {
       const editedBehaviors = { ...behaviors, [kind]: next };
       const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
       const saved = serializeBehaviors(nextBehaviors);
-      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), paths: savePaths(paths), behaviors: saved, floor, sky, terrain }, signal);
+      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), paths: savePaths(paths), behaviors: saved, floor, floorVisible, sky, terrain }, signal);
       behaviors = nextBehaviors;
       publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
       return definition ? row : { id };
@@ -501,6 +528,7 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
+      if (definition === behaviorLiveOperations.execute) validatePlayerAction(params);
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
       return reply.result;
@@ -527,7 +555,17 @@ export function createSceneState(limits, {
       publish({ type: 'scene.playback', tracks: upsert.map(({ id, playback }) => ({ id, playback })) });
     },
     async transform(object, signal) {
-      const context = await evaluation([object.parent], signal, true);
+      let hasPressable = false;
+      if (behaviors.pressable.size) {
+        const targets = new Set([...behaviors.pressable.values()].map(row => row.definition.target));
+        for (let entry = object; entry; entry = objects.get(groupParentId(entry))) {
+          if (targets.has(entry.id)) {
+            hasPressable = true;
+            break;
+          }
+        }
+      }
+      const context = await evaluation([object.parent], signal, true, hasPressable);
       const { id, pivot = [0, 0, 0], position, rotation, scale } = object;
       const authored = { position, rotation, scale };
       const reference = referenceParent(object.parent);
@@ -536,8 +574,11 @@ export function createSceneState(limits, {
       if (tracking?.status === 'unavailable') return { id, pivot, authored, evaluated: null, world: null, tracking };
       const parentWorld = frameFor(object.parent, context);
       evaluator.evaluate(object, tracksFor(object.id), context.now, parentWorld);
+      const offset = context.snapshot?.pressableOffsets?.get(id);
       const evaluated = {
-        position: evaluator.position.toArray(), rotation: evaluator.rotation.toArray(),
+        position: offset ? evaluator.position.toArray().map((value, index) => value + offset[index])
+          : evaluator.position.toArray(),
+        rotation: evaluator.rotation.toArray(),
         scale: object.type === 'group' ? evaluator.scale.x : evaluator.scale.toArray(),
       };
       const describeWorld = animated => {
@@ -824,6 +865,14 @@ export function createSceneState(limits, {
     return { floor };
   });
 
+  registry.registerDefinition(definitions.getFloorVisibility, () => ({ visible: floorVisible }));
+  mutate(definitions.setFloorVisibility, async ({ visible }, signal) => {
+    if (visible !== floorVisible) {
+      await commit(objects, nextId, { type: 'scene.floorVisibility', visible }, signal);
+    }
+    return { visible: floorVisible };
+  });
+
   registry.registerDefinition(definitions.getSky, () => ({ sky }));
   mutate(definitions.setSky, async ({ sky: appearance }, signal) => {
     let next = appearance;
@@ -897,7 +946,7 @@ export function createSceneState(limits, {
     mutate(validateBatchOperation, ({ operations }, signal) => {
       const { tracks: draftTracks, ...draftInitial } = structuredClone({
         objects: [...objects.values()], nextId, collections, paths: savePaths(paths), tracks,
-        behaviors: serializeBehaviors(), floor, sky, terrain,
+        behaviors: serializeBehaviors(), floor, floorVisible, sky, terrain,
       });
       const draft = createSceneState(limits, {
         initial: draftInitial, validationTracks: draftTracks, terrainAsset, meshMetadata, meshBounds, textureMetadata,
@@ -916,7 +965,7 @@ export function createSceneState(limits, {
   return {
     operations,
     *snapshot() {
-      yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, sky, terrain, terrainAsset,
+      yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset,
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size ? animationPayload([...tracks.values()]) : {}) }];
       for (const [id, { rows }] of collections) {

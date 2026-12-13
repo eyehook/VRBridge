@@ -1,6 +1,7 @@
 import { inputModeOperations } from './api-schema.js';
 
 export function createControllerInput(registry, leaveAdmin, dispatch = () => {}) {
+  let adminEntries = 0;
   let mode = 'default';
   let previous = new Map();
 
@@ -10,6 +11,7 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
       mode = nextMode;
       previous = new Map();
       if (mode === 'default') leaveAdmin();
+      else adminEntries++;
     }
     return { mode };
   }
@@ -78,5 +80,5 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
     previous = new Map();
   }
 
-  return { sample, reset };
+  return { sample, reset, get adminEntries() { return adminEntries; } };
 }

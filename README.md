@@ -8,7 +8,7 @@ Install Node.js 22 or newer and run `npm ci` once. The launcher can also use the
 
 Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platform Tools on the Mac, and connect the headset with a USB data cable. Unlock the Quest and approve USB debugging. Run `./start.sh` or double-click `Start-VR.command`. Open the printed localhost URL in Quest Browser and choose **Enter VR**. ADB reverse forwards the port over USB, and browsers recognize localhost as a secure context for WebXR.
 
-Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The default floor grid marks one-meter squares. You can replace it with a solid color or a repeating texture using the [floor appearance API](API.md#flat-floor-appearance). The [sky appearance API](API.md#sky-appearance) sets the horizon and overhead colors or an uploaded 360° panorama.
+Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The default floor grid marks one-meter squares. You can hide it, use a solid color, or add a repeating texture with the [floor appearance API](API.md#flat-floor-appearance). The [sky appearance API](API.md#sky-appearance) sets the horizon and overhead colors or an uploaded 360° panorama.
 
 Each VR session starts in **Default**, with right **A** and **B** available for scene bindings. Ask Codex “Switch to Admin mode” to use the built-in controller tools or “Switch to Default mode” to return. Returning to Default closes settings and cancels any unfinished mark, preserving the last confirmed mark.
 
@@ -41,6 +41,10 @@ Reload the page to pick up browser file changes. Restart the bridge after changi
 Upload and select a [heightmap](API.md#heightmap-terrain) to replace the flat floor. The viewer uses the saved floor color or texture, and thumbstick movement follows the terrain. The seated offset adds height above the local surface.
 
 ## Interactive scenes
+
+In Default mode, push a pressable with either tracked hand pill. Ask Codex to attach a pressable to a cap or group and bind actions to contact, press, release, or cancellation. See the [physical pressables guide](API.md#physical-pressables) and [three-button panel](examples/pressable-panel.json).
+
+Ask Codex to teleport the player or bind a 3D ride to a scene trigger. Rides can change elevation and use speed profiles or timed stops while preserving the headset’s tracked orientation. See [moving the player](API.md#moving-the-player).
 
 Ask Codex to add a scene trigger, such as opening a door when the player enters a volume or turning an emitter on while a controller button is held. Trigger definitions are saved automatically. Effects run in the viewer and reset when the scene reloads. See [scene triggers and actions](API.md#scene-triggers-and-actions).
 

@@ -1,7 +1,9 @@
 import { CapsuleGeometry, Mesh, MeshStandardMaterial } from 'three';
 
+export const handPill = Object.freeze({ radius: 0.025, segmentLength: 0.07 });
+
 export function createHandMarkers(rig) {
-  const geometry = new CapsuleGeometry(0.025, 0.07, 6, 12);
+  const geometry = new CapsuleGeometry(handPill.radius, handPill.segmentLength, 6, 12);
   geometry.rotateX(Math.PI / 2);
   const material = new MeshStandardMaterial({ color: '#777777', roughness: 0.8 });
   const markers = new Map(['left', 'right'].map(side => {

@@ -10,6 +10,8 @@ function stick(x, y = 0) {
   return magnitude > deadZone ? (Math.min(1, magnitude) - deadZone) / ((1 - deadZone) * magnitude) : 0;
 }
 
+export const hasWalkingInput = (x, y) => Math.hypot(x, y) > deadZone;
+
 export function createLocomotion(rig) {
   const pivot = new Vector3();
   const rotated = new Vector3();

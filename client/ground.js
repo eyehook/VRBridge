@@ -13,6 +13,9 @@ export function createGround(scene, textures) {
   ground.add(floor, grid);
   scene.add(ground);
 
+  let visible = true;
+  let terrainActive = false;
+  const updateVisibility = () => { ground.visible = visible && !terrainActive; };
   let textureAsset;
   let textureId;
   let tileSize;
@@ -26,7 +29,14 @@ export function createGround(scene, textures) {
 
   return {
     material,
-    setVisible(visible) { ground.visible = visible; },
+    setVisible(value) {
+      visible = value;
+      updateVisibility();
+    },
+    setTerrainActive(value) {
+      terrainActive = value;
+      updateVisibility();
+    },
     recenter(x, z) {
       const nextX = Math.round(x);
       const nextZ = Math.round(z);

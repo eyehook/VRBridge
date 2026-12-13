@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { Scene, Vector3 } from 'three';
+import { createRegistry } from '../client/operations.js';
+import { createSceneRenderer } from '../client/scene.js';
+import { createParentTracking } from '../client/tracking.js';
+import { createSceneState } from '../server/scene.js';
+
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} ≠ ${expected}`);
+const close = (actual, expected) => actual.forEach((value, index) => near(value, expected[index]));
+
+async function fixture(initial = { objects: [], nextId: 0 }) {
+  const scene = new Scene();
+  const registry = createRegistry();
+  const tracking = createParentTracking(registry, new Scene(), new Scene(), () => render.parentFrameSnapshot());
+  let handReads = 0;
+  const references = {
+    get(reference) {
+      if (reference.endsWith('Controller')) handReads++;
+      return tracking.frames.get(reference);
+    },
+  };
+  const render = createSceneRenderer(scene, references);
+  render.registerBehaviors(registry);
+  tracking.update();
+  let rendered;
+  let saved;
+  let time = performance.now();
+  const state = createSceneState({ maxObjects: 32, maxDimension: 1000, maxScale: 1000 }, {
+    initial, save: async value => { saved = structuredClone(value); },
+    publish: change => { rendered = render(change); },
+    queryViewer: (operation, params) => registry.dispatch({ operation, params }),
+  });
+  for (const message of state.snapshot()) await render(...message);
+  async function call(operation, params = {}) {
+    const result = await state.execute(operation, params);
+    await rendered;
+    return result;
+  }
+  async function run(operation, params) {
+    const reply = await call(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  function hand(side, position) {
+    const frame = tracking.frames.get(side + 'Controller');
+    frame.status = position ? 'current' : 'lastKnown';
+    if (position) frame.matrix.identity().setPosition(...position);
+  }
+  return {
+    scene, call, run, hand,
+    tick(seconds = 0.016, suspension) {
+      handReads = 0;
+      render.tick(time += seconds * 1000, [], suspension);
+      return handReads;
+    },
+    saved: () => saved,
+  };
+}
+
+const makeDefinition = target => ({
+  target, axis: [0, 0, 3], shape: { type: 'box', dimensions: [0.2, 0.2, 0.1] },
+  travel: 0.02, threshold: 0.015, returnSpeed: 0.1, debug: true,
+});
+
+test('pressables follow the capsule surface, reject side and rear entrances and cancel interrupted contact', async () => {
+  const { run, hand, tick, scene } = await fixture();
+  const cap = await run('scene.create', { type: 'box', name: 'cap', position: [0, 0, 0] });
+  const { id, definition } = await run('pressable.create', makeDefinition(cap.id));
+  const events = new Map();
+  for (const event of ['contact', 'press', 'release', 'cancel']) {
+    const light = await run('scene.create', { type: 'box', name: event, visible: false });
+    await run('trigger.create', { source: { type: 'pressable', pressable: id, event },
+      actions: [{ type: 'entity.setVisible', target: light.id, value: true }] });
+    events.set(event, scene.getObjectByName(event));
+  }
+  const inspect = () => run('pressable.inspect', { id });
+  const seen = () => [...events].filter(([, mesh]) => mesh.visible).map(([event]) => event);
+  const clear = () => { for (const mesh of events.values()) mesh.visible = false; };
+  const left = (z, x = 0) => { hand('left', [x, 0, z]); tick(); };
+  const capMesh = scene.getObjectByName('cap');
+
+  // Already inside on first sample, rear entry, and a lateral entry.
+  left(-0.085);
+  left(0.2);
+  left(-0.085);
+  left(-0.085, 0.3);
+  left(-0.085);
+  assert.deepEqual(seen(), []);
+  near(capMesh.position.z, 0);
+
+  // Capsule reaches the front plane at grip Z = -0.11.
+  left(-0.13);
+  left(-0.11);
+  left(-0.103);
+  assert.deepEqual(seen(), ['contact']);
+  near((await inspect()).depression, 0.007);
+  near(capMesh.position.z, 0.007);
+  near((await run('scene.getTransform', { id: cap.id })).world.evaluated.position[2], 0.007);
+  assert.deepEqual((await run('scene.get', { id: cap.id })).position, [0, 0, 0]);
+  const outline = scene.children.find(child => child.isLineSegments);
+  near(new Vector3().setFromMatrixPosition(outline.matrix).z, 0);
+  left(-0.14);
+  assert.deepEqual(seen(), ['contact', 'release']);
+  tick(0.1);
+  near(capMesh.position.z, 0);
+
+  clear();
+  left(-0.07);
+  assert.deepEqual(seen(), ['contact', 'press']);
+  near(capMesh.position.z, 0.02);
+  clear();
+  left(-0.098);
+  left(-0.07);
+  assert.deepEqual(seen(), []);
+  hand('right', [0, 0, -0.13]);
+  tick();
+  hand('right', [0, 0, -0.09]);
+  tick();
+  hand('left', null);
+  tick();
+  assert.equal((await inspect()).contact, true);
+  assert.deepEqual(seen(), []);
+  hand('right', null);
+  tick();
+  assert.deepEqual(seen(), ['cancel']);
+  assert.equal((await inspect()).lastCancellation, 'trackingLost');
+
+  clear();
+  left(-0.07);
+  assert.deepEqual(seen(), []);
+  left(-0.13);
+  left(-0.07);
+  tick(0.25, 'admin');
+  assert.deepEqual(seen(), ['contact', 'press', 'cancel']);
+  near(capMesh.position.z, 0);
+  assert.equal((await inspect()).lastCancellation, 'admin');
+  clear();
+  tick();
+  assert.deepEqual(seen(), []);
+  left(-0.13);
+  left(-0.07);
+  clear();
+  await run('pressable.update', { id, definition: { ...definition, enabled: false } });
+  tick(0.25);
+  assert.deepEqual(seen(), ['cancel']);
+  assert.equal((await inspect()).lastCancellation, 'disabled');
+  near(capMesh.position.z, 0);
+  await run('pressable.update', { id, definition });
+  clear();
+  left(-0.07);
+  assert.deepEqual(seen(), []);
+  await run('pressable.delete', { id });
+  assert.deepEqual(await run('trigger.list'), []);
+  assert.equal(outline.parent, null);
+});
+
+test('an animated mount and a pressable group compose with descendants and restore at rest', async () => {
+  const { run, call, hand, tick, scene, saved } = await fixture();
+  const cap = await run('scene.create', { type: 'box', name: 'cap', position: [0, 0, 0] });
+  const mover = await run('group.create', { label: 'Cap assembly', children: [cap.id] });
+  const rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
+  const mount = await run('group.create', {
+    label: 'Animated mount', children: [mover.id], position: [1, 2, 3], rotation, scale: 2,
+  });
+  const definition = makeDefinition(mover.id);
+  for (const invalid of [{ axis: [0, 0, 0] }, { threshold: 0.03 }]) {
+    assert.equal((await call('pressable.create', { ...definition, ...invalid })).error.code, 'INVALID_PARAMETERS');
+  }
+  const pressable = await run('pressable.create', definition);
+  assert.deepEqual(pressable.definition.axis, [0, 0, 1]);
+  assert.equal((await call('pressable.create', definition)).error.code, 'INVALID_PARAMETERS');
+  const track = await run('animation.create', {
+    targetId: mount.id, property: 'position',
+    keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [0, 1, 0] }],
+  });
+  await run('animation.seek', { id: track.id, time: 1 });
+  const capTravel = await run('animation.create', {
+    targetId: mover.id, property: 'position',
+    keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [0, 0.05, 0] }],
+  });
+  await run('animation.seek', { id: capTravel.id, time: 1 });
+  const binding = await run('trigger.create', { source: { type: 'pressable', pressable: pressable.id, event: 'press' },
+    actions: [{ type: 'entity.setVisible', target: cap.id, value: false }] });
+  const mesh = scene.getObjectByName('cap');
+  const axis = new Vector3(0, 0, 1).transformDirection(mesh.parent.matrixWorld);
+  const rest = mesh.getWorldPosition(new Vector3());
+  hand('left', rest.clone().addScaledVector(axis, -0.2).toArray());
+  tick();
+  hand('left', rest.clone().addScaledVector(axis, -0.08).toArray());
+  tick();
+  near((await run('pressable.inspect', { id: pressable.id })).depression, 0.02);
+  const depressed = rest.clone().addScaledVector(axis, 0.02).toArray();
+  close(mesh.getWorldPosition(new Vector3()).toArray(), depressed);
+  close((await run('scene.getTransform', { id: cap.id })).world.evaluated.position, depressed);
+  assert.equal(mesh.visible, false);
+
+  const persisted = saved();
+  assert.deepEqual(persisted.behaviors.pressable, [pressable]);
+  assert.deepEqual(persisted.behaviors.trigger, [binding]);
+  const restart = await fixture(persisted);
+  assert.deepEqual(await restart.run('pressable.list'), [pressable]);
+  near((await restart.run('pressable.inspect', { id: pressable.id })).depression, 0);
+  assert.equal(restart.scene.getObjectByName('cap').visible, true);
+  await restart.run('group.ungroup', { group: mover.id });
+  assert.deepEqual(await restart.run('pressable.list'), []);
+  assert.deepEqual(await restart.run('trigger.list'), []);
+});
+
+test('the three-button panel example validates without editing the current scene', async () => {
+  const { run } = await fixture();
+  const { operation, params } = JSON.parse(await readFile(new URL('../examples/pressable-panel.json', import.meta.url)));
+  const reply = await run(operation, params);
+  assert.equal(reply.valid, true, JSON.stringify(reply.results.filter(result => !result.success)));
+  assert.deepEqual(await run('scene.list'), []);
+  assert.deepEqual(await run('pressable.list'), []);
+});
+
+test('only enabled pressables sample hands amid unrelated geometry', async () => {
+  const { run, tick } = await fixture();
+  for (let index = 0; index < 24; index++) await run('scene.create', { type: 'box' });
+  const cap = await run('scene.create', { type: 'box' });
+  const active = await run('pressable.create', makeDefinition(cap.id));
+  const spare = await run('scene.create', { type: 'box' });
+  await run('pressable.create', { ...makeDefinition(spare.id), enabled: false });
+  assert.equal(tick(), 2);
+  await run('pressable.update', { id: active.id, definition: { ...active.definition, enabled: false } });
+  assert.equal(tick(), 0);
+});

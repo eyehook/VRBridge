@@ -1,5 +1,5 @@
 import { object } from './operations.js';
-import { tuple } from './api-schema.js';
+import { pathMotion, tuple, worldPath, worldPosition } from './api-schema.js';
 import { parentReferences } from './parenting.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
@@ -23,10 +23,19 @@ const source = choices(
     hand: { enum: ['left', 'right'] }, event: { enum: ['press', 'release'] },
     button: { enum: ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'] },
   }),
+  tagged('type', 'pressable', { pressable: id, event: { enum: ['contact', 'press', 'release', 'cancel'] } }),
   tagged('type', 'manual'),
 );
 
+export const isPlayerAction = type => type.startsWith('player.');
+
 export const actionSchema = choices(
+  { ...tagged('type', 'player.teleport', { position: worldPosition }),
+    description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
+  { ...tagged('type', 'player.followPath', { path: worldPath, motion: pathMotion }),
+    description: 'Move the player rig through an inline world path once using the given motion profile.' },
+  { ...tagged('type', 'player.stop'),
+    description: 'End an active ride at the current position.' },
   ...['animation.play', 'animation.pause', 'animation.resume', 'particles.play', 'particles.pause',
     'particles.resume', 'particles.reset'].map(type => tagged('type', type, { target: id })),
   tagged('type', 'animation.seek', { target: id, time }),
@@ -35,6 +44,19 @@ export const actionSchema = choices(
 );
 
 const volume = object({ anchor, shape, debug: boolean }, ['anchor', 'shape']);
+const description = (schema, text) => ({ ...schema, description: text });
+const enabled = description(boolean, 'Defaults to true.');
+const pressable = object({
+  name: id, target: description(id, 'ID of a managed entity or group. One pressable per target.'),
+  enabled, debug: description(boolean, 'Show the resting contact box. Defaults to false.'),
+  shape: description(tagged('type', 'box', { dimensions: tuple(3, positive) }),
+    'Local width, height, and depth. The box positive Z axis follows the depression axis.'),
+  offset: description(tuple(3), 'Local box center relative to the target pivot. Defaults to [0,0,0].'),
+  axis: description(tuple(3), 'Nonzero local depression direction, normalized on save.'),
+  travel: description(positive, 'Maximum depression in world meters.'),
+  threshold: description(positive, 'Activation in world meters, at or below travel.'),
+  returnSpeed: description(positive, 'Return speed in world meters per second.'),
+}, ['target', 'shape', 'axis', 'travel', 'threshold', 'returnSpeed']);
 const trigger = object({
   name: id, source, actions: { ...list(actionSchema, 32), minItems: 1 },
   enabled: boolean, once: boolean, cooldown: time,
@@ -42,7 +64,7 @@ const trigger = object({
 
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 const byId = object({ id }, ['id']);
-export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger }).map(([kind, definition]) => {
+export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable }).map(([kind, definition]) => {
   const saved = object({ id, definition }, ['id', 'definition']);
   return [kind, {
     saved, list: list(saved),
@@ -60,5 +82,9 @@ export const behaviorLiveOperations = {
   invoke: operation('trigger.invoke', 'Fire an enabled trigger in the viewer, subject to one-shot and cooldown rules.', byId, runtime),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, runtime),
   inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement and last action outcomes.', byId, runtime),
+  inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,
+    object({ id, enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
+      lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },
+    ['id', 'enabled', 'contact', 'activated', 'depression', 'lastCancellation'])),
   execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, runtime),
 };
