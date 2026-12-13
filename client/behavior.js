@@ -126,7 +126,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   }
 
   function executeBatch(actions, match, streams) {
-    const last = { completed: 0, actionMs: performance.now() };
+    const last = { completed: 0, remaining: 0, actionMs: performance.now() };
     const time = now();
     for (const [index, definition] of actions.entries()) {
       try {
@@ -135,7 +135,8 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
         execute(resolved, last.actionMs, time, match);
         last.completed++;
       } catch (error) {
-        last.error = { index: last.completed, message: error.message };
+        last.error = { index, code: error instanceof OperationError ? error.code : 'EXECUTION_FAILED', message: error.message };
+        last.remaining = actions.length - index - 1;
         break;
       }
     }
@@ -237,13 +238,17 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
     motions.register(registry);
     registry.registerDefinition(behaviorLiveOperations.spatialQuery, queries.query);
-    registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => {
+    function run(actions, single = false) {
       actions.forEach(validateRandomAction);
       const streams = randomActions(actions);
-      const result = executeBatch(actions, undefined, streams);
+      const batch = executeBatch(actions, undefined, streams);
+      if (single && batch.error) throw new OperationError(batch.error.code, batch.error.message);
       const random = inspectRandom(streams);
+      const result = single ? { applied: true } : batch;
       return random.length ? { ...result, random } : result;
-    });
+    }
+    registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => run(actions));
+    registry.registerDefinition(action, definition => run([definition], true));
     registry.registerDefinition(behaviorLiveOperations.inspectState, state.inspect);
     registry.registerDefinition(behaviorLiveOperations.inspectAllState, state.inspectAll);
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
@@ -267,13 +272,6 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       const random = inspectRandom(streams);
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
         ...(random.length ? { random } : {}) };
-    });
-    registry.registerDefinition(action, definition => {
-      validateRandomAction(definition);
-      const streams = randomActions([definition]);
-      execute(streams[0]?.resolve() ?? definition, undefined, now());
-      const random = inspectRandom(streams);
-      return random.length ? { applied: true, random } : { applied: true };
     });
   }
 

@@ -57,7 +57,7 @@ Use `player.teleport` in an action list for an absolute world rig position. Use 
 
 ## Physical pressables
 
-Use `pressable.create` to make an existing entity or group move along a local axis under either tracked hand pill in Default mode. Set a local box and offset in the resting frame, and use world meters for travel and activation threshold. Specify return speed in world meters per second. Use `debug:true` to see the box. Enable or disable by replacing the definition through `pressable.update`.
+Use `pressable.create` to make an existing entity or group move along a local axis under either tracked hand pill in Default mode. Set a local box and offset in the resting frame, and use world meters for travel and activation threshold. Specify return speed in world meters per second. Use `debug:true` to see the box. Enable or disable by replacing the definition through `pressable.replace`.
 
 Bind `contact`, `press`, `release`, and `cancel` through `trigger.create` with `{"type":"pressable","pressable":"<ID>","event":"press"}` as the source. Bind cleanup for a held effect to both `release` and `cancel`. Use `pressable.inspect` for runtime contact, depression, activation, and cancellation. See the [physical pressables guide](API.md#physical-pressables) and [three-button panel](examples/pressable-panel.json).
 
@@ -65,7 +65,7 @@ Bind `contact`, `press`, `release`, and `cancel` through `trigger.create` with `
 
 Use a group when several entities form one assembly that should move, rotate, scale, or animate together. For example, group a windmill's tower and rotor, then put the blades in a nested rotor group so the rotor can spin independently while the windmill moves. Use an instance collection for repeated copies of the same mesh and material. Include the collection in a group when it is part of a larger assembly.
 
-Give each group a unique, descriptive label. Use `group.create` with the root entities' IDs or group labels in `children`, and verify membership with `group.get`. Let the pivot default to the center of the assembly's bounds unless it needs a specific point, such as a rotor axle. Set the world location of that pivot with `position` when creating the group.
+Give each group a unique, descriptive label. Use `group.create` with the root entities' IDs or group labels in `children`, and verify membership with `group.get` using `{"id":"<group ID or label>"}`. Let the pivot default to the center of the assembly's bounds unless it needs a specific point, such as a rotor axle. Set the world location of that pivot with `position` when creating the group.
 
 Use `parent.add` for root entities and `parent.remove` to detach a direct child to the root before adding it elsewhere. Supply `parent: { "kind": "group", "id": "<group ID or label>" }` for a group or `parent: { "kind": "reference", "reference": "player" }` for a player reference. Both preserve the child's current world pivot by default. Use `localTransform` on `parent.add` to set an explicit offset. Use a single positive number for group scale and for group scale keyframe values. Use `group.ungroup` when the children should remain, and `group.delete` only when the group and all descendants should be removed. See [object grouping](API.md#object-grouping) for the API and transform rules.
 

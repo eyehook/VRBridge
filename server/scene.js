@@ -1,6 +1,6 @@
 import { validateRandomAction } from '../client/random-expression.js';
 import { defaultLocomotion } from '../client/api-schema.js';
-import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, stateLiveOperations, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
+import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
@@ -172,8 +172,18 @@ export function createSceneState(limits, {
   const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
   const behaviorKinds = [...Object.keys(behaviorCollections), 'state'];
   const emptyBehaviors = () => Object.fromEntries(behaviorKinds.map(kind => [kind, new Map()]));
-  let behaviors = removeOrphanedBehaviors(Object.fromEntries(behaviorKinds.map(kind =>
-    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [row.id, row]))])), objects, tracks);
+  let behaviors = Object.fromEntries(behaviorKinds.map(kind =>
+    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [row.id, row]))]));
+  for (const kind of Object.keys(behaviorCollections)) {
+    for (const [id, row] of behaviors[kind]) {
+      try {
+        const definition = validateBehavior(kind, id, row.definition);
+        if (definition !== row.definition) behaviors[kind].set(id, { id, definition });
+      } catch (error) {
+        throw new Error(`Invalid saved ${kind} ${id}: ${error.message}`, { cause: error });
+      }
+    }
+  }
   const serializeBehaviors = (definitions = behaviors) => Object.fromEntries(
     behaviorKinds.map(kind => [kind, [...definitions[kind].values()]]));
   const particleSession = randomUUID();
@@ -333,7 +343,7 @@ export function createSceneState(limits, {
     return data;
   });
 
-  registry.registerDefinition(definitions.getGroup, ({ group: value }) => {
+  registry.registerDefinition(definitions.getGroup, ({ id: value }) => {
     const group = groupReference(value);
     return { group, children: childrenOf(group.id).map(child => child.id) };
   });
@@ -382,13 +392,13 @@ export function createSceneState(limits, {
     return updated;
   });
 
-  mutate(definitions.ungroup, async ({ group: value }, signal) => {
+  mutate(definitions.ungroup, async ({ id: value }, signal) => {
     const group = groupReference(value);
     const children = await detach(childrenOf(group.id), group, signal);
     return { id: group.id, children: children.map(child => child.id) };
   });
 
-  mutate(definitions.deleteGroup, async ({ group: value }, signal) => {
+  mutate(definitions.deleteGroup, async ({ id: value }, signal) => {
     const group = groupReference(value);
     const next = new Map(objects);
     const deleted = [group.id];
@@ -415,7 +425,7 @@ export function createSceneState(limits, {
 
   function lookupExplicitCollection(id) {
     const collection = lookupCollection(id);
-    if (collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'Change generated instances with scatter.update.');
+    if (collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'Change generated instances with scatter.replace.');
     return collection;
   }
 
@@ -554,6 +564,115 @@ export function createSceneState(limits, {
   registry.registerDefinition(stateOps.list, () => [...behaviors.state.values()].map(({ id, definition }) =>
     ({ key: id, initial: definition.initial })));
 
+  // Restoration and dry runs use the same resolved relationships as live edits.
+  function validateBehavior(kind, id, definition, availableTracks = tracks) {
+    if (kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id);
+    if (kind === 'motion') {
+      lookup(definition.target);
+      for (const row of behaviors.motion.values()) {
+        if (row.id !== id && row.definition.target === definition.target) {
+          throw new OperationError('INVALID_PARAMETERS', 'Only one motion can drive each entity.');
+        }
+      }
+    }
+    if (kind === 'pressable') {
+      lookup(definition.target);
+      for (const row of behaviors.pressable.values()) {
+        if (row.id !== id && row.definition.target === definition.target) {
+          throw new OperationError('INVALID_PARAMETERS', 'The target already has a pressable.');
+        }
+      }
+      const largest = Math.max(...definition.axis.map(Math.abs));
+      if (!largest || definition.threshold > definition.travel) {
+        throw new OperationError('INVALID_PARAMETERS', 'The axis must be nonzero and threshold must not exceed travel.');
+      }
+      const axis = definition.axis.map(value => value / largest);
+      const length = Math.hypot(...axis);
+      definition = { ...definition, axis: axis.map(value => value / length) };
+    }
+    if (kind === 'control') {
+      const { min, max, initial, inputs, tracks: ids, playerPosition } = definition;
+      if (min >= max || initial < min || initial > max ||
+          new Set(ids).size !== ids.length || !uniqueControlInputs(inputs)) {
+        throw new OperationError('INVALID_PARAMETERS', 'Use ordered bounds, an in-range initial value and unique inputs and tracks.');
+      }
+      if (!ids.length && !playerPosition) {
+        throw new OperationError('INVALID_PARAMETERS', 'Bind at least one animation track or the player position.');
+      }
+      for (const input of inputs) {
+        if (!input.thumbstick && !behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
+      }
+      for (const key of ids) {
+        const track = availableTracks.get(key);
+        if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown control track.');
+        if (track.syncId || track.loop !== 'once' || track.duration == null) {
+          throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks with a finite duration.');
+        }
+      }
+      for (const row of behaviors.control.values()) {
+        if (row.id === id) continue;
+        if (playerPosition && row.definition.playerPosition) {
+          throw new OperationError('INVALID_PARAMETERS', 'The player position can belong to only one control.');
+        }
+        if (row.definition.tracks.some(key => ids.includes(key))) {
+          throw new OperationError('INVALID_PARAMETERS', 'A track can belong to only one control.');
+        }
+      }
+    }
+    if (kind === 'trigger') {
+      const { source, actions } = definition;
+      validateStateThreshold(source, behaviors.state);
+      const issue = matchedTargetIssue(definition);
+      if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
+      if (source.type === 'spatial' || source.type === 'collision') {
+        if (source.type === 'collision' && !behaviors.motion.has(source.motion)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown source motion.');
+        }
+        if (source.type === 'spatial' && !behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
+        for (const { anchor } of spatialTargets(source)) {
+          if (anchor.kind === 'entity') lookup(anchor.id);
+        }
+      }
+      if (source.type === 'pressable' && !behaviors.pressable.has(source.pressable)) {
+        throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');
+      }
+      if (source.type === 'timer' && source.scope !== 'temporary' && !behaviors.timer.has(source.timer)) {
+        throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
+      }
+      if (source.type === 'animation' && !availableTracks.has(source.animation)) {
+        throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown source animation.');
+      }
+      for (const action of actions) {
+        validateRandomAction(action);
+        if (usesMatchedTarget(action)) continue;
+        if (isPlayerAction(action.type)) validatePlayerAction(action);
+        else if (isStateAction(action.type)) validateStateAction(action, behaviors.state);
+        else if (isTimerAction(action.type)) {
+          if (targetsSavedTimer(action) && !behaviors.timer.has(action.target)) {
+            throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
+          }
+        }
+        else if (action.type.startsWith('motion.')) {
+          if (!behaviors.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
+        }
+        else if (action.type.startsWith('animation.')) {
+          const track = availableTracks.get(action.target);
+          if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
+          if (action.type === 'animation.seek' &&
+              (action.time?.ref === 'random' ? (action.time.range?.[1] ?? 1) : action.time) > (track.duration ?? Infinity)) {
+            throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
+          }
+        } else if (action.type.startsWith('particles.')) emitter(action.target);
+        else if (action.type === 'trigger.setEnabled') {
+          if (action.target !== id && !behaviors.trigger.has(action.target)) {
+            throw new OperationError('OBJECT_NOT_FOUND', 'Unknown trigger ID.');
+          }
+        } else lookup(action.target);
+      }
+    }
+    return definition;
+  }
+
   for (const [kind, { operations: definitions }] of Object.entries(behaviorCollections)) {
     operations.push(...Object.values(definitions));
     function find(id) {
@@ -562,107 +681,7 @@ export function createSceneState(limits, {
       return row;
     }
     async function write(id, definition, signal) {
-      if (definition && kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id);
-      if (definition && kind === 'motion') {
-        lookup(definition.target);
-        for (const row of behaviors.motion.values()) {
-          if (row.id !== id && row.definition.target === definition.target) {
-            throw new OperationError('INVALID_PARAMETERS', 'Only one motion can drive each entity.');
-          }
-        }
-      }
-      if (definition && kind === 'pressable') {
-        lookup(definition.target);
-        for (const row of behaviors.pressable.values()) {
-          if (row.id !== id && row.definition.target === definition.target) {
-            throw new OperationError('INVALID_PARAMETERS', 'The target already has a pressable.');
-          }
-        }
-        const largest = Math.max(...definition.axis.map(Math.abs));
-        if (!largest || definition.threshold > definition.travel) {
-          throw new OperationError('INVALID_PARAMETERS', 'The axis must be nonzero and threshold must not exceed travel.');
-        }
-        const axis = definition.axis.map(value => value / largest);
-        const length = Math.hypot(...axis);
-        definition = { ...definition, axis: axis.map(value => value / length) };
-      }
-      if (definition && kind === 'control') {
-        const { min, max, initial, inputs, tracks: ids, playerPosition } = definition;
-        if (min >= max || initial < min || initial > max ||
-            new Set(ids).size !== ids.length || !uniqueControlInputs(inputs)) {
-          throw new OperationError('INVALID_PARAMETERS', 'Use ordered bounds, an in-range initial value and unique inputs and tracks.');
-        }
-        if (!ids.length && !playerPosition) {
-          throw new OperationError('INVALID_PARAMETERS', 'Bind at least one animation track or the player position.');
-        }
-        for (const input of inputs) {
-          if (!input.thumbstick && !behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
-        }
-        for (const key of ids) {
-          const track = tracks.get(key);
-          if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown control track.');
-          if (track.syncId || track.loop !== 'once' || track.duration == null) {
-            throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks with a finite duration.');
-          }
-        }
-        for (const row of behaviors.control.values()) {
-          if (row.id === id) continue;
-          if (playerPosition && row.definition.playerPosition) {
-            throw new OperationError('INVALID_PARAMETERS', 'The player position can belong to only one control.');
-          }
-          if (row.definition.tracks.some(key => ids.includes(key))) {
-            throw new OperationError('INVALID_PARAMETERS', 'A track can belong to only one control.');
-          }
-        }
-      }
-      if (definition && kind === 'trigger') {
-        const { source, actions } = definition;
-        validateStateThreshold(source, behaviors.state);
-        const issue = matchedTargetIssue(definition);
-        if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
-        if (source.type === 'spatial' || source.type === 'collision') {
-          if (source.type === 'collision' && !behaviors.motion.has(source.motion)) {
-            throw new OperationError('OBJECT_NOT_FOUND', 'Unknown source motion.');
-          }
-          if (source.type === 'spatial' && !behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
-          for (const { anchor } of spatialTargets(source)) {
-            if (anchor.kind === 'entity') lookup(anchor.id);
-          }
-        }
-        if (source.type === 'pressable' && !behaviors.pressable.has(source.pressable)) {
-          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');
-        }
-        if (source.type === 'timer' && source.scope !== 'temporary' && !behaviors.timer.has(source.timer)) {
-          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
-        }
-        if (source.type === 'animation' && !tracks.has(source.animation)) {
-          throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown source animation.');
-        }
-        for (const action of actions) {
-          validateRandomAction(action);
-          if (usesMatchedTarget(action)) continue;
-          if (isPlayerAction(action.type)) validatePlayerAction(action);
-          else if (isStateAction(action.type)) validateStateAction(action, behaviors.state);
-          else if (isTimerAction(action.type)) {
-            if (targetsSavedTimer(action) && !behaviors.timer.has(action.target)) {
-              throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
-            }
-          }
-          else if (action.type.startsWith('motion.')) {
-            if (!behaviors.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
-          }
-          else if (action.type.startsWith('animation.')) {
-            const track = tracks.get(action.target);
-            if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
-            if (action.type === 'animation.seek' && action.time > (track.duration ?? Infinity)) {
-              throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
-            }
-          } else if (action.type.startsWith('particles.')) emitter(action.target);
-          else if (action.type === 'trigger.setEnabled') {
-            if (action.target !== id) find(action.target);
-          } else lookup(action.target);
-        }
-      }
+      if (definition) definition = validateBehavior(kind, id, definition);
       const row = { id, definition };
       const next = new Map(behaviors[kind]);
       if (definition) next.set(id, row);
@@ -679,7 +698,7 @@ export function createSceneState(limits, {
       if (behaviors[kind].size >= behaviorCollections[kind].list.maxItems) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
       return write(`${kind}-${randomUUID()}`, definition, signal);
     });
-    mutate(definitions.update, ({ id, definition }, signal) => {
+    mutate(definitions.replace, ({ id, definition }, signal) => {
       find(id);
       return write(id, definition, signal);
     });
@@ -701,8 +720,7 @@ export function createSceneState(limits, {
       }
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
-      if ((definition === behaviorLiveOperations.spatialQuery || definition === behaviorLiveOperations.inspectMotion || definition === stateLiveOperations.inspectState || definition === stateLiveOperations.inspectAllState) &&
-          invalid(reply.result, definition.response)) {
+      if (invalid(reply.result, definition.response, 'result')) {
         throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid runtime state.');
       }
       return reply.result;
@@ -723,6 +741,13 @@ export function createSceneState(limits, {
       for (const { definition } of behaviors.control.values()) {
         if (definition.tracks.some(id => next.has(id) && (next.get(id).loop !== 'once' || next.get(id).duration == null))) {
           throw new OperationError('INVALID_PARAMETERS', 'Detach the control before changing the loop or removing the duration.');
+        }
+      }
+      if (upsert.length) {
+        for (const { id, definition } of behaviors.trigger.values()) {
+          if (definition.actions.some(action => action.type === 'animation.seek' && upsert.some(t => t.id === action.target))) {
+            validateBehavior('trigger', id, definition, next);
+          }
         }
       }
       const { animations, paths } = animationPayload(upsert);
@@ -869,7 +894,7 @@ export function createSceneState(limits, {
     collection: lookup(id), recipe: lookupScatter(id).recipe,
   }));
 
-  mutate(definitions.updateScatter, async ({ id, recipe }, signal) => {
+  mutate(definitions.replaceScatter, async ({ id, recipe }, signal) => {
     lookupScatter(id);
     const previous = lookup(id);
     const instanceCount = scatterCount(recipe);

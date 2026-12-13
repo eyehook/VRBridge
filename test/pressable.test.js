@@ -151,12 +151,12 @@ test('pressables follow the capsule surface, reject side and rear entrances and 
   left(-0.13);
   left(-0.07);
   clear();
-  await run('pressable.update', { id, definition: { ...definition, enabled: false } });
+  await run('pressable.replace', { id, definition: { ...definition, enabled: false } });
   tick(0.25);
   assert.deepEqual(seen(), ['cancel']);
   assert.equal((await inspect()).lastCancellation, 'disabled');
   near(capMesh.position.z, 0);
-  await run('pressable.update', { id, definition });
+  await run('pressable.replace', { id, definition });
   clear();
   left(-0.07);
   assert.deepEqual(seen(), []);
@@ -212,7 +212,7 @@ test('an animated mount and a pressable group compose with descendants and resto
   assert.deepEqual(await restart.run('pressable.list'), [pressable]);
   near((await restart.run('pressable.inspect', { id: pressable.id })).depression, 0);
   assert.equal(restart.scene.getObjectByName('cap').visible, true);
-  await restart.run('group.ungroup', { group: mover.id });
+  await restart.run('group.ungroup', { id: mover.id });
   assert.deepEqual(await restart.run('pressable.list'), []);
   assert.deepEqual(await restart.run('trigger.list'), []);
 });
@@ -234,7 +234,7 @@ test('only enabled pressables sample hands amid unrelated geometry', async () =>
   const spare = await run('scene.create', { type: 'box' });
   await run('pressable.create', { ...makeDefinition(spare.id), enabled: false });
   assert.equal(tick(), 2);
-  await run('pressable.update', { id: active.id, definition: { ...active.definition, enabled: false } });
+  await run('pressable.replace', { id: active.id, definition: { ...active.definition, enabled: false } });
   assert.equal(tick(), 0);
 });
 

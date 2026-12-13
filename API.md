@@ -47,6 +47,16 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | 503 | `DISCONNECTED`, `INTERRUPTED`, `BUSY`, `TRACKING_UNAVAILABLE`, `MARK_UNAVAILABLE` |
 | 504 | `TIMEOUT` |
 
+### Operation conventions and migration
+
+Use `id` to identify an existing resource, `key` for a state variable and `target` for an action recipient. A group ID can also be a label where documented. `get` reads an authored resource and `inspect` samples runtime state. Explicit player and input queries such as `player.getPose` are live. Animation reads also include playback information.
+
+Changes in v0.2.75 affect API callers and dry-run payloads.
+
+- For `group.get`, `group.ungroup` and `group.delete`, change the request field `group` to `id`. The group read result still contains `group` and `children`.
+- Rename the former `.update` operation to `.replace` for volume, trigger, pressable, control, timer and motion definitions. Supply the full `{id, definition}`. Use `scatter.replace` with `{id, recipe}` for full recipe regeneration. Other update operations change selected fields.
+- Saved definition shapes stay the same. Loading, dry runs and edits now check the same behavior relationships and constraints, including player paths, controls and seek ranges. Loading fails with the affected kind and ID for invalid relationships. Repair dangling references before retrying. Ordinary API deletions still prune dependent behavior.
+
 ### Discovery, limits and readiness
 
 `api.describe` accepts optional filters. Use `{"detail":"summary"}` for names and descriptions, `{"namespace":"scene"}` for one family or `{"operation":"scene.create"}` for one complete schema. Filters intersect. Unmatched filters give an empty list. The default detail is `full`. Validation errors identify invalid fields and numeric limits when the operation can identify a unique schema branch.
@@ -366,21 +376,23 @@ Use the returned volume ID in a spatial trigger.
 
 An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
 
-Both `volume` and `trigger` support `create`, `get`, `list`, `update`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Update takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
+Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Replace takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
 
 ### Batched actions
 
-`action.executeBatch` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs` and, on execution failure, `error.index` (zero-based) and `error.message`. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
+`action.executeBatch` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs`, and `remaining` (unattempted actions after the failed one, otherwise zero). On failure read `error.index` (zero-based), `error.code` and `error.message`. Single actions use the same executor and return a top-level operation failure on error. A trigger that did not fire returns `{"fired":false}`. A fired trigger includes the batch result and optional match. Trigger inspection records that result in `last`, initially null. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
 
 ### Timers
 
-Use `timer.create`, `timer.get`, `timer.list`, `timer.update`, and `timer.delete` to author saved timers. A definition takes `delay` in seconds, optional `name`, optional `interval` in seconds for repeats, and optional `autoStart:true`. With no interval the countdown fires once per start. A saved one-shot remains available to start again. Auto-start timers begin when the viewer applies the saved definition. Removing a saved timer also removes its expiration triggers and actions that refer to it.
+Use `timer.create`, `timer.get`, `timer.list`, `timer.replace`, and `timer.delete` to author saved timers. A definition takes `delay` in seconds, optional `name`, optional `interval` in seconds for repeats, and optional `autoStart:true`. With no interval the countdown fires once per start. A saved one-shot remains available to start again. Auto-start timers begin when the viewer applies the saved definition. Removing a saved timer also removes its expiration triggers and actions that refer to it.
 
 ```json
 {"operation":"timer.create","params":{"name":"Door delay","delay":5,"autoStart":true}}
 ```
 
 Subscribe with a trigger source `{"type":"timer","timer":"<saved timer ID>"}`. Multiple triggers can subscribe to the same timer, in trigger creation order. Timers run locally in the viewer after controller, spatial, and pressable events. Due timers run in deadline order, with registration order breaking ties. A zero delay fires on the next timer evaluation. After a frame gap, a repeating timer fires at most once per evaluation and skips missed intervals while retaining its cadence.
+
+Top-level timer operations edit saved definitions. The `timer.create` and `timer.delete` **actions** are temporary only and accept explicit `scope:"temporary"`. Start, stop, inspect and timer trigger sources default to `scope:"saved"`. A saved ID and a temporary name can be identical. For example, `{"type":"timer.stop","target":"pulse","scope":"temporary"}` leaves a saved timer with ID `pulse` running.
 
 | Temporary action | Parameters and effect |
 | --- | --- |
@@ -560,7 +572,7 @@ Create the motion with `motion.create` and use the returned ID in `trigger.creat
 ```
 
 - `motion.create` takes a managed target ID, world radius in meters (0.001–1,000), optional name and optional world XYZ velocity in meters per second (each component −1,000 through 1,000, default zero). One motion per target. A stationary motion can wait for a controller or timer to launch it.
-- `motion.list` and `motion.get` return saved definitions. `motion.update` replaces one with `{id, definition}` and restarts it from zero offset. `motion.delete` takes `{id}`, removes its offset and cleans up dependent sources and actions. Deleting the driven object removes its motion. Use `scene.summary` for links, `trigger.get` for target details and `scene.validateBatch` to dry-run edits.
+- `motion.list` and `motion.get` return saved definitions. `motion.replace` replaces one with `{id, definition}` and restarts it from zero offset. `motion.delete` takes `{id}`, removes its offset and cleans up dependent sources and actions. Deleting the driven object removes its motion. Use `scene.summary` for links, `trigger.get` for target details and `scene.validateBatch` to dry-run edits.
 - `motion.inspect` takes `{id}` and reports viewer availability of the driven pivot, world offset, velocity, latest contact and cumulative `limitedSteps`. The latest contact includes the trigger ID. `trigger.inspect` reports the same contact fields under `last.match` alongside the action outcome. Contact fields are the zero-based target `index`, `anchor`, `event`, world contact `position`, outward unit `normal`, incoming `relativeVelocity` (mover minus target), and `timeOfImpact` in seconds from the start of the current frame. No contact yet gives `last:null`.
 - Saved definitions start a fresh viewer at zero offset and authored velocity. Reconnecting the same viewer preserves unchanged motion state. Gameplay and inspection never write live positions back to the scene. Authored transform reads exclude these offsets.
 
@@ -642,7 +654,7 @@ Mix pressables and axes in the same input list. Each hand and axis pair can appe
 
 Rates are units per second. The viewer sums active rates and clamps the integrated value to the range. Opposite equal rates cancel. Release, Admin and tracking cancellation remove the corresponding input. Frame steps are capped at 100 ms to limit jumps after a stall. Each bound track samples at `fraction × duration` in the same frame, including on reversal. Track speed does not affect this mapping.
 
-- `control.create`, `get`, `list`, `update` and `delete` follow the same saved-definition conventions as pressables. Use 1–32 unique inputs and up to 256 unique tracks. Bind at least one track or the player position. Synchronized followers and tracks already bound elsewhere are ineligible. Deleting a referenced track or pressable removes the control. The definition persists. A fresh viewer or replacement definition starts at the initial value.
+- `control.create`, `get`, `list`, `replace` and `delete` follow the same saved-definition conventions as pressables. Use 1–32 unique inputs and up to 256 unique tracks. Bind at least one track or the player position. Synchronized followers and tracks already bound elsewhere are ineligible. Deleting a referenced track or pressable removes the control. The definition persists. A fresh viewer or replacement definition starts at the initial value.
 - Add `"playerPosition":{"atMin":[0,0,0],"atMax":[0,-300,0]}` to drive the player rig between two absolute world positions in meters. The viewer interpolates the rig position linearly across the control range and preserves the player's facing direction and tracked offsets. Use `"tracks":[]` for a rig-only control. Parent a cabin or platform to the `player` reference to carry it and its pressables with the rig. A scene can have one player-position binding.
 - While bound, the control owns rig movement. Joystick locomotion pauses and player movement actions return `PLAYER_CONTROLLED`. `control.setValue` seeks the rig directly. Removing the binding leaves the rig at its current position and releases it for other movement.
 - `control.inspect` takes `{"id":"<control ID>"}` and returns live `value`, requested `rate`, normalized `fraction` and `timing`. `control.setValue` takes the same ID plus a numeric `value` for a temporary clamped seek. Active inputs continue integrating. Both operations require a viewer.
@@ -694,7 +706,7 @@ Bind any existing action through `trigger.create`:
 
 The next activation requires a fresh contact cycle. After loading, cancellation, or re-enabling, a hand already inside must withdraw and cross the front face again. Bind cleanup to both `release` and `cancel` for a held effect. Previously fired actions remain in effect until changed by another action or a scene reload.
 
-`pressable.create`, `get`, `list`, `update`, and `delete` follow the same signatures as volumes. Enable or disable through `pressable.update` with the full definition and the new `enabled` value. Enablement defaults to true. Definitions and bindings save automatically. Removing a pressable or its target removes the associated triggers. The cap starts at rest after reload. `pressable.inspect` takes `{id}` and queries the viewer for contact, activation, depression, effective enablement, and the last cancellation reason (`trackingLost`, `admin`, `disabled`, `edited`, or `repositioned`). A definition read through `pressable.get` is available offline.
+`pressable.create`, `get`, `list`, `replace`, and `delete` follow the same signatures as volumes. Enable or disable through `pressable.replace` with the full definition and the new `enabled` value. Enablement defaults to true. Definitions and bindings save automatically. Removing a pressable or its target removes the associated triggers. The cap starts at rest after reload. `pressable.inspect` takes `{id}` and queries the viewer for contact, activation, depression, effective enablement, and the last cancellation reason (`trackingLost`, `admin`, `disabled`, `edited`, or `repositioned`). A definition read through `pressable.get` is available offline.
 
 ### Three-button panel
 
@@ -709,9 +721,9 @@ A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, a
 | Operation | Parameters and result |
 | --- | --- |
 | `group.create` | Requires `label`. Optionally takes `children` (root entity IDs or group labels), `parent`, `position`, `pivot`, `rotation`, `scale`, and `visible`. Returns the group. |
-| `group.get` | Takes `group` (ID or label). Returns the group and direct child IDs. |
-| `group.ungroup` | Takes `group`. Promotes its direct children to the scene root, preserving world placement, and deletes the group. Returns its ID and promoted child IDs. |
-| `group.delete` | Takes `group`. Deletes it and its descendants, including associated tracks and instance transforms. Returns its ID and all deleted IDs. |
+| `group.get` | Takes `id` (ID or label). Returns the group and direct child IDs. |
+| `group.ungroup` | Takes `id`. Promotes its direct children to the scene root, preserving world placement, and deletes the group. Returns its ID and promoted child IDs. |
+| `group.delete` | Takes `id`. Deletes it and its descendants, including associated tracks and instance transforms. Returns its ID and all deleted IDs. |
 
 When grouping existing entities, the default pivot position is the center of their combined world-aligned bounds. VRBridge uses each mesh’s local bounding box and includes placed instances. Rotated shapes can produce conservative bounds. An empty group defaults to the origin of its parent frame. Supply `position` to place the pivot and `pivot` to choose its point in the group’s own geometry coordinates. Membership changes leave the group pivot where it was authored. Rename a group with `scene.update` using `id` and `label`. IDs and animation targets survive renaming.
 
@@ -1229,9 +1241,9 @@ For a patch extending 10 meters around a point, center the collection there and 
 
 To fit a patch to terrain, add `"terrain":{"terrainId":"<ID from terrain.list>","origin":[0,-542,0]}` inside the recipe. Use the same XYZ origin as the terrain you want the patch to match. The server samples world-space X/Z in the uploaded grid and converts each elevation back to collection-local Y. The collection must be upright, and its entire footprint must fit inside the map. Yaw and scale are supported. Per-instance rotation still comes from the recipe.
 
-Fitting happens on `scatter.create` and `scatter.update`. The saved recipe keeps its terrain reference and the transform used at fit time, so changing the selected scene terrain or restarting the server leaves the patch in place. If you move the collection and want it to follow the terrain at its new location, call `scatter.update` with the recipe again.
+Fitting happens on `scatter.create` and `scatter.replace`. The saved recipe keeps its terrain reference and the transform used at fit time, so changing the selected scene terrain or restarting the server leaves the patch in place. If you move the collection and want it to follow the terrain at its new location, call `scatter.replace` with the recipe again.
 
-Use `scatter.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `scatter.update` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
+Use `scatter.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `scatter.replace` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
 
 The server stores the versioned recipe and regenerates the same layout on restart. It streams generated transforms in binary to the viewer on connection and after a recipe edit. A collection-only transform edit sends just the updated collection metadata. The recipe needs no instance file on disk. Each generated transform still uses 44 bytes on the wire, including its instance ID.
 

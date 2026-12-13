@@ -127,7 +127,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('light.update', { id: bulb.id, light: { range: 0 } })).error.code, 'INVALID_PARAMETERS');
     const group = await run('group.create', { label: 'Lamp assembly', children: [bulb.id] });
     assert.deepEqual(group.position, [2, 3, 4]);
-    assert.deepEqual((await run('group.get', { group: group.id })).children, [bulb.id]);
+    assert.deepEqual((await run('group.get', { id: group.id })).children, [bulb.id]);
     await run('light.update', { id: bulb.id, positionSpace: 'local', position: [1, 0, 0] });
     await run('scene.update', { id: group.id, position: [1, 2, 3], scale: 2 });
     await stopBridge();
@@ -160,7 +160,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       socket.terminate();
     }
     for (const { id } of defaults) await run('light.delete', { id });
-    await run('group.delete', { group: group.id });
+    await run('group.delete', { id: group.id });
     await stopBridge();
     base = await startBridge();
     assert.deepEqual(await run('light.list'), []);
@@ -343,7 +343,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
     'api.describe', 'api.capacity', 'diagnostics.status', 'light.create', 'light.get', 'light.list', 'light.update', 'light.delete',
     'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
-    'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
+    'scatter.create', 'scatter.replace', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
     'terrain.get', 'terrain.set', 'terrain.getHeight',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
@@ -351,12 +351,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
-    'volume.create', 'volume.update', 'volume.get', 'volume.list', 'volume.delete',
-    'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
-    'pressable.create', 'pressable.update', 'pressable.get', 'pressable.list', 'pressable.delete',
-    'control.create', 'control.update', 'control.get', 'control.list', 'control.delete',
-    'timer.create', 'timer.update', 'timer.get', 'timer.list', 'timer.delete',
-    'motion.create', 'motion.update', 'motion.get', 'motion.list', 'motion.delete',
+    'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
+    'trigger.create', 'trigger.replace', 'trigger.get', 'trigger.list', 'trigger.delete',
+    'pressable.create', 'pressable.replace', 'pressable.get', 'pressable.list', 'pressable.delete',
+    'control.create', 'control.replace', 'control.get', 'control.list', 'control.delete',
+    'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
+    'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
     'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
@@ -756,7 +756,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.ok(scale[0] >= 0.7 && scale[0] <= 1.3 && scale.every(value => value === scale[0]));
     }
     assert.equal((await call('instances.remove', { id, instanceIds: [1] })).error.code, 'INVALID_PARAMETERS');
-    assert.equal((await call('scatter.update', { id, recipe: { ...recipe, uniformScale: [1.3, 0.7] } })).error.code,
+    assert.equal((await call('scatter.replace', { id, recipe: { ...recipe, uniformScale: [1.3, 0.7] } })).error.code,
       'INVALID_PARAMETERS');
 
     await stopBridge();
@@ -778,7 +778,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(packedFirst, [firstId, firstTransform]);
 
     const nextRecipe = { ...recipe, seed: 43, density: 0.01, rotationRanges: [[0, 0], [90, 90], [0, 0]] };
-    assert.equal((await call('scatter.update', { id, recipe: nextRecipe })).result.instanceCount, 4);
+    assert.equal((await call('scatter.replace', { id, recipe: nextRecipe })).result.instanceCount, 4);
     while (frames.length < 5) await once(socket, 'message');
     assert.equal(frames[3].resetInstances, true);
     assert.equal(frames[4].byteLength, 4 * instanceBytes);
@@ -796,7 +796,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       const geometry = mesh.geometry;
       await render({ ...frames[3], instances: frames[4] });
       assert.equal(mesh.count, 4);
-      assert.equal((await call('scatter.update', { id, recipe: { ...recipe, density: 0 } })).result.instanceCount, 0);
+      assert.equal((await call('scatter.replace', { id, recipe: { ...recipe, density: 0 } })).result.instanceCount, 0);
       while (frames.length < 6) await once(socket, 'message');
       await render(frames[5]);
       assert.equal(mesh.count, 0);
@@ -857,7 +857,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const { result: instances } = await call('instances.get', { id: collection.id, limit: 1 });
     await stopBridge();
     base = await startBridge();
-    assert.deepEqual((await call('group.get', { group: 'Assembly' })).result, { group, children: [collection.id] });
+    assert.deepEqual((await call('group.get', { id: 'Assembly' })).result, { group, children: [collection.id] });
     assert.deepEqual((await call('instances.get', { id: collection.id, limit: 1 })).result, instances);
     const { result: [restoredPath, restoredScale] } = await call('animation.list', { targetId: 'Assembly' });
     assert.deepEqual(restoredScale, scaleTrack);
@@ -871,7 +871,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(transform.evaluated.scale, 4);
     await call('animation.seek', { id: scaleTrack.id, time: 0 });
     const before = (await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position;
-    assert.equal((await call('group.ungroup', { group: 'Assembly' })).success, true);
+    assert.equal((await call('group.ungroup', { id: 'Assembly' })).success, true);
     assert.equal((await call('scene.get', { id: collection.id })).result.parent, undefined);
     assert.deepEqual((await call('scene.getTransform', { id: collection.id })).result.world.evaluated.position, before);
   });
@@ -886,7 +886,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await stopBridge();
     base = await startBridge();
     assert.deepEqual((await call('scene.get', { id: child.id })).result, child);
-    assert.deepEqual((await call('group.get', { group: group.id })).result, { group, children: [child.id] });
+    assert.deepEqual((await call('group.get', { id: group.id })).result, { group, children: [child.id] });
     const { result: offline } = await call('scene.getTransform', { id: child.id });
     assert.equal(offline.world, null);
     assert.equal(offline.tracking.status, 'unavailable');
@@ -1122,19 +1122,19 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     base = await startBridge(4096);
     assert.deepEqual((await call('scatter.get', { id })).result.recipe, recipe);
     assert.deepEqual(await samplePatch(), fitted, 'collection edits do not change fitted transforms on restart');
-    const refitted = await call('scatter.update', { id, recipe });
+    const refitted = await call('scatter.replace', { id, recipe });
     assert.equal(refitted.success, true);
     const next = await samplePatch();
     assert.ok(Math.abs(next[0].position[1] - fitted[0].position[1] - 0.025) < 1e-6);
     const { terrain: ignored, ...flat } = recipe;
-    assert.equal((await call('scatter.update', { id, recipe: flat })).success, true);
+    assert.equal((await call('scatter.replace', { id, recipe: flat })).success, true);
     assert.ok((await samplePatch()).every(({ position }) => position[1] === 0));
     const circle = { seed: 23, radius: 0.2, density: 100, terrain: terrainRef };
-    assert.equal((await call('scatter.update', { id, recipe: { ...circle, area: [0.4, 0.4] } })).error.code,
+    assert.equal((await call('scatter.replace', { id, recipe: { ...circle, area: [0.4, 0.4] } })).error.code,
       'INVALID_PARAMETERS');
-    assert.equal((await call('scatter.update', { id, recipe: { ...circle, radius: 0 } })).error.code,
+    assert.equal((await call('scatter.replace', { id, recipe: { ...circle, radius: 0 } })).error.code,
       'INVALID_PARAMETERS');
-    const circular = await call('scatter.update', { id, recipe: circle });
+    const circular = await call('scatter.replace', { id, recipe: circle });
     assert.equal(circular.result.instanceCount, Math.round(Math.PI * 0.2 ** 2 * 100));
     const ring = (await call('instances.get', { id, limit: circular.result.instanceCount })).result.instances;
     for (const { position: [x, y, z] } of ring) {
@@ -1413,6 +1413,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(saved.behaviors.trigger.map(row => row.id), [retained]);
     saved.behaviors.trigger.push({ id: orphan, definition: { source: { type: 'manual' }, actions: [spray] } });
     await writeFile(sceneFile, JSON.stringify(saved));
+    await assert.rejects(startBridge(4096), /Invalid saved trigger/);
+    assert.deepEqual(JSON.parse(await readFile(sceneFile, 'utf8')), saved);
+    saved.behaviors.trigger.pop();
+    await writeFile(sceneFile, JSON.stringify(saved));
     base = await startBridge(4096);
     assert.deepEqual((await call('trigger.list')).result.map(row => row.id), [retained]);
     assert.deepEqual((await call('trigger.get', { id: retained })).result.definition.actions, [showBox]);
@@ -1498,7 +1502,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const randomAction = { type: 'state.set', key: 'score', operand: { ref: 'random', seed: 0, range: [0, 10] } };
     const randomTrigger = await run('trigger.create', { source, actions: [randomAction] });
     const badRandom = { ...randomAction, operand: { ref: 'random', range: [5, 5] } };
-    assert.equal((await call('trigger.update', {
+    assert.equal((await call('trigger.replace', {
       id: randomTrigger.id, definition: { source, actions: [badRandom] },
     })).error.code, 'INVALID_PARAMETERS');
     assert.equal((await call('action.execute', badRandom)).error.code, 'INVALID_PARAMETERS');
@@ -1986,7 +1990,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         targetId: { $ref: 'lens' }, property: 'color',
         keyframes: [{ time: 0, value: '#000000' }, { time: 1, value: '#ffffff' }],
       } },
-      { operation: 'group.delete', params: { group: 'Existing' } },
+      { operation: 'group.delete', params: { id: 'Existing' } },
       { operation: 'group.create', params: { label: 'Existing' } },
       { operation: 'input.setMode', params: { mode: 'admin' } },
       { operation: 'scene.validateBatch', params: { operations } },

@@ -232,7 +232,7 @@ export function sceneOperations(limits) {
     object({ ...scatterFields, radius: positiveMeters }, ['seed', 'radius', 'density']),
   ] };
   const members = batch(reference);
-  const groupRef = object({ group: reference }, ['group']);
+  const groupRef = object({ id: reference }, ['id']);
   const membership = { parent, children: members };
   const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
   const sceneDescriptors = { type: 'array', items: descriptor };
@@ -292,7 +292,7 @@ export function sceneOperations(limits) {
       groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
     createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle or circle. Give area as [width,depth] or radius in meters. Recipe density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range. Supply recipe.terrain to fit the instances to an uploaded heightmap.',
       object({ ...transforms, parent, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
-    updateScatter: operation('scatter.update', 'Replace the full recipe of a procedural collection and regenerate its instances.',
+    replaceScatter: operation('scatter.replace', 'Replace the full recipe of a procedural collection and regenerate its instances.',
       object({ id, recipe }, ['id', 'recipe']), collectionDescriptor),
     getScatter: operation('scatter.get', 'Read the recipe and metadata of a procedural collection.',
       byId, object({ collection: collectionDescriptor, recipe }, ['collection', 'recipe'])),

@@ -2,7 +2,7 @@
 
 Review baseline · December 13, 2026 · v0.2.72
 
-**Next up is M1.06.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
+**Next up is M1.05.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
 
 The five highest-value outcomes from the review are actionable errors (M1.01), accurate live transforms (M1.05), atomic authoring (M2.01), assembly duplication (M2.04) and filtered inspection (M2.05).
 
@@ -11,6 +11,8 @@ All new operation names and payloads below are proposals. [API.md](API.md) descr
 ## 1. API consistency and reliability
 
 Batch A · v0.2.74 · 109 tests passed. Discovery measured 836,766 bytes full, 16,156 summary and 99,191 for scene.create. The summary avoids repeating schema definitions. Full schemas remain self-contained for clients. Startup and status tests used simulated failures and an isolated bridge.
+
+Batch B · v0.2.75 · 111 tests passed. Direct, draft and restored behavior validation agreed on four invalid fixtures. Group IDs and replacement names changed as described in [API migration notes](API.md#operation-conventions-and-migration). On Apple M2 with Node 24.22.3, constructing scene state with 256 manual triggers and one player.stop action each took 0.124 ms median and 0.305 ms p95 over 100 runs after 20 warmups, excluding disk I/O.
 
 - [x] **M1.01 — Report the exact invalid field.** In [client/operations.js](client/operations.js), preserve the relevant validation error when selecting a `oneOf` branch. With the default 10 m dimension limit, creating a box of width 17 must identify `params.geometry.width` and the limit. Creating one with `walkable: 1` must identify the boolean requirement, just as updating it does. Test unknown types and ambiguous alternatives too.
 
@@ -22,15 +24,15 @@ Batch A · v0.2.74 · 109 tests passed. Discovery measured 836,766 bytes full, 1
 
 - [ ] **M1.05 — Distinguish authored, evaluated and live transforms.** [Server evaluation](server/scene.js) includes sampled pressable offsets, while [the viewer](client/scene.js) also applies local motion offsets. Add an explicit runtime inspection option with source, availability, sample time and world matrix. Verify a moving parent, animated child, displaced pressable, control-driven track and disconnected viewer. Preserve existing offline reads.
 
-- [ ] **M1.06 — Share semantic validation.** Reuse checks across [persistent edits](server/scene.js), [scene loading](server/scene-storage.js), dry runs and future imports. Exercise invalid player paths, dangling action targets, invalid seeks and conflicting control bindings through each entry point. Preserve valid older scenes and document any migration.
+- [x] **M1.06 — Share semantic validation.** Reuse checks across [persistent edits](server/scene.js), [scene loading](server/scene-storage.js), dry runs and future imports. Exercise invalid player paths, dangling action targets, invalid seeks and conflicting control bindings through each entry point. Preserve valid older scenes and document any migration.
 
 - [x] **M1.07 — Diagnose viewer startup.** The v0.2.72 module fix and import regression test are already complete. Add a page-level startup failure message that works before the main module initializes. Distinguish server reachability, viewer connection, version mismatch, scene readiness, immersive mode and tracking. Simulate a missing module and verify the user gets an actionable message. Report unknown viewer state explicitly.
 
-- [ ] **M1.08 — Standardize operation contracts.** Document `id` for resources, `target` for action recipients, `get` for authored state and `inspect` for runtime state. Identify patch versus full replacement semantics in discovery. Cover exceptions such as `group.get({group})` and behavior updates. Specify and test currently loose response schemas, including trigger inspection and invocation. Keep existing request forms working.
+- [x] **M1.08 — Standardize operation contracts.** Document `id` for resources, `target` for action recipients, `get` for authored state and `inspect` for runtime state. Identify patch versus full replacement semantics in discovery. Cover exceptions such as `group.get({group})` and behavior updates. Specify and test currently loose response schemas, including trigger inspection and invocation. Keep existing request forms working.
 
-- [ ] **M1.09 — Share action execution.** Route single actions, batches and trigger lists through the same execution logic in [client/behavior.js](client/behavior.js). Preserve single-action errors, ordered partial completion, cooldowns, matched-target context and seeded random streams. Test equivalent outcomes and report the failed index, code and unapplied remainder for batches.
+- [x] **M1.09 — Share action execution.** Route single actions, batches and trigger lists through the same execution logic in [client/behavior.js](client/behavior.js). Preserve single-action errors, ordered partial completion, cooldowns, matched-target context and seeded random streams. Test equivalent outcomes and report the failed index, code and unapplied remainder for batches.
 
-- [ ] **M1.10 — Clarify timer scope.** Document how saved `timer.create` and `timer.delete` operations differ from identically named temporary actions. Standardize scope handling across start, stop, inspection and deletion. Test a saved ID and temporary name with the same text through reconnect and reload.
+- [x] **M1.10 — Clarify timer scope.** Document how saved `timer.create` and `timer.delete` operations differ from identically named temporary actions. Standardize scope handling across start, stop, inspection and deletion. Test a saved ID and temporary name with the same text through reconnect and reload.
 
 ## 2. Efficient scene authoring
 

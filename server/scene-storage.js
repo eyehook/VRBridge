@@ -1,11 +1,10 @@
-import { validateRandomAction } from '../client/random-expression.js';
 import { createHeightfield } from '../client/heightfield.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
 import { lightNeedsDirection, maxLights } from '../client/lighting-schema.js';
-import { isStateAction, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
-import { uniqueControlInputs, behaviorCollections, matchedTargetIssue } from '../client/behavior-schema.js';
+import { stateDefinitions } from '../client/scene-state.js';
+import { behaviorCollections } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -137,28 +136,7 @@ export async function openSceneStorage() {
           throw new Error(`Invalid saved ${kind} definitions or duplicate IDs.`);
         }
       }
-      const state = new Map((behaviors.state ?? []).map(row => [row.id, row]));
-      for (const { definition } of behaviors.trigger ?? []) {
-        validateStateThreshold(definition.source, state);
-        const issue = matchedTargetIssue(definition);
-        if (issue) throw new Error(issue);
-        for (const action of definition.actions) {
-          validateRandomAction(action);
-          if (isStateAction(action.type)) validateStateAction(action, state);
-        }
-      }
-      const motions = behaviors.motion ?? [];
-      if (new Set(motions.map(row => row.definition.target)).size !== motions.length) {
-        throw new Error('Only one motion can drive each entity.');
-      }
-      const controls = behaviors.control ?? [];
-      if (controls.some(({ definition }) => !uniqueControlInputs(definition.inputs))) {
-        throw new Error('Saved control inputs must be unique by pressable or thumbstick hand and axis.');
-      }
-      if (controls.filter(({ definition }) => definition.playerPosition).length > 1 ||
-          controls.some(({ definition }) => !definition.tracks.length && !definition.playerPosition)) {
-        throw new Error('Saved controls must have a binding, and only one may bind the player position.');
-      }
+      // Cross-references are validated after animation restoration in createSceneState.
       return {
         nextId: format === 5 ? nextId + 2 : nextId, objects: format === 5 ? withDefaultLights(objects, nextId) : objects,
         collections, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion,

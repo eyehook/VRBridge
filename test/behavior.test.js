@@ -281,3 +281,30 @@ test('spatial queries test actual shapes and report unavailable anchors', async 
   assert.deepEqual(miss.unavailable, [{ id: 'tracked-volume', anchor: headset }]);
   assert.deepEqual((await query([1, 1, 0])).matches, [{ id: 'wall-volume', anchor: wallAnchor }]);
 });
+
+test('saved and temporary timers with identical names remain independent across sync and reload', async () => {
+  const runtime = createBehaviorRuntime(new Scene(), () => null, () => {}, () => 5);
+  const registry = createRegistry();
+  runtime.register(registry);
+  const rows = { timer: [{ id: 'shared', definition: { delay: 10, autoStart: true } }] };
+  runtime.sync(rows);
+  const call = (operation, params) => registry.dispatch({ requestId: 'timer', operation, params });
+  const act = (type, scope, fields) => call('action.execute', { type, target: 'shared', scope, ...fields });
+  const inspect = scope => call('timer.inspect', { id: 'shared', scope });
+  assert.equal((await act('timer.create', 'temporary', { delay: 2 })).success, true);
+  await act('timer.stop', 'saved');
+  runtime.sync(rows);
+  assert.equal((await inspect('temporary')).result.remaining, 2);
+  assert.equal((await inspect('saved')).result.running, false);
+  await act('timer.stop', 'temporary');
+  await act('timer.start', 'saved');
+  assert.equal((await inspect('saved')).result.remaining, 10);
+  assert.equal((await inspect('temporary')).result.running, false);
+  assert.equal((await act('timer.delete', 'saved')).error.code, 'INVALID_PARAMETERS');
+  await act('timer.delete', 'temporary');
+  assert.equal((await inspect('temporary')).error.code, 'OBJECT_NOT_FOUND');
+  await act('timer.create', 'temporary', { delay: 2 });
+  runtime.sync(rows, true);
+  assert.equal((await inspect('temporary')).error.code, 'OBJECT_NOT_FOUND');
+  assert.equal((await inspect('saved')).result.remaining, 10);
+});

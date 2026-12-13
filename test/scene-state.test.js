@@ -98,6 +98,8 @@ test('invalid state actions preserve values and report the first failing batch a
   ] });
   assert.equal(batch.completed, 1);
   assert.equal(batch.error.index, 1);
+  assert.equal(batch.error.code, 'INVALID_PARAMETERS');
+  assert.equal(batch.remaining, 1);
   assert.match(batch.error.message, /divisor must be nonzero/);
   assert.equal(await read('score'), 101);
 

@@ -82,10 +82,10 @@ export const actionSchema = choices(
   ...['animation.play', 'animation.pause', 'animation.resume', 'particles.play', 'particles.pause',
     'particles.resume', 'particles.reset'].map(type => tagged('type', type, { target: id })),
   tagged('type', 'animation.seek', { target: id, time: randomNumber(time) }),
-  tagged('type', 'timer.create', { target: id, delay: randomNumber(timerSchedule.delay), interval: randomNumber(timerSchedule.interval) }, ['interval']),
+  tagged('type', 'timer.create', { target: id, scope: { enum: ['temporary'] }, delay: randomNumber(timerSchedule.delay), interval: randomNumber(timerSchedule.interval) }, ['interval', 'scope']),
   tagged('type', 'timer.start', { target: id, scope: timerScope }, ['scope']),
   tagged('type', 'timer.stop', { target: id, scope: timerScope }, ['scope']),
-  tagged('type', 'timer.delete', { target: id }),
+  tagged('type', 'timer.delete', { target: id, scope: { enum: ['temporary'] } }, ['scope']),
   ...['particles.setEnabled', 'entity.setVisible', 'trigger.setEnabled'].map(type =>
     tagged('type', type, { target: id, value: boolean })),
 );
@@ -165,19 +165,19 @@ export const behaviorCollections = Object.fromEntries(Object.entries({ volume, t
     saved, list: list(saved),
     operations: {
       create: operation(`${kind}.create`, `Create a saved ${kind} definition.`, definition, saved),
-      update: operation(`${kind}.update`, `Replace a saved ${kind} definition.`, saved, saved),
+      replace: operation(`${kind}.replace`, `Replace a saved ${kind} definition.`, saved, saved),
       get: operation(`${kind}.get`, `Read a saved ${kind} definition.`, byId, saved),
       list: operation(`${kind}.list`, `List saved ${kind} definitions in creation order.`, object(), list(saved)),
       delete: operation(`${kind}.delete`, `Delete a saved ${kind} definition.`, byId, byId),
     },
   }];
 }));
-const runtime = { type: 'object' };
-const contact = object({
-  trigger: id, index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['collision'] },
+const collisionMatch = object({
+  index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['collision'] },
   normalizedContact: tuple(3, { type: 'number', minimum: -1, maximum: 1 }),
   timeOfImpact: time, position: tuple(3), normal: tuple(3), relativeVelocity: tuple(3),
-}, ['trigger', 'index', 'anchor', 'event', 'timeOfImpact', 'normalizedContact', 'position', 'normal', 'relativeVelocity']);
+}, ['index', 'anchor', 'event', 'timeOfImpact', 'normalizedContact', 'position', 'normal', 'relativeVelocity']);
+const contact = object({ ...collisionMatch.properties, trigger: id }, [...collisionMatch.required, 'trigger']);
 const motionState = object({
   id, source: { enum: ['runtime'] }, available: boolean, offset: tuple(3), velocity: tuple(3),
   limitedSteps: { type: 'integer', minimum: 0 }, last: choices(contact, { type: 'null' }),
@@ -198,8 +198,21 @@ const randomSamples = { type: 'array', items: object({
 const batchResult = object({
   random: randomSamples,
   completed: { type: 'integer', minimum: 0 }, actionMs: time,
-  error: object({ index: { type: 'integer', minimum: 0 }, message: { type: 'string' } }, ['index', 'message']),
-}, ['completed', 'actionMs']);
+  remaining: { type: 'integer', minimum: 0 },
+  error: object({ index: { type: 'integer', minimum: 0 }, code: id, message: { type: 'string' } }, ['index', 'code', 'message']),
+}, ['completed', 'actionMs', 'remaining']);
+const match = choices(
+  collisionMatch,
+  object({ index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['enter', 'exit'] } }, ['index', 'anchor', 'event']),
+  object({ key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling'] }, previous: { type: 'number' }, value: { type: 'number' } },
+    ['key', 'threshold', 'direction', 'previous', 'value']),
+);
+const fired = object({ ...batchResult.properties, fired: { enum: [true] }, match }, ['fired', ...batchResult.required]);
+const invocation = choices(fired, object({ fired: { enum: [false] } }, ['fired']));
+const triggerStatus = object({
+  id, enabled: boolean, consumed: boolean, overlap: choices(boolean, { type: 'null' }),
+  last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
+}, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
 const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
 const count = { type: 'integer', minimum: 0 };
 export const behaviorLiveOperations = {
@@ -222,9 +235,9 @@ export const behaviorLiveOperations = {
     object({ id, value: scalar }, ['id', 'value']), controlState),
   batch: operation('action.executeBatch', 'Run ordered temporary actions together. Stop at the first failure.',
     object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
-  invoke: operation('trigger.invoke', 'Fire an enabled trigger in the viewer, subject to one-shot and cooldown rules.', byId, runtime),
-  rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, runtime),
-  inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, { ...runtime, properties: { random: randomSamples } }),
+  invoke: operation('trigger.invoke', 'Fire an enabled trigger in the viewer, subject to one-shot and cooldown rules.', byId, invocation),
+  rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, object({ id, consumed: { enum: [false] } }, ['id', 'consumed'])),
+  inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, triggerStatus),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,
     object({ id, timing: object(contactTiming, ['contactMs', 'activationMs']), enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
       lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },

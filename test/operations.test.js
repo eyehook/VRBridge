@@ -386,7 +386,7 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   assert.equal(mesh.parent.parent.name, 'Outer');
   assert.equal((await call('parent.add', { parent: { kind: 'group', id: 'Inner' }, children: [outer.id] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('group.create', { label: 'Outer' })).error.code, 'INVALID_PARAMETERS');
-  assert.equal((await run('group.get', { group: 'Inner' })).group.scale, 3);
+  assert.equal((await run('group.get', { id: 'Inner' })).group.scale, 3);
   assert.equal((await call('group.create', { label: 'Invalid', scale: [1, 1, 1] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('scene.update', { id: 'Outer', scale: [2, 1, 1] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('scene.update', { id: box.id, scale: 2 })).error.code, 'INVALID_PARAMETERS');
@@ -394,7 +394,7 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   const before = await run('scene.getTransform', { id: box.id });
   const matrix = before.world.evaluated.matrix;
   assert.ok(Math.abs(matrix[0] * matrix[4] + matrix[1] * matrix[5]) < 1e-10);
-  await run('group.ungroup', { group: 'Inner' });
+  await run('group.ungroup', { id: 'Inner' });
   const after = await run('scene.getTransform', { id: box.id });
   near(after.world.evaluated.position, before.world.evaluated.position);
   near(mesh.localToWorld(new Vector3().fromArray(box.pivot)).toArray(), after.world.evaluated.position);
@@ -407,8 +407,8 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   await run('scene.update', { id: box.id, position: [2, 1, 0], positionSpace: 'local' });
   near(await getPivot(), [9, 4, 0]);
   await run('scene.update', { id: 'Outer', label: 'Renamed' });
-  assert.deepEqual((await run('group.get', { group: 'Renamed' })).children, [box.id]);
-  assert.equal((await run('group.get', { group: outer.id })).group.label, 'Renamed');
+  assert.deepEqual((await run('group.get', { id: 'Renamed' })).children, [box.id]);
+  assert.equal((await run('group.get', { id: outer.id })).group.label, 'Renamed');
   assert.equal((await run('scene.get', { id: box.id })).parent.id, outer.id);
   await run('animation.create', { targetId: 'Renamed', property: 'position',
     keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 0, 4] }] });
@@ -416,7 +416,7 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   near(await getPivot(), [9, 4, 2]);
   await run('animation.seek', { targetId: box.id, time: 2 });
   near(await getPivot(), [9, 6, 2]);
-  await run('group.delete', { group: 'Renamed' });
+  await run('group.delete', { id: 'Renamed' });
   assert.deepEqual(await run('scene.list', {}), []);
   assert.deepEqual(await run('animation.list', {}), []);
 });

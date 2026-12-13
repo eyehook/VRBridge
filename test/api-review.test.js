@@ -52,3 +52,40 @@ test('capacity uses configured limits and readiness tolerates missing viewer dat
   result = {};
   assert.equal((await api('diagnostics.status', {})).result.lastError, 'INVALID_RESPONSE');
 });
+
+test('live edits, dry runs and restored behavior graphs agree on semantic failures', async () => {
+  const limits = { maxObjects: 20, maxScale: 20, maxDimension: 10 };
+  let saved;
+  const scene = createSceneState(limits, { initial: { objects: [], nextId: 0 },
+    async save(data) { saved = structuredClone(data); }, publish() {} });
+  const run = async (operation, params) => {
+    const response = await scene.execute(operation, params);
+    assert.ok(response.success, JSON.stringify(response.error));
+    return response.result;
+  };
+  const box = await run('scene.create', { type: 'box' });
+  const track = await run('animation.create', { targetId: box.id, property: 'position',
+    keyframes: [{ time: 0, value: [0,0,0] }, { time: 1, value: [0,1,0] }] });
+  const control = { min: 0, max: 1, initial: 0, inputs: [{ thumbstick: { hand: 'left', axis: 'x' }, rate: 1 }],
+    tracks: [], playerPosition: { atMin: [0,0,0], atMax: [1,0,0] } };
+  await run('control.create', control);
+  const trigger = action => ({ source: { type: 'manual' }, actions: [action] });
+  for (const [kind, definition] of [
+    ['trigger', trigger({ type: 'entity.setVisible', target: 'missing', value: false })],
+    ['trigger', trigger({ type: 'animation.seek', target: track.id, time: 2 })],
+    ['trigger', trigger({ type: 'player.followPath',
+      path: { points: [[0,0,0],[0,0,0]], interpolation: 'linear', closed: false },
+      motion: { mode: 'distance-time', units: 'normalized', keyframes: [{time:0,distance:0},{time:1,distance:1}] } })],
+    ['control', control],
+  ]) {
+    const operation = kind + '.create';
+    const direct = await scene.execute(operation, definition);
+    const dry = await run('scene.validateBatch', { operations: [{ operation, params: definition }] });
+    assert.equal(direct.success, false);
+    assert.deepEqual(dry.results[0].error, direct.error);
+    const initial = structuredClone(saved);
+    initial.behaviors[kind].push({ id: 'invalid', definition });
+    assert.throws(() => createSceneState(limits, { initial }), error => error.cause?.message === direct.error.message);
+  }
+  assert.doesNotThrow(() => createSceneState(limits, { initial: saved }));
+});
