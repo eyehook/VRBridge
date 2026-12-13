@@ -5,13 +5,12 @@ import { isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
-import { maxTerrainSamples, terrainIdSchema } from '../client/terrain-schema.js';
-import { OperationError } from '../client/operations.js';
+import { maxTerrainSamples, terrainIdSchema, terrainOperations } from '../client/terrain-schema.js';
+import { invalid, OperationError } from '../client/operations.js';
 import { failure } from '../client/protocol.js';
-import { sceneDirectory } from './scene-paths.js';
+import { checkAssetFile, terrainDirectory as directory } from './scene-paths.js';
 import { sendJson } from './transport.js';
 
-const directory = join(sceneDirectory, 'terrain');
 const validId = new RegExp(terrainIdSchema.pattern);
 const decompress = promisify(gunzip);
 const maxBytes = 48 * 1024 * 1024;
@@ -23,6 +22,16 @@ export async function terrainMetadata(id) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+export async function checkTerrainAsset(id) {
+  const asset = await terrainMetadata(id);
+  if (invalid(asset, terrainOperations.list.response.items) || asset.id !== id ||
+      asset.manifest.columns * asset.manifest.rows > maxTerrainSamples) {
+    throw new Error('Missing or invalid terrain metadata.');
+  }
+  await checkAssetFile(join(directory, id, 'height.u16.gz'));
+  return asset;
 }
 
 export async function readTerrainGrid({ id, manifest }) {

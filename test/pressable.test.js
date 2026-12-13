@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { Scene, Vector3 } from 'three';
 import { createRegistry } from '../client/operations.js';
+import { createPlayerMotion } from '../client/player-motion.js';
 import { createSceneRenderer } from '../client/scene.js';
 import { createParentTracking } from '../client/tracking.js';
 import { createSceneState } from '../server/scene.js';
@@ -13,7 +14,15 @@ const close = (actual, expected) => actual.forEach((value, index) => near(value,
 async function fixture(initial = { objects: [], nextId: 0 }) {
   const scene = new Scene();
   const registry = createRegistry();
-  const tracking = createParentTracking(registry, new Scene(), new Scene(), () => render.parentFrameSnapshot());
+  const rig = new Scene();
+  const tracking = createParentTracking(registry, rig, new Scene(), () => render.parentFrameSnapshot());
+  const delta = new Vector3();
+  const playerMotion = createPlayerMotion(position => {
+    delta.subVectors(position, rig.position);
+    rig.position.copy(position);
+    rig.updateMatrixWorld(true);
+    tracking.translate(delta, true);
+  });
   let handReads = 0;
   const references = {
     get(reference) {
@@ -21,7 +30,7 @@ async function fixture(initial = { objects: [], nextId: 0 }) {
       return tracking.frames.get(reference);
     },
   };
-  const render = createSceneRenderer(scene, references);
+  const render = createSceneRenderer(scene, references, { playerMotion });
   render.registerBehaviors(registry);
   tracking.update();
   let rendered;
@@ -49,7 +58,7 @@ async function fixture(initial = { objects: [], nextId: 0 }) {
     if (position) frame.matrix.identity().setPosition(...position);
   }
   return {
-    scene, call, run, hand,
+    scene, call, run, hand, rig, playerMotion,
     tick(seconds = 0.016, suspension) {
       handReads = 0;
       render.tick(time += seconds * 1000, [], suspension);
@@ -275,6 +284,59 @@ test('bounded controls share a reversible playhead, cancel opposing holds and re
   assert.deepEqual(await restart.run('control.list'),[]);
   await run('pressable.delete',{id:inputs[0].pressable});
   assert.deepEqual(await run('control.list'),[]);
+});
+
+test('a saved player binding moves the rig and cabin with the reversible control', async () => {
+  const { run, call, hand, tick, rig, scene, saved, playerMotion } = await fixture();
+  const cabin = await run('group.create', { label: 'Cabin', parent: { kind: 'reference', reference: 'player' } });
+  const inputs = [];
+  for (const [x, rate] of [[0, 10], [1, -10]]) {
+    const cap = await run('scene.create', { type: 'box' });
+    await run('parent.add', {
+      parent: { kind: 'group', id: cabin.id }, children: [cap.id], localTransform: { position: [x, 0, 0] },
+    });
+    const button = await run('pressable.create', makeDefinition(cap.id));
+    inputs.push({ pressable: button.id, rate });
+  }
+
+  const definition = { min: 0, max: 10, initial: 3, inputs, tracks: [] };
+  assert.equal((await call('control.create', definition)).error.code, 'INVALID_PARAMETERS');
+  definition.playerPosition = { atMin: [0, 0, 0], atMax: [0, -10, 0] };
+  const { id } = await run('control.create', definition);
+  assert.equal((await call('control.create', definition)).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', { type: 'player.teleport', position: [1, 2, 3] })).error.code, 'PLAYER_CONTROLLED');
+  const inspect = () => run('control.inspect', { id });
+  const check = async value => {
+    near((await inspect()).value, value);
+    close(rig.position.toArray(), [0, -value, 0]);
+    close(scene.getObjectByName('Cabin').getWorldPosition(new Vector3()).toArray(), [0, -value, 0]);
+  };
+  await check(3);
+  hand('left', [0, -3, -.13]); hand('right', [1, -3, -.13]); tick();
+  hand('left', [0, -3, -.085]); tick(.05);
+  await check(3.5);
+  assert.ok((await inspect()).timing.firstChangedFrameMs !== null);
+  tick(.05);
+  await check(4);
+  hand('right', [1, -4, -.085]); tick(.05);
+  await check(4);
+  hand('left', [0, -4, -.13]); tick(.05);
+  await check(3.5);
+  tick(.05, 'admin');
+  await check(3.5);
+  await run('control.setValue', { id, value: 12 });
+  tick();
+  await check(10);
+  playerMotion.reset();
+  rig.position.set(0, 0, 0);
+  tick();
+  await check(10);
+  const restart = await fixture(saved());
+  close(restart.rig.position.toArray(), [0, -3, 0]);
+  await run('control.delete', { id });
+  close(rig.position.toArray(), [0, -10, 0]);
+  await run('action.execute', { type: 'player.teleport', position: [1, 2, 3] });
+  close(rig.position.toArray(), [1, 2, 3]);
 });
 
 test('temporary action batches update indexed playback in order and stop at failure', async () => {

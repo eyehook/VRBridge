@@ -3,13 +3,15 @@ import { behaviorLiveOperations } from './behavior-schema.js';
 
 // A viewer-local overlay on authored playback. Removing a binding exposes the
 // underlying animation again without sending playback updates over the socket.
-export function createControls(pressables) {
+export function createControls(pressables, playerMotion) {
   let states = new Map();
+  let playerControl;
   const owners = new Map();
 
   function sync(rows = [], reset, edited) {
     const next = new Map();
     owners.clear();
+    playerControl = undefined;
     for (const { id, definition } of rows) {
       const old = states.get(id);
       const signature = JSON.stringify(definition);
@@ -17,6 +19,7 @@ export function createControls(pressables) {
         id, signature, definition, value: definition.initial, rate: 0, timing: null, bindings: [],
       };
       next.set(id, state);
+      if (definition.playerPosition) playerControl = state;
       for (const key of definition.tracks) owners.set(key, state);
     }
     states = next;
@@ -74,6 +77,17 @@ export function createControls(pressables) {
     return changed;
   }
 
+  function placePlayer(seek = false) {
+    if (!playerMotion) return false;
+    const moved = playerMotion.followControl(playerControl?.definition.playerPosition,
+      playerControl ? fraction(playerControl) : 0, seek);
+    if (moved && playerControl.pending) {
+      playerControl.timing.firstChangedFrameMs = performance.now();
+      playerControl.pending = false;
+    }
+    return moved;
+  }
+
   // Compare evaluated properties before pivot and physical depression offsets.
   // A constant segment can advance its playhead without producing any change.
   function sample(tracks, evaluator) {
@@ -94,7 +108,13 @@ export function createControls(pressables) {
   function inspect({ id, value }) {
     const state = states.get(id);
     if (!state) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown viewer control.');
-    if (value !== undefined) set(state, value);
+    if (value !== undefined) {
+      set(state, value);
+      if (state === playerControl) {
+        state.pending = false;
+        placePlayer(true);
+      }
+    }
     return { id, value: state.value, rate: state.rate, fraction: fraction(state), timing: state.timing };
   }
 
@@ -102,5 +122,5 @@ export function createControls(pressables) {
     registry.registerDefinition(behaviorLiveOperations.inspectControl, inspect);
     registry.registerDefinition(behaviorLiveOperations.setControl, inspect);
   }
-  return { sync, index, bind, advance, sample, register, owns: id => owners.has(id) };
+  return { sync, index, bind, advance, placePlayer, sample, register, owns: id => owners.has(id) };
 }

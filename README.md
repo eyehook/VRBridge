@@ -84,6 +84,8 @@ Meshes, groups, instance collections, and particle emitters can follow another g
 
 The bridge saves scenes in manifest format 5 and leaves incompatible manifests intact.
 
+At startup the bridge checks referenced meshes, textures, and terrain. Warnings identify unavailable assets and their affected scene components. Missing meshes are omitted from rendering, object textures fall back to the base material, and unavailable floor and sky textures use their default appearances. Unavailable active terrain falls back to the flat floor. Scatter collections that depend on unavailable terrain keep their recipes, but their placements are unavailable until the terrain is restored and the bridge restarted, or the recipe is replaced. These fallbacks preserve the saved asset references.
+
 ## Particle emitters
 
 Use `scene.create` with `type: "particleEmitter"` to make snowfall, fountains, smoke, or attached auras. The emitter follows the same parenting and animation rules as meshes. Choose local space to carry existing particles with the emitter or world space to leave them behind as it moves.

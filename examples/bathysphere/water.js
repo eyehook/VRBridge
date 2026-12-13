@@ -1,8 +1,8 @@
-import { passes, passFrames } from './depth.js';
+import { driftBandHeight, passes, passFrames } from './depth.js';
 import * as T from 'three';
 
 // A single opaque water column with slanted sun streaks and edge extinction.
-export function water({mesh, op, depth, group, zones, maxDepth, drift, bindPosition}) {
+export function water({mesh, depth, group, zones, maxDepth, drift, bindPosition}) {
   const plane = new T.PlaneGeometry(52,44,192,96);
   const p = plane.attributes.position, colors = [];
   for (let i=0; i<p.count; i++) {
@@ -35,17 +35,11 @@ export function water({mesh, op, depth, group, zones, maxDepth, drift, bindPosit
     for (const band of [-1,0,1]) {
       const mote = new T.Mesh(grain,tint);
       mote.scale.setScalar(.004+.003*Math.sin(41*j));
-      mote.position.set(3.7*Math.sin(234*j),12*(band+(j*.618034)%1)-6,
+      mote.position.set(3.7*Math.sin(234*j),driftBandHeight*(band+(j*.618034)%1-.5),
         -3.5+1.7*Math.sin(87*j));
       dust.add(mote);
     }
   }
   drift(mesh('Sounding drift',dust,[0,1.2,0]));
 
-  op('scene.create',{type:'particleEmitter',name:'Plankton in the lamp beam',position:[0,4,-3.6],
-    particles:{simulationSpace:'world',capacity:600,emissionRate:32,prewarm:true,
-      spawnShape:{type:'rectangle',width:7,depth:4},direction:[0,-1,0],spread:12,
-      lifetime:{min:10,max:16},speed:{min:.32,max:.55},size:{min:.006,max:.024},
-      wind:[.09,0,0],turbulence:{amplitude:.05,frequency:.4},
-      opacityTrack:[{time:0,value:0},{time:.2,value:.65},{time:.8,value:.45},{time:1,value:0}]}});
 }

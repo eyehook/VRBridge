@@ -1,6 +1,6 @@
 import { behaviorLiveOperations } from './behavior-schema.js';
 import { particleStatsOperation } from './particle-schema.js';
-import { parentSnapshotOperation } from './api-schema.js';
+import { parentSnapshotOperation, sceneLoadOperation } from './api-schema.js';
 import { failure } from './protocol.js';
 
 export function connectApplication({ version, registry, renderScene, onStatus }) {
@@ -70,6 +70,7 @@ export function connectApplication({ version, registry, renderScene, onStatus })
           }
         }).catch(error => {
           if (!session.signal.aborted) {
+            renderScene.sceneSyncFailed(error);
             console.error('VRBridge scene sync failed:', error);
             onStatus(true, 'Connected · scene could not load');
           }
@@ -80,7 +81,9 @@ export function connectApplication({ version, registry, renderScene, onStatus })
       active.set(requestId, controller);
       const timer = setTimeout(() => controller.abort(), command.timeoutMs);
       try {
-        if (Object.values(behaviorLiveOperations).some(({ name }) => name === command.operation) || command.operation === 'diagnostics.capture' || command.operation === parentSnapshotOperation.name || command.operation === particleStatsOperation.name) await sceneQueue;
+        if (Object.values(behaviorLiveOperations).some(({ name }) => name === command.operation) || command.operation === 'diagnostics.capture' ||
+            command.operation === parentSnapshotOperation.name || command.operation === particleStatsOperation.name ||
+            command.operation === sceneLoadOperation.name) await sceneQueue;
         const result = await registry.dispatch(command, controller.signal);
         if (!controller.signal.aborted && socket.readyState === WebSocket.OPEN) {
           let payload;

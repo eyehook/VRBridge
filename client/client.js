@@ -242,9 +242,9 @@ function updateXR(frame, reference, head, dt, { left, right }, allowMovement, wa
 }
 
 const playerDelta = new THREE.Vector3();
-const playerMotion = createPlayerMotion((position, jump) => {
+const playerMotion = createPlayerMotion((position, jump, controlled) => {
   const immersive = renderer.xr.isPresenting;
-  if (jump) playerDelta.subVectors(position, rig.position);
+  if (jump || controlled) playerDelta.subVectors(position, rig.position);
   rig.position.copy(position);
   rig.updateMatrixWorld(true);
   pendingSpawn = undefined;
@@ -257,10 +257,10 @@ const playerMotion = createPlayerMotion((position, jump) => {
   const x = position.x + (immersive ? headOffset.x : 0);
   const z = position.z + (immersive ? headOffset.z : 0);
   if (!terrain.active) ground.recenter(x, z);
+  if (jump || controlled) parentTracking.translate(playerDelta, immersive);
   if (jump) {
     if (terrain.active) terrain.update(x, z);
     playerJumped = true;
-    parentTracking.translate(playerDelta, immersive);
     spatialMark.cancel();
     renderScene.interruptParticles();
   }
@@ -268,6 +268,7 @@ const playerMotion = createPlayerMotion((position, jump) => {
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
 const renderScene = createSceneRenderer(scene, parentTracking.frames, { ground, terrain, textures, setSky, playerMotion });
 renderScene.registerBehaviors(registry);
+renderScene.registerDiagnostics(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
 let trackedReference;
 let trackingInterrupted = false;
@@ -304,7 +305,7 @@ renderer.setAnimationLoop((time, frame) => {
     inAdmin = Boolean(input.admin);
     const toggledSettings = input.admin?.settings;
     if (toggledSettings) setSettingsOpen(!adminSettings.open);
-    const wasRiding = playerMotion.riding;
+    const wasRiding = playerMotion.riding || playerMotion.controlled;
     if (!inAdmin && !adminSettings.open && viewer && !trackingInterrupted) playerMotion.advance(elapsed);
     updateXR(frame, reference, viewer?.transform, dt, input, !adminSettings.open && !toggledSettings, wasRiding);
     if (adminSettings.open) {

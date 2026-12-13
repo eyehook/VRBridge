@@ -10,9 +10,12 @@ import test from 'node:test';
 import WebSocket from 'ws';
 import { Color, DoubleSide, ExtrudeGeometry, FrontSide, Object3D, Quaternion, Scene, Shape, Vector3 } from 'three';
 import { instanceBytes, unpackInstances } from '../client/instance-format.js';
-import { createRegistry } from '../client/operations.js';
+import { createRegistry, invalid } from '../client/operations.js';
+import { sceneLoadOperation } from '../client/api-schema.js';
 import { createParentTracking } from '../client/tracking.js';
 import { createSceneRenderer } from '../client/scene.js';
+import { createGround } from '../client/ground.js';
+import { createTerrain } from '../client/terrain.js';
 import { createFrameProfiler, profileOperation } from '../client/frame-profiler.js';
 import { particleStatsOperation } from '../client/particle-schema.js';
 
@@ -255,7 +258,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
+    'api.describe', 'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
     'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.clear',
     'terrain.get', 'terrain.set', 'terrain.getHeight',
@@ -269,7 +272,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'control.create', 'control.update', 'control.get', 'control.list', 'control.delete',
     'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
-    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
+    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
@@ -1052,6 +1055,76 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('scatter.get', { id })).result.recipe, circle);
     assert.deepEqual((await call('instances.get', { id, limit: circular.result.instanceCount })).result.instances, ring);
 
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const texture = await run('scene.create', {
+      type: 'box', name: 'Base material fallback', material: { textureId: wood.id, color: '#123456' },
+    });
+    await run('scene.setFloor', { floor: { textureId: wood.id, tileSize: 2 } });
+    await run('scene.setFloorVisibility', { visible: false });
+    await run('terrain.set', { terrain });
+    const scenePath = join(checkout, 'scene-data', 'scene.json');
+    const saved = await readFile(scenePath, 'utf8');
+    const assets = [
+      join(checkout, 'scene-data', 'terrain', asset.id, 'height.u16.gz'),
+      join(checkout, 'scene-data', 'meshes', meshId, 'mesh.bin'),
+      join(checkout, 'scene-data', 'textures', wood.id, 'image'),
+    ];
+    await stopBridge();
+    for (const file of assets) await rename(file, file + '.backup');
+    base = await startBridge(4096);
+    assert.equal(await readFile(scenePath, 'utf8'), saved);
+    assert.deepEqual(await run('terrain.get'), { terrain });
+    assert.equal((await run('scene.get', { id: texture.id })).material.textureId, wood.id);
+    assert.deepEqual((await run('scatter.get', { id })).recipe, circle);
+    assert.equal((await call('instances.get', { id, limit: 4 })).error.code, 'OBJECT_NOT_FOUND');
+    const degradedSession = await (await bootstrap(version)).json();
+    const recoveredViewer = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version,
+      degradedSession.token, { origin: base });
+    try {
+      const snapshot = JSON.parse((await once(recoveredViewer, 'message'))[0]);
+      assert.equal(snapshot.terrainAsset, null);
+      assert.deepEqual(snapshot.unavailableScatter, [{ id, terrainId: asset.id }]);
+      const scene = new Scene();
+      const textures = { acquire: () => ({ ready: Promise.reject(new Error('Texture unavailable')), release() {} }) };
+      const ground = createGround(scene, textures);
+      const terrainRenderer = createTerrain(scene, active => ground.setTerrainActive(active));
+      const render = createSceneRenderer(scene, undefined, { ground, textures, terrain: terrainRenderer });
+      const registry = createRegistry();
+      render.registerDiagnostics(registry);
+      const report = async () => (await registry.dispatch({ operation: sceneLoadOperation.name, params: {} })).result;
+      assert.equal((await report()).available, false);
+      const count = await render({ ...snapshot, objects: snapshot.objects.filter(object => object.id === texture.id) });
+      const box = scene.getObjectByName('Base material fallback');
+      assert.equal(box.material.color.getHexString(), '123456');
+      assert.equal(box.material.map, null);
+      assert.equal(ground.material.map, null);
+      assert.equal(scene.children[0].visible, true);
+      assert.equal(terrainRenderer.active, false);
+      assert.equal(count, 4);
+      const load = await report();
+      assert.equal(invalid(load, sceneLoadOperation.response), null);
+      assert.equal(load.available, true);
+      assert.deepEqual(load.objects.find(row => row.id === texture.id), {
+        id: texture.id, status: 'fallback',
+        resources: [{ kind: 'texture', assetId: wood.id, status: 'fallback', reason: 'Texture unavailable' }],
+      });
+      assert.equal(load.objects.find(row => row.id === id).resources[0].assetId, asset.id);
+      assert.equal(load.environment.find(row => row.id === 'terrain').status, 'fallback');
+    } finally {
+      recoveredViewer.terminate();
+    }
+    await run('scene.update', { id: texture.id, position: [1, 2, 3] });
+    await stopBridge();
+    for (const file of assets) await rename(file + '.backup', file);
+    base = await startBridge(4096);
+    assert.deepEqual((await run('instances.get', { id, limit: circular.result.instanceCount })).instances, ring);
+    assert.deepEqual(await run('terrain.getHeight', sample), { available: true, y: 1.5 });
+    await run('terrain.set', { terrain: null });
+    await run('scene.setFloorVisibility', { visible: true });
   });
 
   await t.test('behavior definitions survive restart while browser actions stay temporary', async () => {
@@ -1059,6 +1132,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     base = await startBridge(4096);
     await call('scene.clear');
     const { result: box } = await call('scene.create', { type: 'box' });
+    const { result: assembly } = await call('group.create', { label: 'Controls', children: [box.id] });
     const { result: volume } = await call('volume.create', {
       anchor: { kind: 'entity', id: box.id }, shape: { type: 'sphere', radius: 2 },
     });
@@ -1077,6 +1151,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       source: { type: 'pressable', event: 'press', pressable: pressable.id },
       actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
     });
+    const playerControl = await call('control.create', {
+      min: 0, max: 10, initial: 0, inputs: [{ pressable: pressable.id, rate: 1 }], tracks: [],
+      playerPosition: { atMin: [0, 0, 0], atMax: [0, -10, 0] },
+    });
+    assert.equal(playerControl.success, true, JSON.stringify(playerControl.error));
     assert.ok(volume.id);
     assert.ok(trigger.id);
     assert.equal((await call('trigger.invoke', { id: trigger.id })).error.code, 'DISCONNECTED');
@@ -1086,6 +1165,21 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('volume.get', { id: volume.id })).result, volume);
     assert.deepEqual((await call('pressable.list')).result, [pressable]);
     assert.deepEqual((await call('trigger.get', { id: press.id })).result, press);
+    assert.deepEqual((await call('control.get', { id: playerControl.result.id })).result, playerControl.result);
+    const { result: summary } = await call('scene.summary');
+    assert.equal(summary.source, 'savedScene');
+    assert.equal(summary.objectCount, 2);
+    assert.deepEqual(summary.entities, [{ id: assembly.id, type: 'group', label: 'Controls', childCount: 1 }]);
+    assert.deepEqual(summary.volumes, [{ id: volume.id, anchor: { kind: 'entity', id: box.id } }]);
+    assert.deepEqual(summary.pressables, [{ id: pressable.id, target: box.id }]);
+    assert.deepEqual(summary.controls, [{
+      id: playerControl.result.id, pressables: [pressable.id], tracks: [], drivesPlayer: true,
+    }]);
+    assert.deepEqual(summary.triggers[0], {
+      id: trigger.id, source: { type: 'spatial', event: 'enter', volume: volume.id, anchor: { kind: 'reference', reference: 'headset' } },
+      actions: [{ type: 'entity.setVisible', target: box.id }],
+    });
+    assert.equal((await call('diagnostics.sceneLoad')).error.code, 'DISCONNECTED');
     for (const file of ['controller-input', 'behavior-schema', 'behavior', 'detection', 'pressable']) {
       assert.equal((await fetch(base + '/' + file + '.js')).status, 200);
     }
@@ -1099,6 +1193,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await render(original);
     const registry = createRegistry();
     render.registerBehaviors(registry);
+    render.registerDiagnostics(registry);
     let sceneQueue = Promise.resolve();
     socket.on('message', data => {
       const message = JSON.parse(data);
@@ -1109,6 +1204,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     });
 
     const mesh = rendered.getObjectByProperty('isMesh', true);
+    const { result: load } = await call('diagnostics.sceneLoad');
+    assert.equal(load.available, true);
+    assert.deepEqual(load.objects.find(row => row.id === box.id), { id: box.id, status: 'loaded', resources: [] });
     assert.deepEqual((await call('pressable.inspect', { id: pressable.id })).result, {
       id: pressable.id, enabled: true, contact: false, activated: false, depression: 0, lastCancellation: null,
     });

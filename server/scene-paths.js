@@ -1,4 +1,5 @@
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,6 +8,13 @@ export const meshDirectory = join(sceneDirectory, 'meshes');
 export const textureDirectory = join(sceneDirectory, 'textures');
 export const instanceDirectory = join(sceneDirectory, 'instances');
 export const instanceFilename = /^instances-[a-f0-9-]{36}\.bin$/;
+export const terrainDirectory = join(sceneDirectory, 'terrain');
+
+export async function checkAssetFile(path) {
+  const file = await stat(path);
+  if (!file.isFile() || !file.size) throw new Error('Expected a nonempty asset file.');
+  await access(path, constants.R_OK);
+}
 
 const legacy = fileURLToPath(new URL('../uploads/', import.meta.url));
 const assetId = /^[a-f0-9]{64}$/;

@@ -10,6 +10,27 @@ const operation = (name, description, parameters, response) => ({ name, descript
 export const devices = ['headset', 'leftController', 'rightController'];
 const number = { type: 'number' };
 const boolean = { type: 'boolean' };
+const string = { type: 'string' };
+const array = items => ({ type: 'array', items });
+const nonnegativeInteger = { type: 'integer', minimum: 0 };
+const sceneLoadResource = object({
+  kind: { enum: ['mesh', 'texture', 'terrain', 'scatter', 'object'] },
+  assetId: string,
+  status: { enum: ['loaded', 'fallback', 'unavailable'] },
+  reason: string,
+}, ['kind', 'status']);
+const sceneLoadComponent = object({
+  id: string,
+  status: { enum: ['loaded', 'fallback', 'unavailable', 'default'] },
+  resources: array(sceneLoadResource),
+}, ['id', 'status', 'resources']);
+export const sceneLoadOperation = operation('diagnostics.sceneLoad',
+  'Read the connected viewer’s latest scene load results after queued scene updates. Reports resource fallbacks and failures separately from the saved definition.',
+  object(), object({
+    source: { enum: ['viewer'] }, available: boolean, reason: string,
+    objects: array(sceneLoadComponent), environment: array(sceneLoadComponent),
+  }, ['source', 'available', 'objects', 'environment']));
+
 export const tuple = (length, items = number) => ({ type: 'array', minItems: length, maxItems: length, items });
 export const worldPosition = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
 export const animationEasing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
@@ -192,7 +213,31 @@ export function sceneOperations(limits) {
   const membership = { parent, children: members };
   const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
   const sceneDescriptors = { type: 'array', items: descriptor };
+  const summaryEntity = {
+    id, type: string, name, parent: storedParent, label, childCount: nonnegativeInteger,
+    instanceCount: count, generator,
+  };
+  const summaryAnchor = { oneOf: [
+    object({ kind: { enum: ['entity'] }, id }, ['kind', 'id']),
+    object({ kind: { enum: ['reference'] }, reference: { enum: parentReferences } }, ['kind', 'reference']),
+  ] };
+  const behaviorLink = (fields, optional = {}) =>
+    array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
+  const triggerSource = object({
+    type: string, event: string, hand: string, button: string, volume: id, pressable: id, anchor: summaryAnchor,
+  }, ['type']);
   return {
+    summary: operation('scene.summary', 'Summarize the saved scene hierarchy, collections and behavior links. Nested ordinary entities are available through group.get and scene.get.',
+      object(), object({
+        source: { enum: ['savedScene'] },
+        objectCount: nonnegativeInteger,
+        entities: array(object(summaryEntity, ['id', 'type'])),
+        volumes: behaviorLink({ anchor: summaryAnchor }),
+        pressables: behaviorLink({ target: id }),
+        triggers: behaviorLink({ source: triggerSource, actions: array(object({ type: string, target: id }, ['type'])) }),
+        controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean }),
+        animations: array(object({ id, targetId: id, property: string, pathId: id }, ['id', 'targetId', 'property'])),
+      }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'controls', 'animations'])),
     createGroup: operation('group.create', 'Create a labeled group from root entities or create an empty group. Position defaults to the center of the current world bounds or the origin.',
       object({ ...groupSpec, children: members }, ['label']), group),
     getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',

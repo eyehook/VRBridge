@@ -1,6 +1,7 @@
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
+import { sceneLoadOperation } from './api-schema.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
 import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
@@ -16,15 +17,18 @@ import { instanceBytes } from './instance-format.js';
 import { primitive } from './primitive.js';
 
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
+const errorReason = error => String(error?.message ?? error).slice(0, 512);
 
 export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion } = {}) {
   const managed = new Map();
   const errors = new Map();
+  const unavailableScatter = new Map();
   const emitters = new Map();
+  const environment = new Map();
+  let sceneLoaded = false;
+  let syncFailure;
   let particleSession;
-  let floorError = false;
-  let skyError = false;
-  let terrainError = false;
+  let floorVisible = true;
   const meshes = createMeshCache();
 
   const evaluator = createTransformEvaluator({ materialColor: true });
@@ -42,7 +46,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const zeroPivot = [0, 0, 0];
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
   const pressables = createPressableRuntime(scene, referenceFrames);
-  const controls = createControls(pressables);
+  const controls = createControls(pressables, playerMotion);
   let pressableFrame;
   let lastInteractionTime;
 
@@ -173,9 +177,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     const now = frameTime + clockOffset;
     animationTime = now;
     evaluated.clear();
+    controls.placePlayer();
     for (const id of pressables.targets()) evaluateEntry(id, now);
     if (pressableFrame) {
       const changed = controls.advance(pressableFrame.dt);
+      if (changed) controls.placePlayer();
       // A controlled parent may already have been sampled for its pressable.
       // Re-evaluate it without sampling either hand a second time.
       pressableFrame = undefined;
@@ -345,12 +351,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       entry = undefined;
     }
     const textureId = data.material.textureId;
-    const replaceTexture = textureId !== entry?.data.material.textureId;
+    const replaceTexture = textureId !== entry?.data.material.textureId || Boolean(textureId && !entry?.texture);
     const texture = replaceTexture && textureId ? textures.acquire(textureId) : undefined;
     const geometryAsset = data.meshId && data.meshId !== entry?.data.meshId ? meshes.acquire(data.meshId) : undefined;
     try {
-      const [map, uploadedGeometry] = await Promise.all([texture?.ready, geometryAsset?.ready]);
+      const [textureResult, uploadedGeometry] = await Promise.all([
+        texture?.ready.then(map => ({ map }), error => ({ error })),
+        geometryAsset?.ready,
+      ]);
       signal?.throwIfAborted();
+      const map = textureResult?.map;
+      const textureError = textureResult?.error;
       if (entry) {
         if (geometryAsset) {
           entry.mesh.geometry = uploadedGeometry;
@@ -364,7 +375,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         if (replaceTexture) {
           setTexture(entry.mesh, map ?? null);
           entry.texture?.release();
-          entry.texture = texture;
+          entry.texture = textureError ? undefined : texture;
         }
         apply(entry.mesh, data);
         entry.data = data;
@@ -377,17 +388,27 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         setTexture(mesh, map ?? null);
 
         managed.set(data.id, {
-          data, mesh, texture, geometryAsset,
+          data, mesh, texture: textureError ? undefined : texture, geometryAsset,
           ...(instanced ? { ids: [], slots: new Map() } : {}),
         });
       }
-      errors.delete(data.id);
+      if (textureError) {
+        texture.release();
+        console.warn(`VRBridge texture ${textureId} unavailable for ${data.id}. Using the base material.`, textureError);
+        errors.set(data.id, { kind: 'texture', assetId: textureId, status: 'fallback', reason: errorReason(textureError) });
+      } else {
+        errors.delete(data.id);
+      }
     } catch (error) {
       texture?.release();
       geometryAsset?.release();
       if (signal?.aborted) return;
+      if (geometryAsset) remove(data.id);
       console.warn('VRBridge could not render a scene object:', data.id, error);
-      errors.set(data.id, error);
+      errors.set(data.id, {
+        ...(geometryAsset ? { kind: 'mesh', assetId: data.meshId } : { kind: 'object' }),
+        status: 'unavailable', reason: errorReason(error),
+      });
     }
   }
 
@@ -459,28 +480,64 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     if (visibility.has(id)) entry.mesh.visible = visibility.get(id);
   }
 
+  function recordEnvironment(id, selection, kind, assetId, error) {
+    const status = error ? 'fallback' : selection ? 'loaded' : 'default';
+    const resources = assetId ? [{
+      kind, assetId, status: error ? 'fallback' : 'loaded', ...(error ? { reason: errorReason(error) } : {}),
+    }] : [];
+    environment.set(id, { id, status, resources });
+  }
+
   async function updateAppearance(apply, appearance, signal, label) {
-    if (!apply) return false;
+    if (!apply) return;
     try {
       await apply(appearance, signal);
-      return false;
+      recordEnvironment(label, appearance, 'texture', appearance?.textureId);
     } catch (error) {
       signal?.throwIfAborted();
       console.error(`VRBridge ${label} could not load:`, error);
-      return true;
+      await apply(null, signal);
+      recordEnvironment(label, appearance, 'texture', appearance?.textureId, error);
     }
   }
 
   async function updateTerrain(message, signal) {
     if (!terrain) return;
+    const selection = message.terrain ?? null;
     try {
-      await terrain.set(message.terrain ?? null, message.terrainAsset, signal);
-      terrainError = false;
+      await terrain.set(selection, message.terrainAsset, signal);
+      recordEnvironment('terrain', selection, 'terrain', selection?.terrainId);
     } catch (error) {
       signal?.throwIfAborted();
-      terrainError = true;
       console.error('VRBridge terrain could not load:', error);
+      await terrain.set(null, null, signal);
+      recordEnvironment('terrain', selection, 'terrain', selection?.terrainId, error);
     }
+    ground?.setVisible(floorVisible || environment.get('terrain')?.status === 'fallback');
+  }
+
+  function sceneLoad() {
+    const objects = [];
+    if (sceneLoaded) {
+      for (const id of new Set([...managed.keys(), ...errors.keys(), ...unavailableScatter.keys()])) {
+        const entry = managed.get(id);
+        const issue = errors.get(id);
+        const terrainId = unavailableScatter.get(id);
+        const resources = [];
+        if (entry?.geometryAsset) resources.push({ kind: 'mesh', assetId: entry.data.meshId, status: 'loaded' });
+        if (entry?.texture) resources.push({ kind: 'texture', assetId: entry.data.material.textureId, status: 'loaded' });
+        if (issue) resources.push(issue);
+        if (terrainId) resources.push({
+          kind: 'scatter', assetId: terrainId, status: 'unavailable',
+          reason: 'Scatter placement is unavailable. Restore the terrain asset or replace the scatter recipe.',
+        });
+        objects.push({ id, status: terrainId ? 'unavailable' : issue?.status ?? 'loaded', resources });
+      }
+    }
+    return {
+      source: 'viewer', available: sceneLoaded, objects, environment: sceneLoaded ? [...environment.values()] : [],
+      ...(!sceneLoaded ? { reason: syncFailure ?? 'The viewer has not applied a scene snapshot.' } : {}),
+    };
   }
 
   async function render(message, signal) {
@@ -527,6 +584,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
           restoreOverrides(object.id);
           resetInstances(object.id);
         }
+        unavailableScatter.clear();
+        for (const { id, terrainId } of message.unavailableScatter ?? []) unavailableScatter.set(id, terrainId);
         const states = new Map((message.particlePlayback ?? []).map(state => [state.id, state]));
         for (const object of message.objects) {
           attach(object.id);
@@ -538,24 +597,26 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
           authoredParticlePlayback.set(object.id, signature);
         }
         syncBehaviors(message.behaviors, freshSession);
-        ground?.setVisible(message.floorVisible ?? true);
-        skyError = await updateAppearance(updateSky, message.sky ?? null, signal, 'sky');
-        floorError = await updateAppearance(ground?.setAppearance, message.floor ?? null, signal, 'floor');
+        floorVisible = message.floorVisible ?? true;
+        ground?.setVisible(floorVisible);
+        await updateAppearance(updateSky, message.sky ?? null, signal, 'sky');
+        await updateAppearance(ground?.setAppearance, message.floor ?? null, signal, 'floor');
         if (ground) terrain?.setMaterial(ground.material);
         await updateTerrain(message, signal);
         break;
       }
       case 'scene.sky':
-        skyError = await updateAppearance(updateSky, message.sky, signal, 'sky');
+        await updateAppearance(updateSky, message.sky, signal, 'sky');
         break;
       case 'scene.terrain':
         await updateTerrain(message, signal);
         break;
       case 'scene.floorVisibility':
-        ground?.setVisible(message.visible);
+        floorVisible = message.visible;
+        ground?.setVisible(floorVisible || environment.get('terrain')?.status === 'fallback');
         break;
       case 'scene.floor':
-        floorError = await updateAppearance(ground?.setAppearance, message.floor, signal, 'floor');
+        await updateAppearance(ground?.setAppearance, message.floor, signal, 'floor');
         if (ground) terrain?.setMaterial(ground.material);
         break;
       case 'scene.behaviors':
@@ -568,6 +629,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       case 'scene.hierarchy':
         interruptParticles();
         for (const id of message.deleted) {
+          unavailableScatter.delete(id);
           visibility.delete(id);
           emission.delete(id);
           authoredParticlePlayback.delete(id);
@@ -600,7 +662,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         restoreOverrides(message.object.id);
         if (signal?.aborted) break;
         attach(message.object.id);
-        if (message.resetInstances) resetInstances(message.object.id);
+        if (message.resetInstances) {
+          unavailableScatter.delete(message.object.id);
+          resetInstances(message.object.id);
+        }
         if (message.instances) changeInstances(message.object.id, message.instances);
         break;
       case 'scene.instances':
@@ -630,6 +695,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         indexAnimations();
         break;
       case 'scene.delete':
+        unavailableScatter.delete(message.id);
         visibility.delete(message.id);
         emission.delete(message.id);
         authoredParticlePlayback.delete(message.id);
@@ -638,6 +704,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        unavailableScatter.clear();
         playerMotion?.stop();
         syncBehaviors({}, true);
         visibility.clear();
@@ -652,10 +719,22 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         break;
     }
     tickSceneOnly();
-    return errors.size + Number(floorError) + Number(skyError) + Number(terrainError);
+    if (message.type === 'scene.snapshot' && !signal?.aborted) {
+      sceneLoaded = true;
+      syncFailure = undefined;
+    }
+    return errors.size + [...unavailableScatter.keys()].filter(id => !errors.has(id)).length +
+      [...environment.values()].filter(({ status }) => status === 'fallback').length;
   }
   return Object.assign(render, {
     tick, interruptParticles,
+    sceneSyncFailed(error) {
+      sceneLoaded = false;
+      syncFailure = errorReason(error);
+    },
+    registerDiagnostics(registry) {
+      registry.registerDefinition(sceneLoadOperation, sceneLoad);
+    },
     registerBehaviors(registry) {
       controls.register(registry);
       behavior.register(registry);

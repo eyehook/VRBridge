@@ -1,20 +1,25 @@
 # VRBridge handoff
 
-Last updated December 12, 2026. Branch `main`. Version `0.2.45`.
+Last updated December 12, 2026. Branch `main`. Version `0.2.50`.
 
 ## Changes in this push
 
-- Added the [VRBridge Constitution](CONSTITUTION.md) and its seven-question architectural review checklist. The 15 articles leave backward compatibility open while the API evolves.
-- Updated [project instructions](AGENTS.md) to require constitutional review, disclosure of conflicts, and compliant alternatives.
+- Amended Article 4 to allow a browser joining a running single-viewer bridge to inherit temporary playback timing and emitter controls.
+- Added startup warnings and viewer fallbacks for unavailable mesh, texture, and terrain assets. Recovery preserves saved references and terrain-dependent scatter recipes.
+- Added `scene.summary` for saved hierarchy and behavior links, and `diagnostics.sceneLoad` for viewer load results and fallbacks.
+- Updated the Bathysphere builder so all three mote layers rise on descent, fall on ascent, and hold with depth. The local saved scene was updated through the public API. It lives in the Git-ignored scene store.
+- Added the optional bounded-control `playerPosition` binding for reversible rig movement between world positions. The Bathysphere still uses moving ocean layers for its dive.
 
 ## Verification
 
-- Verified consecutive article numbering, the checklist link and the removal of the backward compatibility article. Git whitespace checks passed.
-- Documentation and version changes only. Runtime tests were not rerun.
+- All 63 automated tests passed, including degraded scene startup and asset recovery, API discovery, viewer diagnostics, and reversal with pressables on a moving rig.
+- Verified all three mote bindings in the local saved Bathysphere and in a fresh desktop rebuild. Git whitespace checks passed.
 
 ## Remaining work
 
-- Repeat Quest profiling during descent and reversal. Compare activation and first-change timestamps, and check for visible recycling near the porthole edges.
+- On Quest 3, verify a player-bound control with cabin-mounted pressables through descent, reversal, hold, tracking loss, and Admin transitions. Confirm headset and controller offsets stay aligned with the cabin.
+
+- Repeat Quest profiling during the Bathysphere descent and reversal. Compare activation and first-change timestamps, check for visible band recycling near the porthole edges, and review the cyan mote layer that replaced the searchlight glow.
 
 - On Quest, verify a pressable-triggered ride with elevation changes, entering Admin mid-ride, and teleporting to end a ride. Check position and controller parenting during motion, followed by terrain walking.
 

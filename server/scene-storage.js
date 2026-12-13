@@ -1,5 +1,5 @@
 import { createHeightfield } from '../client/heightfield.js';
-import { readTerrainGrid, terrainMetadata } from './terrain.js';
+import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
 import { behaviorCollections } from '../client/behavior-schema.js';
@@ -68,9 +68,14 @@ export async function openSceneStorage() {
             if (invalid(terrainFrame, tuple(16))) throw new Error('Invalid saved scatter terrain frame.');
             const { terrainId, origin } = recipe.terrain;
             if (lastTerrain?.asset.id !== terrainId) {
-              const asset = await terrainMetadata(terrainId);
-              if (!asset) throw new Error('Missing saved scatter terrain asset.');
-              lastTerrain = { asset, bytes: await readTerrainGrid(asset) };
+              try {
+                const asset = await checkTerrainAsset(terrainId);
+                lastTerrain = { asset, bytes: await readTerrainGrid(asset) };
+              } catch (error) {
+                console.warn(`VRBridge startup: terrain ${terrainId} unavailable for scatter ${id}. Scatter placement is unavailable. ${error.message}`);
+                collections.set(id, { recipe, terrainFrame, rows: new Map(), unavailable: true });
+                continue;
+              }
             }
             field = createHeightfield(lastTerrain.asset.manifest, origin, lastTerrain.bytes);
           }
@@ -106,6 +111,11 @@ export async function openSceneStorage() {
         if (invalid(rows, list) || new Set(rows.map(({ id }) => id)).size !== rows.length) {
           throw new Error('Invalid saved behavior definitions.');
         }
+      }
+      const controls = behaviors.control ?? [];
+      if (controls.filter(({ definition }) => definition.playerPosition).length > 1 ||
+          controls.some(({ definition }) => !definition.tracks.length && !definition.playerPosition)) {
+        throw new Error('Saved controls must have a binding, and only one may bind the player position.');
       }
       return { nextId, objects, collections, animations, paths, behaviors, floor, floorVisible, sky, terrain };
     } catch (error) {

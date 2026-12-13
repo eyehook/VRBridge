@@ -14,15 +14,21 @@ export function validatePlayerAction(action) {
 export function createPlayerMotion(place) {
   const evaluate = createPathEvaluator();
   const position = new Vector3();
+  const lastControlledPosition = new Vector3();
   const playhead = { time: 0, direction: 1 };
   let ride;
   let placed = false;
+  let controlBinding;
+  let controlPositionCurrent = false;
 
   function stop() {
     ride = undefined;
   }
 
   function execute(action) {
+    if (controlBinding) {
+      throw new OperationError('PLAYER_CONTROLLED', 'The player rig is bound to a control. Use control.setValue or remove the binding.');
+    }
     if (action.type === 'player.stop') return stop();
     if (action.type === 'player.teleport') {
       ride = undefined;
@@ -49,7 +55,36 @@ export function createPlayerMotion(place) {
   function reset() {
     stop();
     placed = false;
+    controlPositionCurrent = false;
   }
 
-  return { execute, advance, stop, reset, get riding() { return Boolean(ride); }, get placed() { return placed; } };
+  function followControl(binding, fraction, seek = false) {
+    if (!binding) {
+      controlBinding = undefined;
+      controlPositionCurrent = false;
+      return false;
+    }
+    const jump = seek || controlBinding !== binding || !controlPositionCurrent;
+    if (controlBinding !== binding) stop();
+    controlBinding = binding;
+    const { atMin, atMax } = binding;
+    position.set(
+      atMin[0] + (atMax[0] - atMin[0]) * fraction,
+      atMin[1] + (atMax[1] - atMin[1]) * fraction,
+      atMin[2] + (atMax[2] - atMin[2]) * fraction,
+    );
+    if (controlPositionCurrent && lastControlledPosition.equals(position)) return false;
+    controlPositionCurrent = true;
+    lastControlledPosition.copy(position);
+    placed = true;
+    place(position, jump, true);
+    return true;
+  }
+
+  return {
+    execute, advance, stop, reset, followControl,
+    get riding() { return Boolean(ride); },
+    get controlled() { return Boolean(controlBinding); },
+    get placed() { return placed; },
+  };
 }

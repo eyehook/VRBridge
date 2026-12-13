@@ -30,6 +30,8 @@ The persistent scene definition describes the intended startup state. Loading a 
 
 Reconnecting an existing instance must preserve its runtime state wherever practical. If a change to the authoritative definition requires resetting part of that state, the platform must make the reset apparent to the author.
 
+In single-viewer mode, a browser connecting to an already-running bridge may inherit temporary animation timing and emitter playback controls held by that bridge. These controls are excluded from the saved scene. Loading the saved definition in a new bridge process must initialize the authored startup state.
+
 ## Article 5 — Declarative Representation
 
 A complete scene definition must be representable as serializable data using supported API constructs. Authors must be able to express behavior through defined properties, relationships, and capabilities.

@@ -4,7 +4,8 @@ import {cabin} from './cabin.js';
 import {marine} from './marine.js';
 import {controls} from './controls.js';
 import {water} from './water.js';
-import {maxDepth,initialDepth,timeline,driftFrames,bindDepth} from './depth.js';
+import {maxDepth,initialDepth,timeline,bindDepth} from './depth.js';
+import {driftLayers,driftTrack} from './drift.js';
 
 // Queue geometry first. Attaching animations after grouping keeps resting pivots intact.
 const commands=[], tracks=[];
@@ -32,16 +33,15 @@ mesh(title,cabin(),[0,0,0]);
 const {needle,rotation}=controls({mesh,op,maxDepth,initialDepth});
 depth(needle,'rotation',[0,initialDepth,maxDepth/2,maxDepth].map(d=>[d,rotation(d/maxDepth)]));
 const zones=marine({mesh,track,group});
-water({mesh,op,depth,group,zones,maxDepth,bindPosition(targetId,keyframes){
+water({mesh,depth,group,zones,maxDepth,bindPosition(targetId,keyframes){
   tracks.push({targetId,property:"position",loop:"once",keyframes});
 },drift(targetId){
-  tracks.push({targetId,property:'position',loop:'once',keyframes:driftFrames()});
+  tracks.push(driftTrack(targetId));
 }});
-op('scene.create',{type:'particleEmitter',name:'Searchlight scatter',position:[-.6,.59,-1.22],
-  particles:{capacity:80,emissionRate:18,prewarm:true,lifetime:4,speed:1.45,
-    direction:[.18,.13,-1],spread:5,color:'#97e6ff',blending:'additive',appearance:'soft',
-    opacity:.026,size:.32,sizeTrack:[{time:0,value:.6},{time:1,value:5}],
-    opacityTrack:[{time:0,value:1},{time:1,value:0}]}});
+for (const {bytes,...layer} of driftLayers()) {
+  const meshId=op('upload',bytes);
+  tracks.push(driftTrack(op('scene.create',{type:'mesh',meshId,...layer})));
+}
 op('scene.setFloorVisibility',{visible:false});
 for (const params of tracks) op('animation.create',params);
 

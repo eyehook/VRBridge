@@ -1,4 +1,5 @@
 export const maxDepth = 3000, initialDepth = maxDepth / 150, secondsToBottom = 240;
+export const driftBandHeight = 12;
 
 export function timeline(points) {
   const frames = points.map(([depth,value]) => ({time:depth/maxDepth,value}));
@@ -12,7 +13,7 @@ export function driftFrames() {
   const frames = [];
   for (let i=0; i<25; i++) {
     frames.push({time:i/25,value:[0,0,0]},
-      {time:(i+1)/25-(i===24 ? 0 : 1e-7),value:[0,12,0],easing:'step'});
+      {time:(i+1)/25-(i===24 ? 0 : 1e-7),value:[0,driftBandHeight,0],easing:'step'});
   }
   return frames;
 }

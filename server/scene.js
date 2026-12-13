@@ -1,5 +1,6 @@
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
-import { readTerrainGrid, terrainMetadata } from './terrain.js';
+import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
+import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
 import { behaviorCollections, behaviorLiveOperations, isPlayerAction } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
@@ -18,10 +19,37 @@ import { validateBatch, validateBatchOperation } from './scene-validation.js';
 import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshBounds, readMeshMetadata } from './meshes.js';
 import { readTextureMetadata } from './textures.js';
+import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.js';
 
 export async function openScene(limits, transport) {
   const { initial, save } = await openSceneStorage();
-  const terrainAsset = initial.terrain && await terrainMetadata(initial.terrain.terrainId);
+  const checks = new Map();
+  async function check(kind, id, component, fallback, read) {
+    if (!id) return null;
+    const key = `${kind} ${id}`;
+    if (!checks.has(key)) checks.set(key, Promise.resolve().then(() => read(id)));
+    try {
+      return await checks.get(key);
+    } catch (error) {
+      console.warn(`VRBridge startup: ${key} unavailable for ${component}. ${fallback} ${error.message}`);
+      return null;
+    }
+  }
+  async function checkMesh(id) {
+    if (!await readMeshMetadata(id)) throw new Error('Mesh metadata is missing.');
+    await checkAssetFile(join(meshDirectory, id, 'mesh.bin'));
+  }
+  async function checkTexture(id) {
+    if (!await readTextureMetadata(id)) throw new Error('Texture metadata is missing.');
+    await checkAssetFile(join(textureDirectory, id, 'image'));
+  }
+  for (const { id, meshId, material } of initial.objects) {
+    await check('mesh', meshId, id, 'Geometry will be omitted.', checkMesh);
+    await check('texture', material?.textureId, id, 'The base material will be used.', checkTexture);
+  }
+  await check('texture', initial.floor?.textureId, 'floor', 'The default floor appearance will be used.', checkTexture);
+  await check('texture', initial.sky?.textureId, 'sky', 'The default sky will be used.', checkTexture);
+  const terrainAsset = await check('terrain', initial.terrain?.terrainId, 'active terrain', 'The flat floor will be used.', checkTerrainAsset);
   return createSceneState(limits, {
     initial, save, terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
@@ -484,10 +512,13 @@ export function createSceneState(limits, {
         definition = { ...definition, axis: axis.map(value => value / length) };
       }
       if (definition && kind === 'control') {
-        const { min, max, initial, inputs, tracks: ids } = definition;
+        const { min, max, initial, inputs, tracks: ids, playerPosition } = definition;
         if (min >= max || initial < min || initial > max ||
             new Set(ids).size !== ids.length || new Set(inputs.map(i => i.pressable)).size !== inputs.length) {
           throw new OperationError('INVALID_PARAMETERS', 'Use ordered bounds, an in-range initial value and unique inputs and tracks.');
+        }
+        if (!ids.length && !playerPosition) {
+          throw new OperationError('INVALID_PARAMETERS', 'Bind at least one animation track or the player position.');
         }
         for (const input of inputs) {
           if (!behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
@@ -500,7 +531,11 @@ export function createSceneState(limits, {
           }
         }
         for (const row of behaviors.control.values()) {
-          if (row.id !== id && row.definition.tracks.some(key => ids.includes(key))) {
+          if (row.id === id) continue;
+          if (playerPosition && row.definition.playerPosition) {
+            throw new OperationError('INVALID_PARAMETERS', 'The player position can belong to only one control.');
+          }
+          if (row.definition.tracks.some(key => ids.includes(key))) {
             throw new OperationError('INVALID_PARAMETERS', 'A track can belong to only one control.');
           }
         }
@@ -722,10 +757,11 @@ export function createSceneState(limits, {
   }));
 
   mutate(definitions.updateScatter, async ({ id, recipe }, signal) => {
-    const current = lookupScatter(id);
+    lookupScatter(id);
+    const previous = lookup(id);
     const instanceCount = scatterCount(recipe);
-    checkCapacity(Math.max(0, instanceCount - current.rows.size));
-    const object = { ...lookup(id), instanceCount };
+    checkCapacity(Math.max(0, instanceCount - previous.instanceCount));
+    const object = { ...previous, instanceCount };
     const collection = await fitScatter(recipe, instanceCount, object, signal);
     const change = { type: 'scene.upsert', object, resetInstances: true };
     await commit(new Map(objects).set(id, object), nextId, change, signal,
@@ -735,7 +771,7 @@ export function createSceneState(limits, {
 
   function checkCapacity(added, lastId = 0) {
     let total = 0;
-    for (const { rows } of collections.values()) total += rows.size;
+    for (const { instanceCount } of objects.values()) total += instanceCount ?? 0;
     if (added && (total + added > (limits.maxInstances ?? 100000) || lastId + added > 0xffffffff)) {
       throw new OperationError('INSTANCE_LIMIT', 'The scene instance limit or collection ID limit has been reached.');
     }
@@ -797,9 +833,10 @@ export function createSceneState(limits, {
   });
 
   registry.registerDefinition(definitions.getInstances, ({ id, instanceIds, offset = 0, limit }) => {
-    const { rows } = lookupCollection(id);
+    const { rows, unavailable } = lookupCollection(id);
     const collection = lookup(id);
     if (!instanceIds && limit === undefined) return { collection };
+    if (unavailable) throw new OperationError('OBJECT_NOT_FOUND', 'Scatter placement is unavailable. Restore its terrain asset or replace the scatter recipe.');
     const entries = instanceIds ? selectInstances(rows, instanceIds) : rows;
     const instances = [];
     for (const [instanceId, transform] of entries) {
@@ -878,6 +915,40 @@ export function createSceneState(limits, {
 
   registry.registerDefinition(definitions.get, ({ id }) => reference(id));
   registry.registerDefinition(definitions.list, () => [...objects.values()]);
+  registry.registerDefinition(definitions.summary, () => {
+    const childCounts = new Map();
+    for (const object of objects.values()) {
+      const parentId = groupParentId(object);
+      if (parentId) childCounts.set(parentId, (childCounts.get(parentId) ?? 0) + 1);
+    }
+    const entities = [];
+    for (const { id, type, name, label, parent, instanceCount, generator } of objects.values()) {
+      if (parent?.kind === 'group' && type !== 'group' && type !== 'instanced') continue;
+      entities.push({
+        id, type, ...(name !== undefined ? { name } : {}), ...(parent ? { parent } : {}),
+        ...(type === 'group' ? { label, childCount: childCounts.get(id) ?? 0 } : {}),
+        ...(type === 'instanced' ? { instanceCount, ...(generator ? { generator } : {}) } : {}),
+      });
+    }
+    const links = (kind, fields) => [...behaviors[kind].values()].map(({ id, definition }) => ({
+      id, ...(definition.name !== undefined ? { name: definition.name } : {}), ...fields(definition),
+    }));
+    return {
+      source: 'savedScene', objectCount: objects.size, entities,
+      volumes: links('volume', ({ anchor }) => ({ anchor })),
+      pressables: links('pressable', ({ target }) => ({ target })),
+      triggers: links('trigger', ({ source: { target, ...source }, actions }) => ({
+        source: { ...source, ...(target ? { anchor: target.anchor } : {}) },
+        actions: actions.map(({ type, target }) => ({ type, ...(target ? { target } : {}) })),
+      })),
+      controls: links('control', ({ inputs, tracks, playerPosition }) => ({
+        pressables: inputs.map(({ pressable }) => pressable), tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
+      })),
+      animations: [...tracks.values()].map(({ id, targetId, property, pathId }) => ({
+        id, targetId, property, ...(pathId ? { pathId } : {}),
+      })),
+    };
+  });
   mutate(definitions.delete, async ({ id }, signal) => {
     if (lookup(id).type === 'group') {
       throw new OperationError('INVALID_PARAMETERS', 'Use group.ungroup to keep the children or group.delete to delete the subtree.');
@@ -1001,7 +1072,12 @@ export function createSceneState(limits, {
   return {
     operations,
     *snapshot() {
+      const unavailableScatter = [];
+      for (const [id, collection] of collections) {
+        if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
+      }
       yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset,
+        ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size ? animationPayload([...tracks.values()]) : {}) }];
       for (const [id, { rows }] of collections) {

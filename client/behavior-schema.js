@@ -63,10 +63,12 @@ const trigger = object({
 }, ['source', 'actions']);
 
 const scalar = { type: 'number', minimum: -1e9, maximum: 1e9 };
+export const playerPositionBinding = object({ atMin: worldPosition, atMax: worldPosition }, ['atMin', 'atMax']);
 const control = object({
   name: id, min: scalar, max: scalar, initial: scalar,
   inputs: { ...list(object({ pressable: id, rate: scalar }, ['pressable', 'rate']), 32), minItems: 1 },
-  tracks: { ...list(id), minItems: 1 },
+  tracks: list(id),
+  playerPosition: playerPositionBinding,
 }, ['min', 'max', 'initial', 'inputs', 'tracks']);
 
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
