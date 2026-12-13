@@ -53,7 +53,7 @@ The server owns one scene and saves its metadata, instance transforms, meshes, a
 
 A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
-Call `scene.summary` without parameters for an overview of the saved scene, available without a viewer. It lists top-level entities, nested groups and collections, direct group child counts, and instance counts. It also links volumes to anchors, pressables to targets, triggers to their sources and ordered action targets, controls to pressables and tracks, and animations to their targets. Use `group.get`, `scene.get`, and the behavior-specific reads for details.
+Call `scene.summary` without parameters for an overview of the saved scene, available without a viewer. It lists top-level entities, nested groups and collections, direct group child counts, and instance counts. It also links volumes to anchors, pressables to targets, triggers to their sources and ordered action targets, controls to pressables, thumbstick axes and tracks, and motions and animations to their targets. Use `group.get`, `scene.get`, and the behavior-specific reads for details.
 
 Call `diagnostics.sceneLoad` without parameters for the connected viewer’s load report after queued scene updates. Each object and configured environment component reports its status and any asset IDs and failure reasons. `loaded` describes successful loading regardless of visibility. `fallback` indicates the viewer substituted an appearance or the flat floor, `unavailable` indicates an object or its placements could not load, and `default` indicates no custom environment setting. A viewer without an applied snapshot returns `available:false` and a reason. A disconnected viewer returns `DISCONNECTED`.
 
@@ -289,6 +289,7 @@ Use the returned volume ID in a spatial trigger.
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
+| [Motion actions](#motion-actions) | Set, scale, stop or reset motion. Collision triggers can also reflect or slide. |
 | `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
 | `player.followPath` | Inline 3D world `path` and its `motion` profile. Starts a new ride. |
 | `player.stop` | Ends the ride at its current position. |
@@ -426,9 +427,85 @@ The viewer checks changed state after other trigger phases, including timers. It
 
 The trigger works locally after the bridge disconnects. `trigger.inspect` reports the latest crossing in `last.match` with `key`, `threshold`, actual `direction`, `previous`, and `value`. Saved definitions require an existing numeric key, and `state.delete` rejects removing a key used by a threshold trigger.
 
+## Kinematic motion and collision events
+
+Use a motion for an entity or group whose velocity can change in response to events. A motion adds a viewer-local world offset to the evaluated pivot. The sphere centered there is a collision probe independent of rendered geometry. No contacts are tested until a collision trigger declares a pair.
+
+Create the motion with `motion.create` and use the returned ID in `trigger.create`. These example parameter objects launch a probe and deflect it off a thin panel.
+
+```json
+{
+  "target": "object-3", "name": "Probe", "radius": 0.05,
+  "velocity": [2, 0, 0]
+}
+```
+
+```json
+{
+  "name": "Panel contact",
+  "source": {
+    "type": "collision", "motion": "<motion ID>",
+    "target": {
+      "anchor": {"kind":"entity","id":"object-4"},
+      "dimensions": [0.02, 2, 2]
+    }
+  },
+  "actions": [{"type":"motion.reflect","target":"<motion ID>"}]
+}
+```
+
+- `motion.create` takes a managed target ID, world radius in meters (0.001–1,000), optional name and optional world XYZ velocity in meters per second (each component −1,000 through 1,000, default zero). One motion per target. A stationary motion can wait for a controller or timer to launch it.
+- `motion.list` and `motion.get` return saved definitions. `motion.update` replaces one with `{id, definition}` and restarts it from zero offset. `motion.delete` takes `{id}`, removes its offset and cleans up dependent sources and actions. Deleting the driven object removes its motion. Use `scene.summary` for links, `trigger.get` for target details and `scene.validateBatch` to dry-run edits.
+- `motion.inspect` takes `{id}` and reports viewer availability of the driven pivot, world offset, velocity, latest contact and cumulative `limitedSteps`. The latest contact includes the trigger ID. `trigger.inspect` reports the same contact fields under `last.match` alongside the action outcome. Contact fields are the zero-based target `index`, `anchor`, `event`, world contact `position`, outward unit `normal`, incoming `relativeVelocity` (mover minus target), and `timeOfImpact` in seconds from the start of the current frame. No contact yet gives `last:null`.
+- Saved definitions start a fresh viewer at zero offset and authored velocity. Reconnecting the same viewer preserves unchanged motion state. Gameplay and inspection never write live positions back to the scene. Authored transform reads exclude these offsets.
+
+### Motion actions
+
+Each action takes a motion ID in `target`. Actions run in authored order. A collision that only updates state or visibility lets the mover continue through the target.
+
+| Action | Effect |
+| --- | --- |
+| `motion.setVelocity` | Replace velocity with `velocity:[x,y,z]`. In a collision use `"velocity":{"ref":"relativeVelocity"}` to read the incoming relative velocity. |
+| `motion.scaleVelocity` | Multiply current velocity by signed `factor` from −1,000 through 1,000. |
+| `motion.stop` | Hold the current offset with zero velocity. |
+| `motion.reset` | Restore zero offset and authored velocity. Resetting the colliding motion ends its current step. |
+| `motion.setDirection` | Aim at a [contact-dependent angle](#mapping-contact-position-to-actions) while preserving speed. Collision triggers only. |
+| `motion.reflect` | Reflect current world velocity across the contact plane, preserving speed. Collision triggers only. |
+| `motion.slide` | Remove the component along the contact normal. Collision triggers only. |
+
+Results above 2,000 m/s fail without changing velocity. Contact-dependent actions require a real collision and cannot run via manual invocation. Other actions also work with `action.execute` and `action.executeBatch`. A collision trigger can hide a matched managed target using `entity.setVisible` with `{"ref":"matchedTarget"}`. Visibility alone leaves detection active. Use `once:true` to consume a trigger on contact.
+
+### Mapping contact position to actions
+
+A collision reports `normalizedContact` in both `trigger.inspect` under `last.match` and `motion.inspect` under `last`. This XYZ tuple gives the contact point in the struck shape's local frame at impact. The origin is the collider center including its offset. Each component ranges from −1 to +1. A box uses its scaled half-extents, so a hit halfway to the right along its top face has X = 0.5 and Y = 1. A sphere uses its world radius. A moving target uses its interpolated center at the time of impact.
+
+Use a mapping in a collision trigger to interpolate between two numeric endpoints. The selected local axis (`x`, `y` or `z`) maps −1 to the first value, 0 to the midpoint and +1 to the second. Reversing the endpoints reverses the mapping. All actions in the sequence read the original contact.
+
+```json
+{
+  "type": "motion.setDirection",
+  "target": "<motion ID>",
+  "direction": [0, 1, 0],
+  "axis": [0, 0, -1],
+  "angleDegrees": {"ref":"normalizedContact","axis":"x","range":[-60,60]}
+}
+```
+
+This aims upward on a center strike and up to 60° left or right at the edges. The action normalizes the world-space base direction and rotation axis, rotates the direction by the mapped angle using the right-hand rule and preserves the motion's current speed. A stopped motion remains stopped. Both vectors require length at least 1e-12 and components within ±1,000.
+
+The same mapping works for `motion.scaleVelocity.factor` and numeric `state.set` or `state.add` operands. For example, `{"type":"state.set","key":"reading","operand":{"ref":"normalizedContact","axis":"y","range":[0,100]}}` records a contact height from 0 to 100. Use a declared numeric key. Endpoints must be within ±360 for degrees, ±1,000 for factors and ±1 billion for state. These mappings require an actual collision and cannot be invoked manually.
+
+### Sweep rules and limits
+
+Use `target` or an ordered `targets` list of 1–1,024 entries. Each entry has a managed entity or tracked reference anchor, optional local `offset`, and either local box `dimensions` or a sphere `radius` in world meters. Boxes use the evaluated orientation and scale. A sphere sweep tests faces, edges and rounded corners. Tests report approaching contacts. Initial penetration has no automatic separation response. Missing tracking suspends affected pairs.
+
+After controls and before ordinary spatial and controller dispatch, the viewer steps motions in creation order. For each motion it chooses the earliest impact, breaking ties by trigger creation order and then target order. It runs actions immediately and sweeps the remaining time with the new velocity. After eight contacts in a frame it drops any remaining time for that motion and increments `limitedSteps`. Cooldown and one-shot consumption apply across an entire trigger. State thresholds still sample final values after timers.
+
+The sweep covers the motion's own translation. Parent changes and separate animation tracks reposition its base before the sweep. Target centers interpolate linearly between sampled frames using the current orientation and size. A teleport can therefore appear as rapid movement. Rotational sweeps, gravity, impulses, friction and coupled rigid-body simulation are outside this model. Reflection uses the world velocity of the action target and does not transfer momentum automatically.
+
 ## Bounded controls and reversible playback
 
-A control integrates signed rates from activated physical buttons in the viewer. Use it for a winch, adjustable instrument or shared animation playhead. Create independent `once` tracks first. Map each track from its first to last sample across the full range. For example, a needle and a water color track can have different durations.
+A control integrates signed rates from physical buttons and tracked thumbstick axes in the viewer. Use it for a winch, adjustable instrument or shared animation playhead. Create independent `once` tracks first. Map each track from its first to last sample across the full range. For example, a needle and a water color track can have different durations.
 
 ```json
 {
@@ -444,12 +521,26 @@ A control integrates signed rates from activated physical buttons in the viewer.
 }
 ```
 
+For continuous motion, use a thumbstick input in `control.create`. This example maps a position track with X offsets from −0.805 to +0.805 meters to the paddle range.
+
+```json
+{
+  "name":"Paddle X","min":-0.805,"max":0.805,"initial":0,
+  "inputs":[{"thumbstick":{"hand":"left","axis":"x"},"rate":2,"deadZone":0.15}],
+  "tracks":["<position animation ID>"]
+}
+```
+
+Use `left` or `right` and `x` (positive right) or `y` (positive down). A negative rate reverses the mapping. The optional `deadZone` defaults to 0.15 and accepts 0 through 0.99. Inside or on the boundary the axis contributes zero. Outside it, magnitude scales linearly from zero at the boundary to the full signed rate at maximum deflection. Releasing the stick holds the value when no other input contributes. Suspended frames, Admin and unavailable tracking contribute zero. The next active sample uses the current deflection, even if held.
+
+Mix pressables and axes in the same input list. Each hand and axis pair can appear once per control. Axis input leaves locomotion and direction triggers independent. Disable walking with `scene.setLocomotion` when reserving the left stick for a stationary experience. Use `scene.summary` for bound axes, `control.get` for rates and dead zones, and `input.getThumbsticks` for tracking availability. Control timing fields describe pressable events only.
+
 Rates are units per second. The viewer sums active rates and clamps the integrated value to the range. Opposite equal rates cancel. Release, Admin and tracking cancellation remove the corresponding input. Frame steps are capped at 100 ms to limit jumps after a stall. Each bound track samples at `fraction × duration` in the same frame, including on reversal. Track speed does not affect this mapping.
 
 - `control.create`, `get`, `list`, `update` and `delete` follow the same saved-definition conventions as pressables. Use 1–32 unique inputs and up to 256 unique tracks. Bind at least one track or the player position. Synchronized followers and tracks already bound elsewhere are ineligible. Deleting a referenced track or pressable removes the control. The definition persists. A fresh viewer or replacement definition starts at the initial value.
 - Add `"playerPosition":{"atMin":[0,0,0],"atMax":[0,-300,0]}` to drive the player rig between two absolute world positions in meters. The viewer interpolates the rig position linearly across the control range and preserves the player's facing direction and tracked offsets. Use `"tracks":[]` for a rig-only control. Parent a cabin or platform to the `player` reference to carry it and its pressables with the rig. A scene can have one player-position binding.
 - While bound, the control owns rig movement. Joystick locomotion pauses and player movement actions return `PLAYER_CONTROLLED`. `control.setValue` seeks the rig directly. Removing the binding leaves the rig at its current position and releases it for other movement.
-- `control.inspect` takes `{"id":"<control ID>"}` and returns live `value`, requested `rate`, normalized `fraction` and `timing`. `control.setValue` takes the same ID plus a numeric `value` for a temporary clamped seek. Active buttons continue integrating. Both operations require a viewer.
+- `control.inspect` takes `{"id":"<control ID>"}` and returns live `value`, requested `rate`, normalized `fraction` and `timing`. `control.setValue` takes the same ID plus a numeric `value` for a temporary clamped seek. Active inputs continue integrating. Both operations require a viewer.
 - The binding overrides underlying playback while attached. Server animation reads and transforms do not report this viewer-local override. Use control inspection for current progress. Temporary playback actions on bound tracks fail. Removing a binding exposes underlying playback again.
 - `pressable.inspect` includes `timing.contactMs` and `timing.activationMs` after contact. The latter stays null until threshold crossing. A control's latest activation records those timestamps, the pressable ID, `actionMs` when the input is processed and `firstChangedFrameMs` when a bound property first changes during the hold. A flat segment, opposing hold or limit can leave the latter null. Subtract activation time from the first change for viewer processing latency. All values use the viewer's monotonic millisecond clock and exclude display presentation time.
 

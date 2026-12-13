@@ -52,11 +52,23 @@ export function createControls(pressables, playerMotion) {
     return true;
   }
 
-  function advance(dt) {
+  function advance(dt, thumbsticks) {
     let changed = false;
     for (const state of states.values()) {
       let rate = 0;
       for (const input of state.definition.inputs) {
+        if (input.thumbstick) {
+          const { hand, axis } = input.thumbstick;
+          const stick = thumbsticks?.[hand];
+          if (!stick?.available) continue;
+          const value = stick[axis];
+          const deadZone = input.deadZone ?? 0.15;
+          const magnitude = Math.abs(value);
+          if (magnitude > deadZone) {
+            rate += input.rate * Math.sign(value) * (magnitude - deadZone) / (1 - deadZone);
+          }
+          continue;
+        }
         const button = pressables.byId(input.pressable);
         if (!button?.activated) continue;
         rate += input.rate;

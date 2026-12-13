@@ -1,23 +1,23 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.60`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.65`.
 
 ## Changes in this push
 
-- Position tracks support world direction, speed, and optional duration. Finite one-shot animations can dispatch completion triggers.
-- Spatial triggers accept ordered 3D target lists, report the latest match, and support matched-entity visibility actions. Larger box-heavy target sets use an internal world-space bounding volume tree.
-- Numeric scene state supports rising, falling, and either-direction threshold triggers. The viewer samples final values after timers and dispatches crossings in trigger creation order.
-- Updated the API reference and added coverage for persistence, target validation and cleanup, world-space translation, viewer-local trigger behavior, and dispatch ordering.
+- Added the standalone Prism brick-breaker scene in `examples/prism/scene-data`. See `FEEDBACK.md` for installation, play instructions, measurements and proposed improvements.
+- Added continuous thumbstick axes to bounded controls, including dead zones, signed rates and mixed pressable inputs.
+- Added viewer-local kinematic motion, swept sphere contacts against oriented boxes and spheres, ordered collision responses, contact diagnostics and normalized contact mapping for direction, speed and numeric state.
+- Updated API discovery, saved scene validation, dependency cleanup, documentation and regression coverage.
 
 ## Verification
 
-- All 77 tests passed, including the loopback transport suite. Git whitespace checks passed.
-
-- On Apple M2 with Node.js 24.22.3, 128 threshold triggers measured 2.00–2.08 µs median and 2.17–2.25 µs p95 per synthetic frame with a state write and no crossing. With all 128 triggers crossing and each running one state addition, the same workload measured 24.29–24.37 µs median and 29.38–30.54 µs p95. Idle thresholds measured 0.63–0.67 µs median and 0.67–0.71 µs p95. Three 5,000-frame runs per case excluded the initiating API write, rendering, and XR.
-- On Apple M2 with Node.js 24.22.3, a sphere checked against a 512-box 3D lattice with one moving box. In three 5,000-frame synthetic runs, direct exact checks took 66.50–66.62 µs median and 85.83–98.67 µs p95. Tree refit and filter plus exact checks and per-target history took 29.83–29.92 µs median and 35.08–35.42 µs p95, averaging 8.3 exact checks per frame instead of 512. The equivalent point-only workload was cheaper to scan directly, so point-only sets bypass the tree. These timings exclude scene transform evaluation, rendering, and trigger actions.
-- On Apple M2 with Node.js 24.22.3, sampling 256 parented translations and 256 completion deadline checks measured 14.96–15.04 µs median and 15.88–16.37 µs p95 per synthetic frame over three 10,000-frame runs. Sampling the same base transforms without tracks or completion checks measured 3.50–4.58 µs median and 4.42–5.33 µs p95. This CPU benchmark excludes trigger actions, rendering, and XR.
+- All 90 Node tests passed, including loopback transport and saved-scene gameplay. Git whitespace checks passed.
+- Simulated analog play cleared 24 bricks on one serve. Seven paddle positions produced the intended angles with unchanged speed. A separate miss test verified life loss and serve reset.
+- Checked the saved paddle trigger through the public API after a bridge restart. The example matches the local scene.
 
 ## Remaining work
+
+- On Quest 3, verify Prism with real thumbstick input and the bridge disconnected. Measure missed frames, frame times and input latency during play. Compare the default board with denser collision workloads.
 
 - On Quest 3, measure immersive frame timings and missed frames with parented translations, dense and sparse 3D target sets, moving targets, and bursts of threshold crossings.
 - On Quest 3, verify animation completion, spatial matches, and state threshold actions after disconnecting the bridge.

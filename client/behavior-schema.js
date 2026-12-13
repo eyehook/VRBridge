@@ -1,6 +1,6 @@
 import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
 import { object } from './operations.js';
-import { pathMotion, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
+import { pathMotion, thumbstickAxis, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
 import { parentReferences } from './parenting.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
@@ -24,7 +24,15 @@ const shape = choices(
   tagged('type', 'cone', { length: positive, halfAngle: { type: 'number', minimum: 0.001, maximum: 89.9 } }),
 );
 const spatialFields = { event: { enum: ['enter', 'exit'] }, volume: id };
+const collisionTarget = choices(
+  object({ anchor, dimensions: tuple(3, positive), offset: tuple(3) }, ['anchor', 'dimensions']),
+  object({ anchor, radius: positive, offset: tuple(3) }, ['anchor', 'radius']),
+);
+const velocity = tuple(3, { type: 'number', minimum: -1000, maximum: 1000 });
+const motion = object({ name: id, target: id, radius: positive, velocity }, ['target', 'radius']);
 const source = choices(
+  tagged('type', 'collision', { motion: id, target: collisionTarget }),
+  tagged('type', 'collision', { motion: id, targets: { ...list(collisionTarget, 1024), minItems: 1 } }),
   tagged('type', 'spatial', { ...spatialFields, target }),
   tagged('type', 'spatial', { ...spatialFields, targets: { ...list(target, 1024), minItems: 1 } }),
   tagged('type', 'controller', {
@@ -48,8 +56,22 @@ export const isTimerAction = type => type.startsWith('timer.');
 export const targetsSavedTimer = ({ type, scope }) =>
   (type === 'timer.start' || type === 'timer.stop') && scope !== 'temporary';
 
+const factor = { type: 'number', minimum: -1000, maximum: 1000 };
+const contactMap = bounds => tagged('ref', 'normalizedContact', {
+  axis: { enum: ['x', 'y', 'z'] }, range: tuple(2, bounds),
+});
+const mappedNumber = contactMap({ type: 'number', minimum: -1e9, maximum: 1e9 });
+export function contactValue(mapping, match) {
+  const [low, high] = mapping.range;
+  const coordinate = match.normalizedContact['xyz'.indexOf(mapping.axis)];
+  return low + (high - low) * ((coordinate + 1) / 2);
+}
+
 export const actionSchema = choices(
   ...stateActions,
+  tagged('type', 'motion.setVelocity', { target: id, velocity }),
+  tagged('type', 'motion.scaleVelocity', { target: id, factor }),
+  ...['motion.stop', 'motion.reset'].map(type => tagged('type', type, { target: id })),
   { ...tagged('type', 'player.teleport', { position: worldPosition }),
     description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
   { ...tagged('type', 'player.followPath', { path: worldPath, motion: pathMotion }),
@@ -83,14 +105,29 @@ const pressable = object({
 }, ['target', 'shape', 'axis', 'travel', 'threshold', 'returnSpeed']);
 export const spatialTargets = source => source.targets ?? [source.target];
 export const usesMatchedTarget = action => action.target?.ref === 'matchedTarget';
+export const needsContact = action => ['motion.reflect', 'motion.slide'].includes(action.type) ||
+  action.velocity?.ref === 'relativeVelocity' || action.type === 'motion.setDirection' ||
+  action.factor?.ref === 'normalizedContact' || action.operand?.ref === 'normalizedContact';
 export const matchedTargetIssue = ({ source, actions }) =>
+  actions.some(a => a.type === 'motion.setDirection' &&
+    (Math.hypot(...a.direction) < 1e-12 || Math.hypot(...a.axis) < 1e-12)) ? 'Direction and rotation axis must each have length at least 1e-12.' :
+  source.type !== 'collision' && actions.some(needsContact) ? 'This action requires a collision source.' :
   actions.some(usesMatchedTarget) &&
-  (source.type !== 'spatial' || spatialTargets(source).some(target => target.anchor.kind !== 'entity'))
-    ? 'A matchedTarget action requires a spatial source with managed entity targets.' : null;
+  (!['spatial', 'collision'].includes(source.type) || spatialTargets(source).some(target => target.anchor.kind !== 'entity'))
+    ? 'A matchedTarget action requires a spatial or collision source with managed entity targets.' : null;
 
-const triggerAction = choices(...actionSchema.oneOf, tagged('type', 'entity.setVisible', {
-  target: tagged('ref', 'matchedTarget'), value: boolean,
-}));
+const triggerAction = choices(...actionSchema.oneOf,
+  tagged('type', 'motion.setDirection', {
+    target: id, direction: tuple(3, factor), axis: tuple(3, factor),
+    angleDegrees: contactMap({ type: 'number', minimum: -360, maximum: 360 }),
+  }),
+  tagged('type', 'motion.scaleVelocity', { target: id, factor: contactMap(factor) }),
+  ...['state.set', 'state.add'].map(type => tagged('type', type, { key: stateKey, operand: mappedNumber })),
+  ...['motion.reflect', 'motion.slide'].map(type => tagged('type', type, { target: id })),
+  tagged('type', 'motion.setVelocity', { target: id, velocity: tagged('ref', 'relativeVelocity') }),
+  tagged('type', 'entity.setVisible', {
+    target: tagged('ref', 'matchedTarget'), value: boolean,
+  }));
 const trigger = object({
   name: id, source, actions: { ...list(triggerAction, 32), minItems: 1 },
   enabled: boolean, once: boolean, cooldown: time,
@@ -99,16 +136,26 @@ const timer = object({ name: id, ...timerSchedule, autoStart: boolean }, ['delay
 
 const scalar = { type: 'number', minimum: -1e9, maximum: 1e9 };
 export const playerPositionBinding = object({ atMin: worldPosition, atMax: worldPosition }, ['atMin', 'atMax']);
+export function uniqueControlInputs(inputs) {
+  return new Set(inputs.map(input => input.thumbstick
+    ? `stick:${input.thumbstick.hand}:${input.thumbstick.axis}`
+    : `button:${input.pressable}`)).size === inputs.length;
+}
+
 const control = object({
   name: id, min: scalar, max: scalar, initial: scalar,
-  inputs: { ...list(object({ pressable: id, rate: scalar }, ['pressable', 'rate']), 32), minItems: 1 },
+  inputs: { ...list(choices(
+    object({ pressable: id, rate: scalar }, ['pressable', 'rate']),
+    object({ thumbstick: thumbstickAxis, rate: scalar, deadZone: { type: 'number', minimum: 0, maximum: 0.99 } },
+      ['thumbstick', 'rate']),
+  ), 32), minItems: 1 },
   tracks: list(id),
   playerPosition: playerPositionBinding,
 }, ['min', 'max', 'initial', 'inputs', 'tracks']);
 
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 const byId = object({ id }, ['id']);
-export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable, control, timer }).map(([kind, definition]) => {
+export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable, control, timer, motion }).map(([kind, definition]) => {
   const saved = object({ id, definition }, ['id', 'definition']);
   return [kind, {
     saved, list: list(saved),
@@ -122,6 +169,15 @@ export const behaviorCollections = Object.fromEntries(Object.entries({ volume, t
   }];
 }));
 const runtime = { type: 'object' };
+const contact = object({
+  trigger: id, index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['collision'] },
+  normalizedContact: tuple(3, { type: 'number', minimum: -1, maximum: 1 }),
+  timeOfImpact: time, position: tuple(3), normal: tuple(3), relativeVelocity: tuple(3),
+}, ['trigger', 'index', 'anchor', 'event', 'timeOfImpact', 'normalizedContact', 'position', 'normal', 'relativeVelocity']);
+const motionState = object({
+  id, source: { enum: ['runtime'] }, available: boolean, offset: tuple(3), velocity: tuple(3),
+  limitedSteps: { type: 'integer', minimum: 0 }, last: choices(contact, { type: 'null' }),
+}, ['id', 'source', 'available', 'offset', 'velocity', 'limitedSteps', 'last']);
 const nullableTime = { oneOf: [time, { type: 'null' }] };
 const contactTiming = { contactMs: time, activationMs: nullableTime };
 const controlState = object({
@@ -136,6 +192,7 @@ const batchResult = object({
 }, ['completed', 'actionMs']);
 export const behaviorLiveOperations = {
   ...stateLiveOperations,
+  inspectMotion: operation('motion.inspect', 'Read viewer offset, velocity, last contact and step limits.', byId, motionState),
   inspectTimer: operation('timer.inspect', 'Read a viewer timer’s countdown and expiration count. Scope defaults to saved.',
     object({ id, scope: timerScope }, ['id']),
     object({

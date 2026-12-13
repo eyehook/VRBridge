@@ -4,7 +4,7 @@ import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
-import { behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
+import { uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validatePlayerAction } from '../client/player-motion.js';
@@ -93,10 +93,11 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
   const trigger = new Map(behaviors.trigger);
   const pressable = new Map([...behaviors.pressable].filter(([, { definition }]) => objects.has(definition.target)));
+  const motion = new Map([...behaviors.motion].filter(([, { definition }]) => objects.has(definition.target)));
   const control = new Map();
   for (const [id, row] of behaviors.control) {
     const { inputs, tracks: ids } = row.definition;
-    if (inputs.every(input => pressable.has(input.pressable)) && ids.every(key => tracks.has(key))) {
+    if (inputs.every(input => input.thumbstick || pressable.has(input.pressable)) && ids.every(key => tracks.has(key))) {
       control.set(id, row);
     }
   }
@@ -104,19 +105,21 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     const { type, target } = action;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
+    if (type.startsWith('motion.')) return motion.has(target);
     if (type.startsWith('animation.')) return tracks.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
     return objects.has(target);
   }
 
-  let changed = control.size !== behaviors.control.size || volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
+  let changed = motion.size !== behaviors.motion.size || control.size !== behaviors.control.size || volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
   let removed;
   do {
     removed = false;
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
-      const targets = source.type === 'spatial' ? spatialTargets(source).filter(target => anchorExists(target.anchor)) : [];
-      const hasSource = source.type === 'pressable' ? pressable.has(source.pressable)
+      const targets = ['collision', 'spatial'].includes(source.type) ? spatialTargets(source).filter(target => anchorExists(target.anchor)) : [];
+      const hasSource = source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
+        : source.type === 'pressable' ? pressable.has(source.pressable)
         : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
           : source.type === 'animation' ? tracks.has(source.animation)
             : source.type !== 'spatial' || (volume.has(source.volume) && targets.length > 0);
@@ -133,7 +136,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
     // Removing a trigger can invalidate another trigger's action.
   } while (removed);
-  return changed ? { ...behaviors, volume, trigger, pressable, control } : behaviors;
+  return changed ? { ...behaviors, volume, trigger, pressable, control, motion } : behaviors;
 }
 
 export function createSceneState(limits, {
@@ -556,6 +559,14 @@ export function createSceneState(limits, {
     }
     async function write(id, definition, signal) {
       if (definition && kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id);
+      if (definition && kind === 'motion') {
+        lookup(definition.target);
+        for (const row of behaviors.motion.values()) {
+          if (row.id !== id && row.definition.target === definition.target) {
+            throw new OperationError('INVALID_PARAMETERS', 'Only one motion can drive each entity.');
+          }
+        }
+      }
       if (definition && kind === 'pressable') {
         lookup(definition.target);
         for (const row of behaviors.pressable.values()) {
@@ -574,14 +585,14 @@ export function createSceneState(limits, {
       if (definition && kind === 'control') {
         const { min, max, initial, inputs, tracks: ids, playerPosition } = definition;
         if (min >= max || initial < min || initial > max ||
-            new Set(ids).size !== ids.length || new Set(inputs.map(i => i.pressable)).size !== inputs.length) {
+            new Set(ids).size !== ids.length || !uniqueControlInputs(inputs)) {
           throw new OperationError('INVALID_PARAMETERS', 'Use ordered bounds, an in-range initial value and unique inputs and tracks.');
         }
         if (!ids.length && !playerPosition) {
           throw new OperationError('INVALID_PARAMETERS', 'Bind at least one animation track or the player position.');
         }
         for (const input of inputs) {
-          if (!behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
+          if (!input.thumbstick && !behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
         }
         for (const key of ids) {
           const track = tracks.get(key);
@@ -605,8 +616,11 @@ export function createSceneState(limits, {
         validateStateThreshold(source, behaviors.state);
         const issue = matchedTargetIssue(definition);
         if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
-        if (source.type === 'spatial') {
-          if (!behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
+        if (source.type === 'spatial' || source.type === 'collision') {
+          if (source.type === 'collision' && !behaviors.motion.has(source.motion)) {
+            throw new OperationError('OBJECT_NOT_FOUND', 'Unknown source motion.');
+          }
+          if (source.type === 'spatial' && !behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
           for (const { anchor } of spatialTargets(source)) {
             if (anchor.kind === 'entity') lookup(anchor.id);
           }
@@ -628,6 +642,9 @@ export function createSceneState(limits, {
             if (targetsSavedTimer(action) && !behaviors.timer.has(action.target)) {
               throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
             }
+          }
+          else if (action.type.startsWith('motion.')) {
+            if (!behaviors.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
           }
           else if (action.type.startsWith('animation.')) {
             const track = tracks.get(action.target);
@@ -675,7 +692,7 @@ export function createSceneState(limits, {
       if (definition === behaviorLiveOperations.batch) params.actions.forEach(action => validatePlayerAction(action));
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
-      if ((definition === stateLiveOperations.inspectState || definition === stateLiveOperations.inspectAllState) &&
+      if ((definition === behaviorLiveOperations.inspectMotion || definition === stateLiveOperations.inspectState || definition === stateLiveOperations.inspectAllState) &&
           invalid(reply.result, definition.response)) {
         throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid runtime state.');
       }
@@ -1042,10 +1059,11 @@ export function createSceneState(limits, {
     }));
     return {
       source: 'savedScene', objectCount: objects.size, entities,
+      motions: links('motion', ({ target }) => ({ target })),
       volumes: links('volume', ({ anchor }) => ({ anchor })),
       pressables: links('pressable', ({ target }) => ({ target })),
-      triggers: links('trigger', ({ source: { target, ...source }, actions }) => ({
-        source: { ...source, ...(target ? { anchor: target.anchor } : {}) },
+      triggers: links('trigger', ({ source: { target, targets, ...source }, actions }) => ({
+        source: { ...source, ...(targets ? { targetCount: targets.length } : {}), ...(target ? { anchor: target.anchor } : {}) },
         actions: actions.map(action => {
           const { type, target, scope } = action;
           return { type, ...(target ? { target } : {}), ...(scope ? { scope } : {}),
@@ -1055,7 +1073,9 @@ export function createSceneState(limits, {
       state: [...behaviors.state.values()].map(({ id, definition }) => ({ key: id, type: typeof definition.initial })),
       timers: links('timer', ({ autoStart = false, interval }) => ({ autoStart, repeating: interval !== undefined })),
       controls: links('control', ({ inputs, tracks, playerPosition }) => ({
-        pressables: inputs.map(({ pressable }) => pressable), tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
+        pressables: inputs.filter(i => i.pressable).map(i => i.pressable),
+        ...(inputs.some(i => i.thumbstick) ? { thumbsticks: inputs.filter(i => i.thumbstick).map(i => i.thumbstick) } : {}),
+        tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
       })),
       animations: [...tracks.values()].map(({ id, targetId, property, pathId }) => ({
         id, targetId, property, ...(pathId ? { pathId } : {}),

@@ -24,6 +24,9 @@ export const devices = ['headset', 'leftController', 'rightController'];
 const number = { type: 'number' };
 const boolean = { type: 'boolean' };
 const string = { type: 'string' };
+export const thumbstickAxis = object({
+  hand: { enum: ['left', 'right'] }, axis: { enum: ['x', 'y'] },
+}, ['hand', 'axis']);
 const array = items => ({ type: 'array', items });
 const nonnegativeInteger = { type: 'integer', minimum: 0 };
 const sceneLoadResource = object({
@@ -241,7 +244,7 @@ export function sceneOperations(limits) {
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
-    key: string, threshold: { type: 'number' }, volume: id, pressable: id, anchor: summaryAnchor,
+    key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, pressable: id, anchor: summaryAnchor,
     timer: string, scope: { enum: ['temporary', 'saved'] },
   }, ['type']);
   return {
@@ -258,6 +261,7 @@ export function sceneOperations(limits) {
         source: { enum: ['savedScene'] },
         objectCount: nonnegativeInteger,
         entities: array(object(summaryEntity, ['id', 'type'])),
+        motions: behaviorLink({ target: id }),
         volumes: behaviorLink({ anchor: summaryAnchor }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
@@ -265,7 +269,7 @@ export function sceneOperations(limits) {
         }, ['type'])) }),
         state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
-        controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean }),
+        controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean, thumbsticks: array(thumbstickAxis) }),
         animations: array(object({ id, targetId: id, property: string, pathId: id }, ['id', 'targetId', 'property'])),
       }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'state', 'timers', 'controls', 'animations'])),
     createGroup: operation('group.create', 'Create a labeled group from root entities or create an empty group. Position defaults to the center of the current world bounds or the origin.',

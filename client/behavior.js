@@ -1,5 +1,6 @@
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
-import { behaviorLiveOperations, isTimerAction, spatialTargets, usesMatchedTarget } from './behavior-schema.js';
+import { createMotions } from './motion.js';
+import { contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesMatchedTarget } from './behavior-schema.js';
 import { OperationError } from './operations.js';
 import { createSceneStateStore, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
@@ -9,6 +10,7 @@ const buttons = ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'second
 const unknown = id => new OperationError('OBJECT_NOT_FOUND', `No runtime target has ID ${id}.`);
 
 export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000) {
+  const motions = createMotions(resolve);
   const overlap = createSpatialTest();
   let triggers = new Map();
   let volumes = new Map();
@@ -71,6 +73,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
     }
     triggers = nextTriggers;
+    motions.sync(definitions.motion, triggers, reset, edited.motion);
     timerTriggers.clear();
     thresholdTriggers.length = 0;
     for (const trigger of triggers.values()) {
@@ -89,9 +92,12 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return trigger;
   }
 
-  function execute(action, batchTime, time) {
+  function execute(action, batchTime, time, match) {
+    if (action.type.startsWith('motion.')) return motions.execute(action, match);
     if (isStateAction(action.type)) {
-      state.execute(action);
+      state.execute(action.operand?.ref === 'normalizedContact'
+        ? { ...action, operand: { literal: contactValue(action.operand, match) } }
+        : action);
       thresholdsDirty = thresholdTriggers.length > 0;
       return;
     }
@@ -117,7 +123,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     for (const action of actions) {
       try {
         const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
-        execute(resolved, last.actionMs, time);
+        execute(resolved, last.actionMs, time, match);
         last.completed++;
       } catch (error) {
         last.error = { index: last.completed, message: error.message };
@@ -220,14 +226,15 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
 
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
+    motions.register(registry);
     registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => executeBatch(actions));
     registry.registerDefinition(behaviorLiveOperations.inspectState, state.inspect);
     registry.registerDefinition(behaviorLiveOperations.inspectAllState, state.inspectAll);
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => {
       const trigger = get(id);
-      if (trigger.definition.actions.some(usesMatchedTarget)) {
-        throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a spatial match.');
+      if (trigger.definition.actions.some(action => usesMatchedTarget(action) || needsContact(action))) {
+        throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a spatial or collision match.');
       }
       return fire(trigger, now());
     });
@@ -249,5 +256,6 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     });
   }
 
-  return { sync, evaluate, register };
+  return { sync, evaluate, register, motions: motions.owners,
+    advanceMotions: dt => motions.advance(dt, now(), fire) };
 }

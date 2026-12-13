@@ -45,6 +45,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const authoredPlayback = new Map();
   const authoredParticlePlayback = new Map();
   const pivotPoint = new THREE.Vector3();
+  const inverseParent = new THREE.Matrix3();
+  const localOffset = new THREE.Vector3();
   const zeroPivot = [0, 0, 0];
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
   const pressables = createPressableRuntime(scene, referenceFrames);
@@ -54,7 +56,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   let lastCompletionTime;
 
   function syncBehaviors(definitions, reset, edited) {
-    for (const id of pressables.targets()) {
+    for (const id of [...pressables.targets(), ...behavior.motions.keys()]) {
       const entry = managed.get(id);
       if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
     }
@@ -169,10 +171,16 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     entry.visible = mesh.visible && (parent ? parent.visible : !relationship || frame?.visible === true);
     if (frame && parent) frame.visible = parent.visible;
     const parentNode = frame ?? parent?.mesh;
-    if (worldPaths.has(id)) parentNode?.updateWorldMatrix(true, false);
+    const motion = behavior.motions.get(id);
+    if (worldPaths.has(id) || motion) parentNode?.updateWorldMatrix(true, false);
     const tracks = byTarget.get(id);
     const pressable = pressables.get(id);
-    if (tracks || pressable) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
+    if (tracks || pressable || motion) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
+    if (motion) {
+      localOffset.copy(motion.offset);
+      if (parentNode) localOffset.applyMatrix3(inverseParent.setFromMatrix4(parentNode.matrixWorld).invert());
+      mesh.position.add(localOffset);
+    }
     if (pressable) pressables.apply(pressable, mesh, data.pivot, entry.trackingStatus === 'current', pressableFrame);
   }
 
@@ -183,13 +191,14 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     controls.placePlayer();
     for (const id of pressables.targets()) evaluateEntry(id, now);
     if (pressableFrame) {
-      const changed = controls.advance(pressableFrame.dt);
+      const changed = controls.advance(pressableFrame.dt, pressableFrame.thumbsticks);
       if (changed) controls.placePlayer();
       // A controlled parent may already have been sampled for its pressable.
       // Re-evaluate it without sampling either hand a second time.
       pressableFrame = undefined;
       if (changed) evaluated.clear();
     }
+    for (const id of behavior.motions.keys()) evaluateEntry(id, now);
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
     for (const [id, entry] of lights) {
@@ -206,13 +215,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   }
 
   const interactionFrame = { dt: 0, suspension: null };
-  function tick(frameTime = performance.now(), controllerEvents = [], suspension = null) {
+  function tick(frameTime = performance.now(), controllerEvents = [], suspension = null, thumbsticks) {
     interactionFrame.dt = Math.max(0, (frameTime - (lastInteractionTime ?? frameTime)) / 1000);
     interactionFrame.suspension = suspension;
+    interactionFrame.thumbsticks = suspension ? undefined : thumbsticks;
     lastInteractionTime = frameTime;
     pressableFrame = interactionFrame;
     const now = tickSceneOnly(frameTime);
     pressableFrame = undefined;
+    if (behavior.motions.size && behavior.advanceMotions(interactionFrame.dt)) tickSceneOnly(frameTime);
     const previous = lastCompletionTime ?? now;
     lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.

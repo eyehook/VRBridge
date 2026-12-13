@@ -77,6 +77,10 @@ function invalidAction(action, reason) {
 }
 
 function resolveOperand(action, operand, type, read, validating) {
+  if (validating && operand.ref === 'normalizedContact') {
+    if (type !== 'number') invalidAction(action, 'contact mappings require a numeric target.');
+    return undefined;
+  }
   const result = operand.state === undefined ? operand.literal : read(operand.state);
   if (typeof result !== type) invalidAction(action, `the operand must be a ${type}.`);
   return validating && operand.state !== undefined ? undefined : result;

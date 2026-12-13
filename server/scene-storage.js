@@ -4,7 +4,7 @@ import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
 import { lightNeedsDirection, maxLights } from '../client/lighting-schema.js';
 import { isStateAction, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
-import { behaviorCollections, matchedTargetIssue } from '../client/behavior-schema.js';
+import { uniqueControlInputs, behaviorCollections, matchedTargetIssue } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -145,7 +145,14 @@ export async function openSceneStorage() {
           if (isStateAction(action.type)) validateStateAction(action, state);
         }
       }
+      const motions = behaviors.motion ?? [];
+      if (new Set(motions.map(row => row.definition.target)).size !== motions.length) {
+        throw new Error('Only one motion can drive each entity.');
+      }
       const controls = behaviors.control ?? [];
+      if (controls.some(({ definition }) => !uniqueControlInputs(definition.inputs))) {
+        throw new Error('Saved control inputs must be unique by pressable or thumbstick hand and axis.');
+      }
       if (controls.filter(({ definition }) => definition.playerPosition).length > 1 ||
           controls.some(({ definition }) => !definition.tracks.length && !definition.playerPosition)) {
         throw new Error('Saved controls must have a binding, and only one may bind the player position.');

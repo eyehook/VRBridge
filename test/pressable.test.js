@@ -59,9 +59,9 @@ async function fixture(initial = { objects: [], nextId: 0 }) {
   }
   return {
     scene, call, run, hand, rig, playerMotion,
-    tick(seconds = 0.016, suspension) {
+    tick(seconds = 0.016, suspension, thumbsticks) {
       handReads = 0;
-      render.tick(time += seconds * 1000, [], suspension);
+      render.tick(time += seconds * 1000, [], suspension, thumbsticks);
       return handReads;
     },
     saved: () => saved,
@@ -370,4 +370,58 @@ test('timing waits for a changed sample across a flat segment and tracking loss 
   hand('left',null); tick(.1);
   near((await inspect()).value,.2);
   assert.equal((await inspect()).rate,0);
+});
+
+test('thumbstick axes mix with pressables, validate and survive a reload', async () => {
+  const { run, call, tick, hand, saved } = await fixture();
+  const cap = await run('scene.create', { type: 'box', position: [0,0,0] });
+  const button = await run('pressable.create', makeDefinition(cap.id));
+  const x = { thumbstick: { hand: 'left', axis: 'x' }, rate: 2, deadZone: 0.2 };
+  const y = { thumbstick: { hand: 'right', axis: 'y' }, rate: -1 };
+  const definition = { min: -1, max: 1, initial: 0, tracks: [],
+    playerPosition: { atMin: [-1,0,0], atMax: [1,0,0] },
+    inputs: [x, y, { pressable: button.id, rate: 1 }] };
+  for (const patch of [{ deadZone: 1 }, { deadZone: -0.1 }, { pressable: button.id },
+    { thumbstick: { hand: 'left', axis: 'z' } }, { thumbstick: { hand: 'other', axis: 'x' } }]) {
+    assert.equal((await call('control.create', { ...definition, inputs: [{ ...x, ...patch }] })).success, false);
+  }
+  assert.equal((await call('control.create', { ...definition, inputs: [x, { ...x, rate: -2 }] })).success, false);
+  const { id } = await run('control.create', definition);
+  const summary = (await run('scene.summary')).controls[0];
+  assert.deepEqual(summary.thumbsticks, [x.thumbstick, y.thumbstick]);
+  assert.deepEqual(summary.pressables, [button.id]);
+  hand('left', [0,0,-.13]);
+  tick();
+  hand('left', [0,0,-.085]);
+  tick(.05, null, { left: { available: true, x: .6 }, right: { available: true, y: 1 } });
+  near((await run('control.inspect', { id })).rate, 1);
+  const restart = await fixture(saved());
+  assert.deepEqual((await restart.run('control.get', { id })).definition.inputs, definition.inputs);
+  await restart.run('pressable.delete', { id: button.id });
+  assert.deepEqual(await restart.run('control.list'), []);
+});
+
+test('Prism paddle follows analog deflection, holds on release and clamps at the rails', async () => {
+  const initial = JSON.parse(await readFile(new URL('../examples/prism/scene-data/scene.json', import.meta.url)));
+  const { run, scene, tick } = await fixture(initial);
+  const [{ id }] = await run('control.list');
+  const paddle = scene.getObjectByName('Slider');
+  const sample = async (x, expected, suspension, available = true) => {
+    tick(.05, suspension, { left: { available, x, y: 1 } });
+    near((await run('control.inspect', { id })).value, expected);
+    near(paddle.position.x, expected);
+  };
+  tick();
+  await sample(.15, 0);
+  await sample(.575, .05);
+  await sample(1, .15);
+  await sample(0, .15);
+  await sample(-1, .15, 'admin');
+  await sample(-1, .15, 'trackingLost');
+  await sample(-1, .15, null, false);
+  await sample(-1, .05);
+  for (const sign of [-1, 1]) {
+    await run('control.setValue', { id, value: sign * .8 });
+    await sample(sign, sign * .805);
+  }
 });

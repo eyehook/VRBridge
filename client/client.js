@@ -287,7 +287,7 @@ renderer.setAnimationLoop((time, frame) => {
   const elapsed = Math.max(0, (time - (lastFrame ?? time)) / 1000);
   const dt = Math.min(elapsed, 0.05);
   lastFrame = time;
-  let controllerEvents;
+  let controllerEvents, thumbsticks;
   let inAdmin = false;
   if (frame) {
     const reference = renderer.xr.getReferenceSpace();
@@ -301,6 +301,7 @@ renderer.setAnimationLoop((time, frame) => {
     const input = controllerInput.sample(frame.session.inputSources, source =>
       Boolean(viewer && !trackingInterrupted && source.targetRaySpace && frame.getPose(source.targetRaySpace, reference)));
     controllerEvents = input.events;
+    thumbsticks = input.thumbsticks;
     inAdmin = Boolean(input.admin);
     const toggledSettings = input.admin?.settings;
     if (toggledSettings) setSettingsOpen(!adminSettings.open);
@@ -332,7 +333,7 @@ renderer.setAnimationLoop((time, frame) => {
   adminEntries = controllerInput.adminEntries;
   trackingInterrupted = false;
   playerJumped = false;
-  renderScene.tick(undefined, controllerEvents, suspension);
+  renderScene.tick(undefined, controllerEvents, suspension, thumbsticks);
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
   if (!adminSettings.open) {
     profiler.record(time, performance.now() - started, frame?.session ?? null,
