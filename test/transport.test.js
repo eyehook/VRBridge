@@ -266,6 +266,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'volume.create', 'volume.update', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
     'pressable.create', 'pressable.update', 'pressable.get', 'pressable.list', 'pressable.delete',
+    'control.create', 'control.update', 'control.get', 'control.list', 'control.delete',
+    'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
     'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',

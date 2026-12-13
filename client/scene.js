@@ -1,3 +1,4 @@
+import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
 import * as THREE from 'three';
@@ -41,6 +42,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const zeroPivot = [0, 0, 0];
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
   const pressables = createPressableRuntime(scene, referenceFrames);
+  const controls = createControls(pressables);
   let pressableFrame;
   let lastInteractionTime;
 
@@ -51,6 +53,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     }
     pressables.sync(definitions?.pressable, reset);
     behavior.sync(definitions, reset, edited);
+    controls.sync(definitions?.control, reset, edited?.control);
+    indexAnimations();
   }
 
   function resolveBehaviorAnchor(anchor) {
@@ -70,7 +74,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     );
   }
 
-  function applyAction(action) {
+  function applyAction(action, batchTime = performance.now()) {
     const { type, target, value, time } = action;
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
@@ -79,17 +83,21 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     }
     const [kind, operation] = type.split('.');
     if (kind === 'animation') {
+      if (controls.owns(target)) throw new OperationError('INVALID_PARAMETERS', 'Seek the owning control instead.');
       const track = animations.get(target);
       if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'The target animation is unavailable.');
       if (operation === 'seek' && time > track.duration) {
         throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
       }
-      const next = controlPlayback(track, operation, performance.now() + clockOffset, time);
+      const next = controlPlayback(track, operation, batchTime + clockOffset, time);
       for (const follower of synchronizedTracks([track], animations)) {
         runtimePlayback.set(follower.id, next.playback);
-        animations.set(follower.id, { ...follower, playback: next.playback });
+        // Playback changes do not change membership. Replace only the indexed slot.
+        const updated = { ...follower, playback: next.playback };
+        const bucket = byTarget.get(follower.targetId);
+        bucket[bucket.indexOf(follower)] = updated;
+        animations.set(follower.id, updated);
       }
-      indexAnimations();
       return;
     }
     const entry = managed.get(target);
@@ -109,6 +117,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
 
   function applyTransform(mesh, data, tracks, now, parentWorld) {
     evaluator.evaluate(data, tracks, now, parentWorld);
+    controls.sample(tracks, evaluator);
     mesh.position.copy(evaluator.geometryPosition(data.pivot));
     mesh.quaternion.copy(evaluator.rotation);
     mesh.scale.copy(evaluator.scale);
@@ -165,6 +174,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     animationTime = now;
     evaluated.clear();
     for (const id of pressables.targets()) evaluateEntry(id, now);
+    if (pressableFrame) {
+      const changed = controls.advance(pressableFrame.dt);
+      // A controlled parent may already have been sampled for its pressable.
+      // Re-evaluate it without sampling either hand a second time.
+      pressableFrame = undefined;
+      if (changed) evaluated.clear();
+    }
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
     return now;
@@ -189,13 +205,14 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   }
 
   function indexAnimations() {
+    controls.index();
     const oldTargets = [...byTarget.keys()];
     byTarget.clear();
     worldPaths.clear();
     for (const track of animations.values()) {
       let tracks = byTarget.get(track.targetId);
       if (!tracks) byTarget.set(track.targetId, tracks = []);
-      tracks.push(track);
+      tracks.push(controls.bind(track));
       if (track.path && (track.space === 'world' || track.orientation?.mode === 'upright')) worldPaths.add(track.targetId);
     }
     for (const id of oldTargets) {
@@ -640,6 +657,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   return Object.assign(render, {
     tick, interruptParticles,
     registerBehaviors(registry) {
+      controls.register(registry);
       behavior.register(registry);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));
     },

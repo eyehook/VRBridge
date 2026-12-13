@@ -62,9 +62,16 @@ const trigger = object({
   enabled: boolean, once: boolean, cooldown: time,
 }, ['source', 'actions']);
 
+const scalar = { type: 'number', minimum: -1e9, maximum: 1e9 };
+const control = object({
+  name: id, min: scalar, max: scalar, initial: scalar,
+  inputs: { ...list(object({ pressable: id, rate: scalar }, ['pressable', 'rate']), 32), minItems: 1 },
+  tracks: { ...list(id), minItems: 1 },
+}, ['min', 'max', 'initial', 'inputs', 'tracks']);
+
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 const byId = object({ id }, ['id']);
-export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable }).map(([kind, definition]) => {
+export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable, control }).map(([kind, definition]) => {
   const saved = object({ id, definition }, ['id', 'definition']);
   return [kind, {
     saved, list: list(saved),
@@ -78,12 +85,29 @@ export const behaviorCollections = Object.fromEntries(Object.entries({ volume, t
   }];
 }));
 const runtime = { type: 'object' };
+const nullableTime = { oneOf: [time, { type: 'null' }] };
+const contactTiming = { contactMs: time, activationMs: nullableTime };
+const controlState = object({
+  id, value: scalar, rate: { type: 'number' }, fraction: { type: 'number', minimum: 0, maximum: 1 },
+  timing: { oneOf: [{ type: 'null' }, object({
+    pressable: id, ...contactTiming, actionMs: time, firstChangedFrameMs: nullableTime,
+  }, ['pressable', 'contactMs', 'activationMs', 'actionMs', 'firstChangedFrameMs'])] },
+}, ['id', 'value', 'rate', 'fraction', 'timing']);
+const batchResult = object({
+  completed: { type: 'integer', minimum: 0 }, actionMs: time,
+  error: object({ index: { type: 'integer', minimum: 0 }, message: { type: 'string' } }, ['index', 'message']),
+}, ['completed', 'actionMs']);
 export const behaviorLiveOperations = {
+  inspectControl: operation('control.inspect', 'Read the live bounded value, signed input rate and timing in viewer milliseconds.', byId, controlState),
+  setControl: operation('control.setValue', 'Set the temporary shared playhead in control units, clamped to bounds.',
+    object({ id, value: scalar }, ['id', 'value']), controlState),
+  batch: operation('action.executeBatch', 'Run ordered temporary actions together. Stop at the first failure.',
+    object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
   invoke: operation('trigger.invoke', 'Fire an enabled trigger in the viewer, subject to one-shot and cooldown rules.', byId, runtime),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, runtime),
   inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement and last action outcomes.', byId, runtime),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,
-    object({ id, enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
+    object({ id, timing: object(contactTiming, ['contactMs', 'activationMs']), enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
       lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },
     ['id', 'enabled', 'contact', 'activated', 'depression', 'lastCancellation'])),
   execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, runtime),

@@ -228,3 +228,84 @@ test('only enabled pressables sample hands amid unrelated geometry', async () =>
   await run('pressable.update', { id: active.id, definition: { ...active.definition, enabled: false } });
   assert.equal(tick(), 0);
 });
+
+test('bounded controls share a reversible playhead, cancel opposing holds and report response timing', async () => {
+  const { run, call, tick, hand, scene, saved } = await fixture();
+  const inputs = [], tracks = [];
+  for (const x of [0,1]) {
+    const cap = await run('scene.create', { type: 'box', position: [x,0,0] });
+    const button = await run('pressable.create', makeDefinition(cap.id));
+    inputs.push({ pressable: button.id, rate: x ? -10 : 10 });
+    const lamp = await run('scene.create', { type: 'box', name: 'meter'+x, position: [0,0,0] });
+    const track = await run('animation.create', { targetId: lamp.id, property: 'position',
+      keyframes: [{time:0,value:[0,0,0]},{time:2+x,value:[10,0,0]}] });
+    tracks.push(track.id);
+  }
+  const definition = { min: 0, max: 10, initial: 3, inputs, tracks };
+  for (const patch of [{min:10},{initial:-1},{inputs:[inputs[0],inputs[0]]},{tracks:['missing']}]) {
+    assert.equal((await call('control.create', {...definition,...patch})).success,false);
+  }
+  const {id} = await run('control.create',definition);
+  assert.equal((await call('control.create',definition)).success,false);
+  const inspect = () => run('control.inspect',{id});
+  const check = async value => {
+    near((await inspect()).value,value);
+    for (const x of [0,1]) near(scene.getObjectByName('meter'+x).position.x,value);
+  };
+  hand('left',[0,0,-.13]); hand('right',[1,0,-.13]); tick();
+  await check(3);
+  hand('left',[0,0,-.085]); tick(.05);
+  await check(3.5);
+  const {timing} = await inspect();
+  assert.ok(timing.contactMs <= timing.activationMs && timing.activationMs <= timing.actionMs &&
+    timing.actionMs <= timing.firstChangedFrameMs);
+  hand('right',[1,0,-.085]); tick(.05);
+  await check(3.5);
+  hand('left',[0,0,-.13]); tick(.025);
+  await check(3.25);
+  tick(.05,'admin');
+  await check(3.25);
+  await run('control.setValue',{id,value:12}); tick();
+  await check(10);
+  await run('control.setValue',{id,value:-2}); tick();
+  await check(0);
+  const restart = await fixture(saved());
+  near((await restart.run('control.inspect',{id})).value,3);
+  await restart.run('animation.delete',{id:tracks[0]});
+  assert.deepEqual(await restart.run('control.list'),[]);
+  await run('pressable.delete',{id:inputs[0].pressable});
+  assert.deepEqual(await run('control.list'),[]);
+});
+
+test('temporary action batches update indexed playback in order and stop at failure', async () => {
+  const {run, scene, tick} = await fixture();
+  const lamp = await run('scene.create',{type:'box',name:'lamp',position:[0,0,0]});
+  const {id} = await run('animation.create',{targetId:lamp.id,property:'position',
+    keyframes:[{time:0,value:[0,0,0]},{time:1,value:[1,0,0]}]});
+  const seek = time => ({type:'animation.seek',target:id,time});
+  const result = await run('action.executeBatch',{actions:[seek(.2),seek(.7),seek(2),seek(0)]});
+  assert.equal(result.completed,2);
+  assert.equal(result.error.index,2);
+  tick();
+  near(scene.getObjectByName('lamp').position.x,.7);
+});
+
+test('timing waits for a changed sample across a flat segment and tracking loss holds the value', async () => {
+  const {run, hand, tick} = await fixture();
+  const cap = await run('scene.create',{type:'box',position:[0,0,0]});
+  const button = await run('pressable.create',makeDefinition(cap.id));
+  const lamp = await run('scene.create',{type:'box'});
+  const track = await run('animation.create',{targetId:lamp.id,property:'color',
+    keyframes:[{time:0,value:'#000000'},{time:.15,value:'#000000'},{time:1,value:'#ffffff'}]});
+  const {id} = await run('control.create',{min:0,max:1,initial:0,
+    inputs:[{pressable:button.id,rate:1}],tracks:[track.id]});
+  const inspect = () => run('control.inspect',{id});
+  hand('left',[0,0,-.13]); tick();
+  hand('left',[0,0,-.085]); tick(.1);
+  assert.equal((await inspect()).timing.firstChangedFrameMs,null);
+  tick(.1);
+  assert.ok((await inspect()).timing.firstChangedFrameMs > 0);
+  hand('left',null); tick(.1);
+  near((await inspect()).value,.2);
+  assert.equal((await inspect()).rate,0);
+});

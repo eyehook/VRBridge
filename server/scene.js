@@ -52,6 +52,13 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
   const trigger = new Map(behaviors.trigger);
   const pressable = new Map([...behaviors.pressable].filter(([, { definition }]) => objects.has(definition.target)));
+  const control = new Map();
+  for (const [id, row] of behaviors.control) {
+    const { inputs, tracks: ids } = row.definition;
+    if (inputs.every(input => pressable.has(input.pressable)) && ids.every(key => tracks.has(key))) {
+      control.set(id, row);
+    }
+  }
   function hasTarget({ type, target }) {
     if (isPlayerAction(type)) return true;
     if (type.startsWith('animation.')) return tracks.has(target);
@@ -59,7 +66,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     return objects.has(target);
   }
 
-  let changed = volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
+  let changed = control.size !== behaviors.control.size || volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
   let removed;
   do {
     removed = false;
@@ -79,7 +86,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
     // Removing a trigger can invalidate another trigger's action.
   } while (removed);
-  return changed ? { volume, trigger, pressable } : behaviors;
+  return changed ? { volume, trigger, pressable, control } : behaviors;
 }
 
 export function createSceneState(limits, {
@@ -109,14 +116,15 @@ export function createSceneState(limits, {
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
   const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
-  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map(), pressable: new Map() });
+  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map(), pressable: new Map(), control: new Map() });
   let behaviors = removeOrphanedBehaviors({
     volume: new Map((initial.behaviors?.volume ?? []).map(row => [row.id, row])),
     trigger: new Map((initial.behaviors?.trigger ?? []).map(row => [row.id, row])),
+    control: new Map((initial.behaviors?.control ?? []).map(row => [row.id, row])),
     pressable: new Map((initial.behaviors?.pressable ?? []).map(row => [row.id, row])),
   }, objects, tracks);
-  const serializeBehaviors = ({ volume, trigger, pressable } = behaviors) => ({
-    volume: [...volume.values()], trigger: [...trigger.values()], pressable: [...pressable.values()],
+  const serializeBehaviors = ({ volume, trigger, pressable, control } = behaviors) => ({
+    volume: [...volume.values()], trigger: [...trigger.values()], pressable: [...pressable.values()], control: [...control.values()],
   });
   const particleSession = randomUUID();
   const particlePlayback = new Map();
@@ -475,6 +483,28 @@ export function createSceneState(limits, {
         const length = Math.hypot(...axis);
         definition = { ...definition, axis: axis.map(value => value / length) };
       }
+      if (definition && kind === 'control') {
+        const { min, max, initial, inputs, tracks: ids } = definition;
+        if (min >= max || initial < min || initial > max ||
+            new Set(ids).size !== ids.length || new Set(inputs.map(i => i.pressable)).size !== inputs.length) {
+          throw new OperationError('INVALID_PARAMETERS', 'Use ordered bounds, an in-range initial value and unique inputs and tracks.');
+        }
+        for (const input of inputs) {
+          if (!behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
+        }
+        for (const key of ids) {
+          const track = tracks.get(key);
+          if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown control track.');
+          if (track.syncId || track.loop !== 'once') {
+            throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks.');
+          }
+        }
+        for (const row of behaviors.control.values()) {
+          if (row.id !== id && row.definition.tracks.some(key => ids.includes(key))) {
+            throw new OperationError('INVALID_PARAMETERS', 'A track can belong to only one control.');
+          }
+        }
+      }
       if (definition && kind === 'trigger') {
         const { source, actions } = definition;
         if (source.type === 'spatial') {
@@ -529,6 +559,7 @@ export function createSceneState(limits, {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
       if (definition === behaviorLiveOperations.execute) validatePlayerAction(params);
+      if (definition === behaviorLiveOperations.batch) params.actions.forEach(action => validatePlayerAction(action));
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
       return reply.result;
@@ -546,6 +577,11 @@ export function createSceneState(limits, {
     getPaths: () => paths,
     commitPaths: (next, signal) => commit(objects, nextId, null, signal, collections, undefined, tracks, next),
     commit: (next, signal, upsert, deleted = []) => {
+      for (const { definition } of behaviors.control.values()) {
+        if (definition.tracks.some(id => next.has(id) && next.get(id).loop !== 'once')) {
+          throw new OperationError('INVALID_PARAMETERS', 'Detach the control before changing the loop.');
+        }
+      }
       const { animations, paths } = animationPayload(upsert);
       return commit(objects, nextId, { type: 'scene.animations', upsert: animations, paths, deleted },
         signal, collections, undefined, next);

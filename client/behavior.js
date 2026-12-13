@@ -58,7 +58,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
     return trigger;
   }
 
-  function execute(action) {
+  function execute(action, batchTime) {
     if (action.type === 'trigger.setEnabled') {
       const trigger = get(action.target);
       if (trigger.enabled !== action.value) {
@@ -67,23 +67,28 @@ export function createBehaviorRuntime(scene, resolve, apply) {
       }
       return;
     }
-    apply(action);
+    apply(action, batchTime);
   }
 
-  function fire(trigger, time) {
-    if (!trigger.enabled || trigger.consumed || time < trigger.nextTime) return { fired: false };
-    trigger.nextTime = time + (trigger.definition.cooldown ?? 0);
-    trigger.consumed = trigger.definition.once ?? false;
-    const last = { fired: true, completed: 0 };
-    for (const action of trigger.definition.actions) {
+  function executeBatch(actions) {
+    const last = { completed: 0, actionMs: performance.now() };
+    for (const action of actions) {
       try {
-        execute(action);
+        execute(action, last.actionMs);
         last.completed++;
       } catch (error) {
         last.error = { index: last.completed, message: error.message };
         break;
       }
     }
+    return last;
+  }
+
+  function fire(trigger, time) {
+    if (!trigger.enabled || trigger.consumed || time < trigger.nextTime) return { fired: false };
+    trigger.nextTime = time + (trigger.definition.cooldown ?? 0);
+    trigger.consumed = trigger.definition.once ?? false;
+    const last = { fired: true, ...executeBatch(trigger.definition.actions) };
     trigger.last = last;
     return last;
   }
@@ -132,6 +137,7 @@ export function createBehaviorRuntime(scene, resolve, apply) {
 
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
+    registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => executeBatch(actions));
     registry.registerDefinition(invoke, ({ id }) => fire(get(id), now()));
     registry.registerDefinition(rearm, ({ id }) => {
       const trigger = get(id);

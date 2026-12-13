@@ -1,20 +1,23 @@
 # VRBridge handoff
 
-Last updated December 12, 2026. Branch `main`. Version `0.2.38`.
+Last updated December 12, 2026. Branch `main`. Version `0.2.43`.
 
 ## Changes in this push
 
-- Physical pressables attach to managed entities and groups. The viewer applies capsule-driven travel from the evaluated resting pose. Existing triggers bind contact, press, release, and cancellation. The [three-button panel](examples/pressable-panel.json) demonstrates partial touch, activation, angled placement, and cleanup.
-- `player.teleport` sets the rig origin in world space. `player.followPath` uses the existing motion profiles on an inline 3D path and suspends thumbstick walking and turning during playback. Rides preserve tracked orientation and pause in Admin or during XR tracking loss. `player.stop` holds the last position.
-- `scene.setFloorVisibility` saves whether the flat floor and grid render. Floor appearance and heightmap terrain have separate controls. The local underwater scene has the floor hidden and no active heightmap.
+- [Orpheus](examples/bathysphere/README.md) is a seated bathysphere with physical controls, an analog gauge, four marine habitats and a four-minute dive. The local installation uses the standard launcher. On a new checkout, generate the scene once against an empty bridge using the example instructions. Scene storage stays local.
+- A saved bounded control integrates signed pressable rates and drives 25 tracks in the viewer. The 22 swimmers and schools rise at a steady rate with staggered arrivals. This replaces the early checkpoint workaround. See [API feedback](BATHYSPHERE_API_FEEDBACK.md).
+- [Control inspection](API.md#bounded-controls-and-reversible-playback) exposes input and first-change timing. Trigger lists and action batches share a clock sample and update affected playback entries directly.
 
 ## Verification
 
-- All 57 tests passed with `node --test`, including loopback coverage for pressable and floor persistence, cancellation and transform composition with simulated tracking, and player path timing and interruption.
-- Headless Chrome verified trigger teleport, desktop camera offset, path playback with elevation changes, and interruption by teleport.
-- The local API confirmed the saved hidden floor setting and the absence of a heightmap. Git whitespace checks passed.
+- All 62 tests passed with `node --test`. Coverage includes two-hand cancellation, reversal, clamping, tracking loss, timing across flat segments, batch failure and swimmer motion.
+- A fresh build produced 87 objects and 87 tracks. The local API verified all 22 staggered tracks and their control membership. Earlier desktop captures verified gauge and habitat changes after restart.
+- The initial Quest sample recorded 90 Hz without estimated missed frames. That measurement predates the new control and staggered passes.
 
 ## Remaining work
+
+- Repeat Quest profiling during descent and reversal. Compare activation and first-change timestamps, and check for visible recycling near the porthole edges.
+
 
 - On Quest, verify a pressable-triggered ride with elevation changes, entering Admin mid-ride, and teleporting to end a ride. Check position and controller parenting during motion, followed by terrain walking.
 

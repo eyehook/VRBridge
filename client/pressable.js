@@ -123,7 +123,10 @@ export function createPressableRuntime(scene, references) {
       depth = Math.max(depth, (tip.z - front) * worldDepthPerUnit);
     }
 
-    if (contact && !state.contact) state.events.add('contact');
+    if (contact && !state.contact) {
+      state.timing = { contactMs: performance.now(), activationMs: null };
+      state.events.add('contact');
+    }
     if (!contact && state.contact) {
       if (lostContact) {
         clearContact(state, 'trackingLost');
@@ -136,6 +139,7 @@ export function createPressableRuntime(scene, references) {
     state.depression = contact ? Math.min(travel, depth) : Math.max(0, state.depression - returnSpeed * dt);
     if (contact && !state.activated && state.depression + epsilon >= threshold) {
       state.activated = true;
+      state.timing.activationMs = performance.now();
       state.events.add('press');
     }
   }
@@ -169,6 +173,7 @@ export function createPressableRuntime(scene, references) {
 
   return {
     sync, apply,
+    byId: id => states.get(id),
     get: target => byTarget.get(target),
     targets: () => byTarget.keys(),
     hasEvent: (id, event) => states.get(id)?.events.has(event),
@@ -183,7 +188,7 @@ export function createPressableRuntime(scene, references) {
       const state = states.get(id);
       if (!state) throw new OperationError('OBJECT_NOT_FOUND', `No pressable has ID ${id} in the viewer.`);
       const { enabled, contact, activated, depression, lastCancellation } = state;
-      return { id, enabled, contact, activated, depression, lastCancellation };
+      return { id, enabled, contact, activated, depression, lastCancellation, ...(state.timing && { timing: state.timing }) };
     },
   };
 }

@@ -74,7 +74,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover authored scene, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, and pressable changes. Use `as` on `scene.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, `trigger.create`, and `pressable.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover authored scene, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, pressable, and control changes. Use `as` on `scene.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, `trigger.create`, `pressable.create`, and `control.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 When applying the plan, send its operations individually and replace each alias with the actual ID from the corresponding successful create. A valid result describes the scene and tracking at the time of the dry run. Live operations check the state again when applied.
 
@@ -245,6 +245,10 @@ An authored visibility or emission edit takes precedence over a temporary action
 
 Both `volume` and `trigger` support `create`, `get`, `list`, `update`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Update takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
 
+### Batched actions
+
+`action.executeBatch` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs` and, on execution failure, `error.index` (zero-based) and `error.message`. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
+
 ### Moving the player
 
 Use player movement actions in a trigger’s ordered `actions` list or run one immediately through `action.execute`. Positions are absolute world XYZ in meters and place the virtual player rig origin, which is the floor-level reference in XR. The physical headset and controller offsets and the player's facing direction are preserved.
@@ -279,6 +283,31 @@ A ride starts immediately at the first position sampled by the motion profile, m
 ```
 
 One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. With terrain loaded, thumbstick walking resumes terrain following once the player is within bounds. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
+
+## Bounded controls and reversible playback
+
+A control integrates signed rates from activated physical buttons in the viewer. Use it for a winch, adjustable instrument or shared animation playhead. Create independent `once` tracks first. Map each track from its first to last sample across the full range. For example, a needle and a water color track can have different durations.
+
+```json
+{
+  "operation":"control.create",
+  "params":{
+    "name":"Depth in meters","min":0,"max":3000,"initial":20,
+    "inputs":[
+      {"pressable":"<ascend ID>","rate":-12.5},
+      {"pressable":"<descend ID>","rate":12.5}
+    ],
+    "tracks":["<needle animation ID>","<water animation ID>"]
+  }
+}
+```
+
+Rates are units per second. The viewer sums active rates and clamps the integrated value to the range. Opposite equal rates cancel. Release, Admin and tracking cancellation remove the corresponding input. Frame steps are capped at 100 ms to limit jumps after a stall. Each bound track samples at `fraction × duration` in the same frame, including on reversal. Track speed does not affect this mapping.
+
+- `control.create`, `get`, `list`, `update` and `delete` follow the same saved-definition conventions as pressables. Use 1–32 unique inputs and 1–256 unique tracks. Synchronized followers and tracks already bound elsewhere are ineligible. Deleting a referenced track or pressable removes the control. The definition persists. A fresh viewer or replacement definition starts at the initial value.
+- `control.inspect` takes `{"id":"<control ID>"}` and returns live `value`, requested `rate`, normalized `fraction` and `timing`. `control.setValue` takes the same ID plus a numeric `value` for a temporary clamped seek. Active buttons continue integrating. Both operations require a viewer.
+- The binding overrides underlying playback while attached. Server animation reads and transforms do not report this viewer-local override. Use control inspection for current progress. Temporary playback actions on bound tracks fail. Removing a binding exposes underlying playback again.
+- `pressable.inspect` includes `timing.contactMs` and `timing.activationMs` after contact. The latter stays null until threshold crossing. A control's latest activation records those timestamps, the pressable ID, `actionMs` when the input is processed and `firstChangedFrameMs` when a bound property first changes during the hold. A flat segment, opposing hold or limit can leave the latter null. Subtract activation time from the first change for viewer processing latency. All values use the viewer's monotonic millisecond clock and exclude display presentation time.
 
 ## Physical pressables
 
