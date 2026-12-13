@@ -641,3 +641,91 @@ test('walking and turning can be disabled independently and use authored speeds'
   assert.ok(Math.abs(rig.position.length() - 1) < 1e-12);
   assert.ok(rotation.equals(rig.quaternion));
 });
+
+test('directional tracks preserve world offsets and fire saved completion triggers in the viewer', async () => {
+  const scene = new Scene();
+  const render = createSceneRenderer(scene);
+  let saved;
+  let playing;
+  const state = createSceneState(limits, {
+    initial: { objects: [], nextId: 0 },
+    save: async definition => { saved = JSON.parse(JSON.stringify(definition)); },
+    async publish(message) {
+      if (message.type === 'scene.playback') playing = message.tracks[0].playback;
+      await render(message);
+    },
+  });
+  async function run(operation, params) {
+    const reply = await state.execute(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const { id: box } = await run('scene.create', { type: 'box', position: [0, 0, 0] });
+  const mesh = scene.children.at(-1);
+  const { id: group } = await run('group.create', { label: 'Carrier', scale: 2,
+    rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] });
+  const params = { targetId: box, property: 'position', duration: 3,
+    translation: { direction: [0, 0, -4], speed: 2 } };
+  const bad = await state.execute('animation.create', { ...params, translation: { ...params.translation, direction: [0, 0, 0] } });
+  assert.equal(bad.error.code, 'INVALID_PARAMETERS');
+  const { id, translation } = await run('animation.create', params);
+  assert.deepEqual(translation.direction, [0, 0, -1]);
+  await run('animation.seek', { id, time: 1 });
+  await run('parent.add', { parent: { kind: 'group', id: group }, children: [box] });
+  const { world } = await run('scene.getTransform', { id: box });
+  assert.ok(new Vector3(...world.evaluated.position).distanceTo(new Vector3(0, 0, -2)) < 1e-8);
+  await run('animation.seek', { id, time: 0 });
+  await run('trigger.create', { source: { type: 'animation', event: 'complete', animation: id },
+    actions: [{ type: 'entity.setVisible', target: box, value: false }] });
+  await run('animation.play', { id });
+  const start = playing.anchor;
+  render.tick(start);
+  render.tick(start + 2999);
+  assert.equal(mesh.visible, true);
+  render.tick(start + 3001);
+  assert.equal(mesh.visible, false);
+  assert.ok(mesh.getWorldPosition(new Vector3()).distanceTo(new Vector3(0, 0, -6)) < 1e-8);
+
+  await run('animation.update', { id, duration: null });
+  await run('animation.seek', { id, time: 9 });
+  assert.equal((await run('animation.get', { id })).playback.time >= 9, true);
+  const restored = createSceneState(limits, { initial: saved });
+  const { result: reloaded } = await restored.execute('animation.get', { id });
+  assert.equal(reloaded.duration, null);
+  assert.deepEqual(reloaded.playback, { time: 0, direction: 1, status: 'paused' });
+  assert.equal((await restored.execute('trigger.list', {})).result.length, 1);
+  await run('animation.delete', { id });
+  assert.deepEqual(await run('trigger.list', {}), []);
+});
+
+test('collection spatial triggers save ordered targets and prune deleted entries', async () => {
+  let saved;
+  const state = createSceneState(limits, { initial: { objects: [], nextId: 0 },
+    save: async definition => { saved = JSON.parse(JSON.stringify(definition)); }, publish() {} });
+  async function run(operation, params) {
+    const reply = await state.execute(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const createBox = () => run('scene.create', { type: 'box' });
+  const target = id => ({ anchor: { kind: 'entity', id } });
+  const center = target((await createBox()).id);
+  const first = target((await createBox()).id);
+  const second = target((await createBox()).id);
+  const { id: volume } = await run('volume.create', { anchor: center.anchor, shape: { type: 'sphere', radius: 1 } });
+  const actions = [{ type: 'entity.setVisible', target: { ref: 'matchedTarget' }, value: false }];
+  const source = { type: 'spatial', event: 'enter', volume, targets: [second, first] };
+  const mixed = await state.execute('trigger.create', { actions, source: {
+    ...source, targets: [first, { anchor: { kind: 'reference', reference: 'headset' } }],
+  } });
+  assert.equal(mixed.error.code, 'INVALID_PARAMETERS');
+  const unknown = await state.execute('trigger.create', { actions, source: { ...source, targets: [target('missing')] } });
+  assert.equal(unknown.error.code, 'OBJECT_NOT_FOUND');
+  const { id } = await run('trigger.create', { actions, source });
+  const reloaded = createSceneState(limits, { initial: saved });
+  assert.deepEqual((await reloaded.execute('trigger.get', { id })).result.definition.source.targets, [second, first]);
+  await run('scene.delete', { id: second.anchor.id });
+  assert.deepEqual((await run('trigger.get', { id })).definition.source.targets, [first]);
+  await run('scene.delete', { id: first.anchor.id });
+  assert.deepEqual(await run('trigger.list', {}), []);
+});

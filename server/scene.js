@@ -1,10 +1,10 @@
 import { defaultLocomotion } from '../client/api-schema.js';
-import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, stateLiveOperations, validateStateAction } from '../client/scene-state.js';
+import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, stateLiveOperations, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
-import { behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, targetsSavedTimer } from '../client/behavior-schema.js';
+import { behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validatePlayerAction } from '../client/player-motion.js';
@@ -103,7 +103,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   function hasTarget(action) {
     const { type, target } = action;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
-    if (isPlayerAction(type) || isStateAction(type)) return true;
+    if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
     if (type.startsWith('animation.')) return tracks.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
     return objects.has(target);
@@ -115,16 +115,19 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     removed = false;
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
+      const targets = source.type === 'spatial' ? spatialTargets(source).filter(target => anchorExists(target.anchor)) : [];
       const hasSource = source.type === 'pressable' ? pressable.has(source.pressable)
         : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
-          : source.type !== 'spatial' || (volume.has(source.volume) && anchorExists(source.target.anchor));
+          : source.type === 'animation' ? tracks.has(source.animation)
+            : source.type !== 'spatial' || (volume.has(source.volume) && targets.length > 0);
       const remaining = actions.filter(hasTarget);
       if (!hasSource || !remaining.length) {
         trigger.delete(id);
         removed = true;
         changed = true;
-      } else if (remaining.length !== actions.length) {
-        trigger.set(id, { ...row, definition: { ...row.definition, actions: remaining } });
+      } else if (remaining.length !== actions.length || (source.targets && targets.length !== source.targets.length)) {
+        const nextSource = source.targets ? { ...source, targets } : source;
+        trigger.set(id, { ...row, definition: { ...row.definition, source: nextSource, actions: remaining } });
         changed = true;
       }
     }
@@ -259,7 +262,7 @@ export function createSceneState(limits, {
     const changed = children.map(child => {
       const previousParent = frameFor(child.parent, context);
       const childTracks = tracksFor(child.id);
-      const transformTracks = childTracks.filter(track => !track.path);
+      const transformTracks = childTracks.filter(track => !track.path && !track.translation);
       const previous = previousParent.clone().multiply(entityMatrix(child, evaluator, transformTracks, context.now));
       const moved = checkedEntity(changeParent(child, parent, previous, frame, evaluator, transformTracks, context.now));
       next.set(child.id, moved);
@@ -531,7 +534,9 @@ export function createSceneState(limits, {
   mutate(stateOps.delete, async ({ key }, signal) => {
     initialStateValue(behaviors.state, key);
     for (const { id, definition } of behaviors.trigger.values()) {
-      if (definition.actions.some(action => isStateAction(action.type) && stateActionKeys(action).includes(key))) {
+      const { source, actions } = definition;
+      if ((source.type === 'stateThreshold' && source.key === key) ||
+          actions.some(action => isStateAction(action.type) && stateActionKeys(action).includes(key))) {
         throw new OperationError('INVALID_PARAMETERS', `State key ${JSON.stringify(key)} is referenced by trigger ${id}. Edit or delete the trigger first.`);
       }
     }
@@ -581,8 +586,8 @@ export function createSceneState(limits, {
         for (const key of ids) {
           const track = tracks.get(key);
           if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown control track.');
-          if (track.syncId || track.loop !== 'once') {
-            throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks.');
+          if (track.syncId || track.loop !== 'once' || track.duration == null) {
+            throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks with a finite duration.');
           }
         }
         for (const row of behaviors.control.values()) {
@@ -597,9 +602,14 @@ export function createSceneState(limits, {
       }
       if (definition && kind === 'trigger') {
         const { source, actions } = definition;
+        validateStateThreshold(source, behaviors.state);
+        const issue = matchedTargetIssue(definition);
+        if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
         if (source.type === 'spatial') {
           if (!behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
-          if (source.target.anchor.kind === 'entity') lookup(source.target.anchor.id);
+          for (const { anchor } of spatialTargets(source)) {
+            if (anchor.kind === 'entity') lookup(anchor.id);
+          }
         }
         if (source.type === 'pressable' && !behaviors.pressable.has(source.pressable)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');
@@ -607,7 +617,11 @@ export function createSceneState(limits, {
         if (source.type === 'timer' && source.scope !== 'temporary' && !behaviors.timer.has(source.timer)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
         }
+        if (source.type === 'animation' && !tracks.has(source.animation)) {
+          throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown source animation.');
+        }
         for (const action of actions) {
+          if (usesMatchedTarget(action)) continue;
           if (isPlayerAction(action.type)) validatePlayerAction(action);
           else if (isStateAction(action.type)) validateStateAction(action, behaviors.state);
           else if (isTimerAction(action.type)) {
@@ -618,7 +632,7 @@ export function createSceneState(limits, {
           else if (action.type.startsWith('animation.')) {
             const track = tracks.get(action.target);
             if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
-            if (action.type === 'animation.seek' && action.time > track.duration) {
+            if (action.type === 'animation.seek' && action.time > (track.duration ?? Infinity)) {
               throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
             }
           } else if (action.type.startsWith('particles.')) emitter(action.target);
@@ -681,8 +695,8 @@ export function createSceneState(limits, {
     commitPaths: (next, signal) => commit(objects, nextId, null, signal, collections, undefined, tracks, next),
     commit: (next, signal, upsert, deleted = []) => {
       for (const { definition } of behaviors.control.values()) {
-        if (definition.tracks.some(id => next.has(id) && next.get(id).loop !== 'once')) {
-          throw new OperationError('INVALID_PARAMETERS', 'Detach the control before changing the loop.');
+        if (definition.tracks.some(id => next.has(id) && (next.get(id).loop !== 'once' || next.get(id).duration == null))) {
+          throw new OperationError('INVALID_PARAMETERS', 'Detach the control before changing the loop or removing the duration.');
         }
       }
       const { animations, paths } = animationPayload(upsert);

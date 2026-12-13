@@ -28,6 +28,11 @@ const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'dura
 const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame) };
 const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance,
   pathId: id, syncId: id, distanceOffset: angle };
+const translation = object({ direction: vector, speed: { type: 'number', minimum: 0.001, maximum: 1000 } },
+  ['direction', 'speed']);
+const translationOptions = { translation, duration: { oneOf: [{ ...time, exclusiveMinimum: 0 }, { type: 'null' }] } };
+const translationTrack = { ...common, ...translationOptions, property: pathTrack.property, loop: { enum: ['once'] } };
+const translationRequired = [...required, 'translation'];
 const pathName = { ...name, minLength: 1 };
 const pathAsset = object({ id, name: pathName, path, length: distance }, ['id', 'name', 'path', 'length']);
 const pathInput = object({ name: pathName, path }, ['name', 'path']);
@@ -38,13 +43,15 @@ const transformSchema = object({
   position: tuple(3), rotation: tuple(4), scale: { oneOf: [{ type: 'number', exclusiveMinimum: 0 }, tuple(3)] },
 }, ['position', 'rotation', 'scale']);
 const worldPose = object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']);
-const savedTrack = { oneOf: [object(keyframeTrack, keyframeRequired), object(pathTrack, pathRequired)] };
+const savedTrack = { oneOf: [object(keyframeTrack, keyframeRequired), object(pathTrack, pathRequired),
+  object(translationTrack, translationRequired)] };
 const playbackSchema = object({
-  status: { enum: ['playing', 'paused', 'completed'] }, time, direction: { enum: [-1, 1] },
+  status: { enum: ['playing', 'paused', 'completed'] }, time: { type: 'number', minimum: 0 }, direction: { enum: [-1, 1] },
 }, ['status', 'time', 'direction']);
 const info = { oneOf: [
   object({ ...keyframeTrack, playback: playbackSchema }, [...keyframeRequired, 'playback']),
   object({ ...pathTrack, playback: playbackSchema }, [...pathRequired, 'playback']),
+  object({ ...translationTrack, playback: playbackSchema }, [...translationRequired, 'playback']),
 ] };
 const list = { type: 'array', items: info };
 const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference }, ['targetId']),
@@ -53,7 +60,7 @@ const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
 const definitions = {
   create: { name: 'animation.create',
-    description: 'Create a paused animation track. Position takes relative keyframes or an absolute world or parent path with a motion profile. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets. Color takes absolute #RRGGBB values for targets with a mesh material.',
+    description: 'Create a paused animation track. Position takes relative keyframes, a path with a motion profile, or a world translation with optional duration. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets. Color takes absolute #RRGGBB values for targets with a mesh material.',
     parameters: { oneOf: [
       object({ ...options, targetId: reference, property, axis: vector, space, keyframes: keyframes(inputFrame) },
         ['targetId', 'property', 'keyframes']),
@@ -61,9 +68,11 @@ const definitions = {
         ['targetId', 'property', 'path', 'motion']),
       object({ ...options, targetId: reference, property: pathTrack.property, pathId: id, motion, orientation },
         ['targetId', 'property', 'pathId', 'motion']),
+      object({ name, speed, targetId: reference, property: pathTrack.property, ...translationOptions },
+        ['targetId', 'property', 'translation']),
     ] }, response: info },
-  update: { name: 'animation.update', description: 'Edit playback options or replace keyframes, path geometry, motion, or orientation.',
-    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame), path, motion, orientation }, ['id']), response: info },
+  update: { name: 'animation.update', description: 'Edit playback options or replace keyframes, path geometry, motion, orientation, or translation and duration.',
+    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame), path, motion, orientation, ...translationOptions }, ['id']), response: info },
   get: { name: 'animation.get', description: 'Inspect a definition and its live playback state.',
     parameters: object({ id }, ['id']), response: info },
   list: { name: 'animation.list', description: 'List definitions and live playback states, optionally by target.',
@@ -132,6 +141,15 @@ function validateFrames(track, target) {
       reject('Scale factors must be positive and at most 1000.');
     }
   }
+}
+
+function normalizeTranslation(track) {
+  const { direction, speed } = track.translation;
+  const largest = Math.max(...direction.map(Math.abs));
+  if (!largest) reject('Supply a nonzero translation direction.');
+  const scaled = direction.map(value => value / largest);
+  const length = Math.hypot(...scaled);
+  return { ...track, translation: { direction: scaled.map(value => value / length), speed } };
 }
 
 function withPathMetrics(track) {
@@ -203,9 +221,10 @@ export function restoreAnimations(saved, objects, paths = new Map()) {
         definition = { ...definition, motion: group.motion };
       }
     } else if (definition.distanceOffset !== undefined) reject('Invalid saved distance offset.');
-    const track = definition.path ? withPathMetrics(definition) : definition;
+    let track = definition.path ? withPathMetrics(definition) : definition;
     if (invalid(track, savedTrack) || !targets.has(track.targetId) || tracks.has(track.id)) reject('Invalid saved animation.');
-    if (!track.path) validateFrames(track, targets.get(track.targetId));
+    if (track.translation) track = normalizeTranslation(track);
+    else if (!track.path) validateFrames(track, targets.get(track.targetId));
     const others = byTarget.get(track.targetId) ?? [];
     checkConflicts(track, others);
     const restored = group ? { ...track, playback: group.playback }
@@ -372,7 +391,8 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     const definition = { id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id };
     if (definition.pathId !== undefined) definition.path = findPath(definition.pathId).path;
     const track = definition.path ? await authorPath({ space: 'world', ...definition }, target, true, signal)
-      : await compile(definition, target, resolve, parentFrame, signal);
+      : definition.translation ? normalizeTranslation({ duration: null, ...definition })
+        : await compile(definition, target, resolve, parentFrame, signal);
     checkConflicts(track, select(params));
     return write(anchor(track, 0, 'paused', 0), signal);
   });
@@ -400,7 +420,14 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     if (previous.syncId) reject('Synchronized follower definitions are fixed. Create a replacement set to change them.');
     if (previous.pathId && (changes.path || changes.space === 'parent')) reject('Saved paths use their original world geometry.');
     let track;
-    if (previous.path) {
+    if (previous.translation) {
+      const next = { ...previous, ...changes };
+      const issue = invalid(next, object(translationTrack, translationRequired));
+      if (issue || changes.easing !== undefined) reject('Translation tracks support editing name, speed, translation, and duration.');
+      track = changes.translation ? normalizeTranslation(next) : next;
+    } else if (changes.translation !== undefined || changes.duration !== undefined) {
+      reject('Create a translation track to use translation settings.');
+    } else if (previous.path) {
       if (changes.axis || changes.keyframes || (changes.space && changes.space !== previous.space && !changes.path)) {
         reject('Supply replacement path points to change path space. Use motion for distance-time keyframes.');
       }
@@ -423,7 +450,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
       const after = compilePath(track);
       unchangedTiming = before.reverseStart === after.reverseStart && before.reverseEnd === after.reverseEnd;
     }
-    const phase = unchangedTiming ? state.phase : Math.min(state.time, track.duration);
+    const phase = unchangedTiming ? state.phase : Math.min(state.time, track.duration ?? Infinity);
     const status = state.status === 'completed' && (!unchangedTiming || phase < track.duration)
       ? 'paused' : state.status;
     return write(anchor(track, phase, status, now), signal);
@@ -446,7 +473,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
         throw new OperationError('ANIMATION_NOT_FOUND', 'No followers have that synchronization ID.');
       }
       const selected = synchronizedTracks(matches, getTracks());
-      if (operation === 'seek' && selected.some(track => params.time > track.duration)) {
+      if (operation === 'seek' && selected.some(track => params.time > (track.duration ?? Infinity))) {
         reject('Seek time exceeds a selected track duration.');
       }
       const clocks = new Map();

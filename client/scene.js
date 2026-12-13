@@ -7,7 +7,7 @@ import { createParentFrame } from './parenting.js';
 import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
 import { createPressableRuntime } from './pressable.js';
 import { createBehaviorRuntime } from './behavior.js';
-import { controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
+import { completedBetween, controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -51,6 +51,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const controls = createControls(pressables, playerMotion);
   let pressableFrame;
   let lastInteractionTime;
+  let lastCompletionTime;
 
   function syncBehaviors(definitions, reset, edited) {
     for (const id of pressables.targets()) {
@@ -92,7 +93,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       if (controls.owns(target)) throw new OperationError('INVALID_PARAMETERS', 'Seek the owning control instead.');
       const track = animations.get(target);
       if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'The target animation is unavailable.');
-      if (operation === 'seek' && time > track.duration) {
+      if (operation === 'seek' && time > (track.duration ?? Infinity)) {
         throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
       }
       const next = controlPlayback(track, operation, batchTime + clockOffset, time);
@@ -212,8 +213,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     pressableFrame = interactionFrame;
     const now = tickSceneOnly(frameTime);
     pressableFrame = undefined;
+    const previous = lastCompletionTime ?? now;
+    lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.
-    if (behavior.evaluate(controllerEvents, true, pressables)) tickSceneOnly(frameTime);
+    if (behavior.evaluate(controllerEvents, true, pressables,
+      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now))) tickSceneOnly(frameTime);
     pressables.finishFrame();
     for (const [id, entry] of emitters) {
       evaluateEntry(id, now);
@@ -231,7 +235,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       let tracks = byTarget.get(track.targetId);
       if (!tracks) byTarget.set(track.targetId, tracks = []);
       tracks.push(controls.bind(track));
-      if (track.path && (track.space === 'world' || track.orientation?.mode === 'upright')) worldPaths.add(track.targetId);
+      if (track.translation || (track.path && (track.space === 'world' || track.orientation?.mode === 'upright'))) {
+        worldPaths.add(track.targetId);
+      }
     }
     for (const id of oldTargets) {
       if (byTarget.has(id)) continue;
@@ -589,6 +595,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         particleSession = message.particleSession;
         interruptParticles();
         if (freshSession) {
+          lastCompletionTime = undefined;
           playerMotion?.stop();
           visibility.clear();
           emission.clear();

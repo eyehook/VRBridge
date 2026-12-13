@@ -3,8 +3,8 @@ import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
 import { lightNeedsDirection, maxLights } from '../client/lighting-schema.js';
-import { isStateAction, stateDefinitions, validateStateAction } from '../client/scene-state.js';
-import { behaviorCollections } from '../client/behavior-schema.js';
+import { isStateAction, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
+import { behaviorCollections, matchedTargetIssue } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -138,6 +138,9 @@ export async function openSceneStorage() {
       }
       const state = new Map((behaviors.state ?? []).map(row => [row.id, row]));
       for (const { definition } of behaviors.trigger ?? []) {
+        validateStateThreshold(definition.source, state);
+        const issue = matchedTargetIssue(definition);
+        if (issue) throw new Error(issue);
         for (const action of definition.actions) {
           if (isStateAction(action.type)) validateStateAction(action, state);
         }

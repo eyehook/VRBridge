@@ -1401,20 +1401,32 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const blocked = await call('state.delete', { key: 'bonus' });
     assert.equal(blocked.error.code, 'INVALID_PARAMETERS');
     assert.match(blocked.error.message, new RegExp(trigger.id));
+    const thresholdSource = { type: 'stateThreshold', key: 'rounds', threshold: 0, direction: 'falling' };
+    const thresholdActions = [{ type: 'state.reset', key: 'score' }];
+    assert.equal((await call('trigger.create', { source: thresholdSource, actions: thresholdActions })).error.code, 'OBJECT_NOT_FOUND');
+    await run('state.create', { key: 'rounds', initial: false });
+    assert.equal((await call('trigger.create', { source: thresholdSource, actions: thresholdActions })).error.code, 'INVALID_PARAMETERS');
+    await run('state.delete', { key: 'rounds' });
+    const rounds = { key: 'rounds', initial: 3 };
+    await run('state.create', rounds);
+    const threshold = await run('trigger.create', { source: thresholdSource, actions: thresholdActions });
+    assert.equal((await call('state.delete', { key: 'rounds' })).error.code, 'INVALID_PARAMETERS');
     const summary = await run('scene.summary');
-    assert.deepEqual(summary.state, [{ key: 'score', type: 'number' }, { key: 'bonus', type: 'number' }]);
+    assert.deepEqual(summary.state, [{ key: 'score', type: 'number' }, { key: 'bonus', type: 'number' }, { key: 'rounds', type: 'number' }]);
+    assert.deepEqual(summary.triggers.find(({ id }) => id === threshold.id).source, thresholdSource);
     assert.deepEqual(summary.triggers.find(({ id }) => id === trigger.id).actions[0].stateKeys, ['score', 'bonus']);
     const dryRun = await run('scene.validateBatch', { operations: [
       { operation: 'state.create', params: { key: 'draft', initial: true } },
       { operation: 'trigger.create', params: { source, actions: [{ type: 'state.toggle', key: 'draft' }] } },
     ] });
     assert.equal(dryRun.valid, true);
-    assert.deepEqual(await run('state.list'), [score, bonus]);
+    assert.deepEqual(await run('state.list'), [score, bonus, rounds]);
 
     await stopBridge();
     base = await startBridge(4096);
-    assert.deepEqual(await run('state.list'), [score, bonus]);
+    assert.deepEqual(await run('state.list'), [score, bonus, rounds]);
     assert.deepEqual(await run('trigger.get', { id: trigger.id }), trigger);
+    assert.deepEqual(await run('trigger.get', { id: threshold.id }), threshold);
     assert.equal((await call('state.inspect', { key: 'score' })).error.code, 'DISCONNECTED');
     assert.equal((await call('state.inspectAll')).error.code, 'DISCONNECTED');
 
@@ -1453,7 +1465,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.equal((await inspect()).value, 300);
       await run('action.execute', { type: 'state.reset', key: 'score' });
       assert.deepEqual(await run('state.inspectAll'), {
-        source: 'runtime', entries: [{ key: 'score', value: 75 }, { key: 'bonus', value: 50 }],
+        source: 'runtime', entries: [{ key: 'score', value: 75 }, { key: 'bonus', value: 50 }, { key: 'rounds', value: 3 }],
       });
       await run('trigger.invoke', { id: trigger.id });
       assert.equal((await inspect()).value, 250);

@@ -1,20 +1,26 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.57`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.60`.
 
 ## Changes in this push
 
-- Added persistent typed scene state, browser-local state actions, on-demand inspection, and saved trigger reference validation. Ordered actions use current runtime operands. Reload initializes state from saved values.
-- Added independent scene settings for thumbstick walking and smooth turning, live thumbstick inspection, and declarative directional triggers with cleanup on tracking loss and Admin entry.
-- Updated the API reference and made the initial constitution read conversation-scoped in `AGENTS.md`.
+- Position tracks support world direction, speed, and optional duration. Finite one-shot animations can dispatch completion triggers.
+- Spatial triggers accept ordered 3D target lists, report the latest match, and support matched-entity visibility actions. Larger box-heavy target sets use an internal world-space bounding volume tree.
+- Numeric scene state supports rising, falling, and either-direction threshold triggers. The viewer samples final values after timers and dispatches crossings in trigger creation order.
+- Updated the API reference and added coverage for persistence, target validation and cleanup, world-space translation, viewer-local trigger behavior, and dispatch ordering.
 
 ## Verification
 
-- The 73-test suite covers persistence across restart, offline state actions, ordered execution and resets, viewer inspection, movement speeds, and thumbstick entry and exit. Git whitespace checks passed.
-- On an Apple M2 with Node.js 24.22.3, 256 declared keys and 16 triggers running eight state-reference additions each measured 14.29–15.00 µs median and 16.04–16.13 µs p95 per tick over three 10,000-tick runs. With the triggering timer stopped, the same setup measured 0.21–0.29 µs median and 0.25–1.88 µs p95. Timings include timer and trigger dispatch.
-- On the same machine, two simulated XR controllers alternating neutral and 0.8 deflection measured 0.88–1.04 µs median and 1.00–1.50 µs p95 per input sample over three 20,000-sample runs. Button-only controllers measured 0.71–0.75 µs median and 0.75–1.25 µs p95. This workload used a simulated tracking callback.
+- All 77 tests passed, including the loopback transport suite. Git whitespace checks passed.
+
+- On Apple M2 with Node.js 24.22.3, 128 threshold triggers measured 2.00–2.08 µs median and 2.17–2.25 µs p95 per synthetic frame with a state write and no crossing. With all 128 triggers crossing and each running one state addition, the same workload measured 24.29–24.37 µs median and 29.38–30.54 µs p95. Idle thresholds measured 0.63–0.67 µs median and 0.67–0.71 µs p95. Three 5,000-frame runs per case excluded the initiating API write, rendering, and XR.
+- On Apple M2 with Node.js 24.22.3, a sphere checked against a 512-box 3D lattice with one moving box. In three 5,000-frame synthetic runs, direct exact checks took 66.50–66.62 µs median and 85.83–98.67 µs p95. Tree refit and filter plus exact checks and per-target history took 29.83–29.92 µs median and 35.08–35.42 µs p95, averaging 8.3 exact checks per frame instead of 512. The equivalent point-only workload was cheaper to scan directly, so point-only sets bypass the tree. These timings exclude scene transform evaluation, rendering, and trigger actions.
+- On Apple M2 with Node.js 24.22.3, sampling 256 parented translations and 256 completion deadline checks measured 14.96–15.04 µs median and 15.88–16.37 µs p95 per synthetic frame over three 10,000-frame runs. Sampling the same base transforms without tracks or completion checks measured 3.50–4.58 µs median and 4.42–5.33 µs p95. This CPU benchmark excludes trigger actions, rendering, and XR.
 
 ## Remaining work
+
+- On Quest 3, measure immersive frame timings and missed frames with parented translations, dense and sparse 3D target sets, moving targets, and bursts of threshold crossings.
+- On Quest 3, verify animation completion, spatial matches, and state threshold actions after disconnecting the bridge.
 
 - On Quest 3, compare immersive frame timings and missed frames with bursts of state actions and with idle declarations.
 - On Quest 3, verify thumbstick mapping and tracking interruption, and measure WebXR pose sampling cost and immersive frame timing.

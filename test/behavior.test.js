@@ -154,3 +154,47 @@ test('spatial baselines, one-shot rearm and Admin cleanup use browser actions', 
   sample([]);
   assert.deepEqual(actions, [true, false]);
 });
+
+test('indexed spatial targets report ordered matches and exits outside the query in 3D', async () => {
+  const frames = new Map([['origin', new Matrix4()]]);
+  const targets = Array.from({ length: 32 }, (_, index) => {
+    const id = `target-${index}`;
+    // X and Z coincide with the volume. Separation is entirely along Y.
+    frames.set(id, new Matrix4().makeTranslation(0, 10 + index, 0));
+    return { anchor: { kind: 'entity', id }, dimensions: [0.4, 0.4, 0.4],
+      ...(index === 30 ? { offset: [0.4, 0, 0] } : {}) };
+  });
+  const calls = [];
+  const runtime = createBehaviorRuntime(new Scene(), anchor => frames.get(anchor.id),
+    action => calls.push([action.target, action.value]));
+  const registry = createRegistry();
+  runtime.register(registry);
+  runtime.sync({
+    volume: [{ id: 'v', definition: { anchor: { id: 'origin' }, shape: { type: 'sphere', radius: 1 } } }],
+    trigger: ['enter', 'exit'].map(event => ({ id: event, definition: {
+      source: { type: 'spatial', event, volume: 'v', targets },
+      actions: [{ type: 'entity.setVisible', target: { ref: 'matchedTarget' }, value: event === 'exit' }],
+    } })),
+  });
+  const inspect = id => registry.dispatch({ requestId: 'test', operation: 'trigger.inspect', params: { id } });
+  const tick = () => runtime.evaluate([], true);
+
+  tick();
+  assert.deepEqual(calls, []);
+  frames.get('target-30').makeRotationZ(Math.PI / 2).scale({ x: 2, y: 1, z: 1 }).setPosition(0, -1.4, 0);
+  frames.get('target-2').setPosition(0, -0.4, 0);
+  tick();
+  assert.deepEqual(calls.splice(0), [['target-2', false], ['target-30', false]]);
+  assert.deepEqual((await inspect('enter')).result.last.match, { index: 30, anchor: targets[30].anchor, event: 'enter' });
+  frames.delete('target-30');
+  frames.get('target-2').setPosition(0, 20, 0);
+  tick();
+  assert.deepEqual(calls.splice(0), [['target-2', true]]);
+  assert.equal((await inspect('exit')).result.overlap, false);
+  frames.set('target-30', new Matrix4());
+  tick();
+  assert.deepEqual(calls, []);
+  assert.equal((await inspect('enter')).result.overlap, true);
+  const reply = await registry.dispatch({ requestId: 'test', operation: 'trigger.invoke', params: { id: 'enter' } });
+  assert.equal(reply.error.code, 'INVALID_PARAMETERS');
+});

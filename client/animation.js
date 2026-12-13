@@ -1,11 +1,12 @@
-import { Color, Quaternion, Vector3 } from 'three';
+import { Color, Matrix3, Matrix4, Quaternion, Vector3 } from 'three';
 
 import { compilePath, createPathEvaluator, easings } from './path-animation.js';
 
 const origin = [0, 0, 0];
 
 export function playbackAt(track, now, result = {}) {
-  const { duration, loop, playback } = track;
+  const { duration: limit, loop, playback } = track;
+  const duration = limit ?? Infinity;
   const elapsed = playback.status === 'playing' ? Math.max(0, now - playback.anchor) * playback.speed / 1000 : 0;
   let phase = playback.phase + elapsed;
   const path = track.path && loop === 'ping-pong' ? compilePath(track) : null;
@@ -23,6 +24,14 @@ export function playbackAt(track, now, result = {}) {
   return result;
 }
 
+export function completedBetween(track, previousTime, now) {
+  if (!track || track.loop !== 'once' || track.duration == null) return false;
+  const { status, phase, anchor, speed } = track.playback;
+  if (status !== 'playing' || phase >= track.duration) return false;
+  const end = anchor + (track.duration - phase) * 1000 / speed;
+  return previousTime < end && end <= now;
+}
+
 export function createTransformEvaluator({ materialColor = false } = {}) {
   const position = new Vector3();
   const rotation = new Quaternion();
@@ -32,6 +41,8 @@ export function createTransformEvaluator({ materialColor = false } = {}) {
   const turn = new Quaternion();
   const endpoint = new Quaternion();
   const playback = {};
+  const inverse = new Matrix4();
+  const parentLinear = new Matrix3();
   const colors = new WeakMap();
   const color = materialColor ? new Color() : null;
   function readColor(source, value) {
@@ -55,6 +66,12 @@ export function createTransformEvaluator({ materialColor = false } = {}) {
           continue;
         }
         const { time } = playback;
+        if (track.translation) {
+          vector.fromArray(track.translation.direction).multiplyScalar(time * track.translation.speed);
+          if (parentWorld) vector.applyMatrix3(parentLinear.setFromMatrix4(inverse.copy(parentWorld).invert()));
+          position.add(vector);
+          continue;
+        }
         const frames = track.keyframes;
         let low = 0;
         let high = frames.length - 1;

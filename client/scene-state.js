@@ -66,6 +66,12 @@ export function initialStateValue(definitions, key) {
   return row.definition.initial;
 }
 
+export function validateStateThreshold(source, definitions) {
+  if (source.type === 'stateThreshold' && typeof initialStateValue(definitions, source.key) !== 'number') {
+    throw new OperationError('INVALID_PARAMETERS', 'A state threshold requires a numeric state key.');
+  }
+}
+
 function invalidAction(action, reason) {
   throw new OperationError('INVALID_PARAMETERS', `${action.type} for ${JSON.stringify(action.key)}: ${reason}`);
 }
@@ -129,7 +135,7 @@ export function createSceneStateStore() {
     values.set(action.key, value);
   }
   return {
-    sync, execute,
+    sync, execute, read,
     inspect: ({ key }) => ({ source: 'runtime', key, value: read(key) }),
     inspectAll: () => ({ source: 'runtime', entries: [...values].map(([key, value]) => ({ key, value })) }),
   };

@@ -1,4 +1,4 @@
-import { BoxGeometry, ConeGeometry, EdgesGeometry, LineBasicMaterial, LineSegments, Matrix4, SphereGeometry, Triangle, Vector3 } from 'three';
+import { Box3, BoxGeometry, ConeGeometry, EdgesGeometry, LineBasicMaterial, LineSegments, Matrix4, SphereGeometry, Triangle, Vector3 } from 'three';
 
 const radiusAtBase = shape => shape.length * Math.tan(shape.halfAngle * Math.PI / 180);
 
@@ -142,5 +142,98 @@ export function createSpatialTest() {
       direction.copy(closest).normalize().negate();
     }
     return null;
+  };
+}
+
+
+// The tree is in world space and only filters possible overlaps.
+const indexThreshold = 16;
+const zeroDimensions = [0, 0, 0];
+
+function setWorldBounds(bounds, matrix, x, y, z, offset, center) {
+  const e = matrix.elements;
+  const dx = Math.abs(e[0]) * x + Math.abs(e[4]) * y + Math.abs(e[8]) * z;
+  const dy = Math.abs(e[1]) * x + Math.abs(e[5]) * y + Math.abs(e[9]) * z;
+  const dz = Math.abs(e[2]) * x + Math.abs(e[6]) * y + Math.abs(e[10]) * z;
+  bounds.min.set(e[12] - dx, e[13] - dy, e[14] - dz);
+  bounds.max.set(e[12] + dx, e[13] + dy, e[14] + dz);
+  if (offset) {
+    const [ox, oy, oz] = offset;
+    bounds.translate(center.set(e[0] * ox + e[4] * oy + e[8] * oz,
+      e[1] * ox + e[5] * oy + e[9] * oz, e[2] * ox + e[6] * oy + e[10] * oz));
+  }
+}
+
+function buildIndex(rows) {
+  if (rows.length === 1) return rows[0];
+  const bounds = new Box3();
+  for (const row of rows) bounds.union(row.bounds);
+  const size = bounds.getSize(new Vector3());
+  const axis = size.x >= size.y && size.x >= size.z ? 'x' : size.y >= size.z ? 'y' : 'z';
+  const center = row => row.bounds.isEmpty() ? 0 : row.bounds.min[axis] + row.bounds.max[axis];
+  rows.sort((a, b) => center(a) - center(b));
+  const split = rows.length >> 1;
+  return { bounds, left: buildIndex(rows.slice(0, split)), right: buildIndex(rows.slice(split)) };
+}
+
+function refit(node) {
+  if (node.left) node.bounds.copy(refit(node.left)).union(refit(node.right));
+  return node.bounds;
+}
+
+function markCandidates(node, query) {
+  if (node.bounds.isEmpty() || !node.bounds.intersectsBox(query)) return;
+  if (node.left) {
+    markCandidates(node.left, query);
+    markCandidates(node.right, query);
+  } else node.candidate = true;
+}
+
+export function createSpatialTargets(targets) {
+  const rows = targets.map((target, index) => ({
+    target, index, bounds: new Box3(), overlap: null, frame: null, candidate: false,
+  }));
+  // Point tests are cheap enough to scan directly when there are few boxes.
+  const indexed = targets.filter(target => target.dimensions).length >= indexThreshold;
+  const query = new Box3();
+  const center = new Vector3();
+  let index;
+  return {
+    reset() {
+      for (const row of rows) row.overlap = null;
+    },
+    sample(shape, frame, resolve, overlap, transition) {
+      for (const row of rows) {
+        row.frame = frame && resolve(row.target.anchor);
+        row.candidate = !indexed;
+        if (!indexed) continue;
+        if (!row.frame) row.bounds.makeEmpty();
+        else {
+          const [x, y, z] = row.target.dimensions ?? zeroDimensions;
+          setWorldBounds(row.bounds, row.frame, x / 2, y / 2, z / 2, row.target.offset, center);
+        }
+      }
+      if (indexed && frame) {
+        if (!index) index = buildIndex([...rows]);
+        else refit(index);
+        if (shape.type === 'box') {
+          const [x, y, z] = shape.dimensions;
+          setWorldBounds(query, frame, x / 2, y / 2, z / 2);
+        } else {
+          const radius = shape.type === 'sphere' ? shape.radius : radiusAtBase(shape);
+          const depth = shape.type === 'sphere' ? radius : shape.length;
+          setWorldBounds(query, frame, radius, radius, depth);
+        }
+        markCandidates(index, query.expandByScalar(tolerance));
+      }
+      let aggregate = null;
+      for (const row of rows) {
+        const next = !row.frame ? null : row.candidate && overlap(shape, frame, row.frame, row.target);
+        if (next !== null && row.overlap !== null && next !== row.overlap) transition(row, next);
+        row.overlap = next;
+        if (next !== null) aggregate = next || aggregate === true;
+      }
+      return aggregate;
+    },
   };
 }

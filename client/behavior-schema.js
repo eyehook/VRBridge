@@ -1,4 +1,4 @@
-import { stateActions, stateLiveOperations } from './scene-state.js';
+import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
 import { object } from './operations.js';
 import { pathMotion, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
 import { parentReferences } from './parenting.js';
@@ -23,8 +23,10 @@ const shape = choices(
   tagged('type', 'box', { dimensions: tuple(3, positive) }),
   tagged('type', 'cone', { length: positive, halfAngle: { type: 'number', minimum: 0.001, maximum: 89.9 } }),
 );
+const spatialFields = { event: { enum: ['enter', 'exit'] }, volume: id };
 const source = choices(
-  tagged('type', 'spatial', { event: { enum: ['enter', 'exit'] }, volume: id, target }),
+  tagged('type', 'spatial', { ...spatialFields, target }),
+  tagged('type', 'spatial', { ...spatialFields, targets: { ...list(target, 1024), minItems: 1 } }),
   tagged('type', 'controller', {
     hand: { enum: ['left', 'right'] }, event: { enum: ['press', 'release'] },
     button: { enum: ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'] },
@@ -34,6 +36,10 @@ const source = choices(
   }),
   tagged('type', 'pressable', { pressable: id, event: { enum: ['contact', 'press', 'release', 'cancel'] } }),
   tagged('type', 'timer', { timer: id, scope: timerScope }, ['scope']),
+  tagged('type', 'animation', { animation: id, event: { enum: ['complete'] } }),
+  tagged('type', 'stateThreshold', {
+    key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling', 'either'] },
+  }),
   tagged('type', 'manual'),
 );
 
@@ -75,8 +81,18 @@ const pressable = object({
   threshold: description(positive, 'Activation in world meters, at or below travel.'),
   returnSpeed: description(positive, 'Return speed in world meters per second.'),
 }, ['target', 'shape', 'axis', 'travel', 'threshold', 'returnSpeed']);
+export const spatialTargets = source => source.targets ?? [source.target];
+export const usesMatchedTarget = action => action.target?.ref === 'matchedTarget';
+export const matchedTargetIssue = ({ source, actions }) =>
+  actions.some(usesMatchedTarget) &&
+  (source.type !== 'spatial' || spatialTargets(source).some(target => target.anchor.kind !== 'entity'))
+    ? 'A matchedTarget action requires a spatial source with managed entity targets.' : null;
+
+const triggerAction = choices(...actionSchema.oneOf, tagged('type', 'entity.setVisible', {
+  target: tagged('ref', 'matchedTarget'), value: boolean,
+}));
 const trigger = object({
-  name: id, source, actions: { ...list(actionSchema, 32), minItems: 1 },
+  name: id, source, actions: { ...list(triggerAction, 32), minItems: 1 },
   enabled: boolean, once: boolean, cooldown: time,
 }, ['source', 'actions']);
 const timer = object({ name: id, ...timerSchedule, autoStart: boolean }, ['delay']);

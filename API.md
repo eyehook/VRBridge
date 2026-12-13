@@ -270,12 +270,16 @@ Use the returned volume ID in a spatial trigger.
 }
 ```
 
-- Spatial sources support `enter` and `exit`. The target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
-- The first valid sample establishes overlap. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make a pair inactive until it is valid again.
+- Spatial sources support `enter` and `exit`. Use `target` for one target or `targets` for an ordered array of 1 to 1,024 target definitions. Each target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
+- The first valid sample establishes a baseline for each target. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make their pair inactive until it is valid again. Same-frame matches within a trigger run in target declaration order. Enablement, `once`, and cooldown apply to the trigger across all its targets. Deleting an entity removes its target entries and removes the trigger if its source loses all targets.
+- For a spatial firing, `trigger.inspect` reports the latest match in `last.match` with a zero-based `index`, its `anchor`, and the `event`. The top-level `overlap` is true when any target overlaps, false when at least one target has a valid sample and none overlap, and null when there is no valid sample.
+- To use the matched entity in a visibility action, use `{"type":"entity.setVisible","target":{"ref":"matchedTarget"},"value":false}`. All spatial targets of that trigger must be managed entities. Use an explicit target ID for direct actions or manual trigger invocation.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin or losing an input source sends releases for outstanding Default-mode presses. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use a [thumbstick direction source](#thumbstick-movement-and-input) for stick enter and exit events.
-- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Any trigger can be invoked manually, subject to enablement, one-shot consumption, and cooldown.
+- Use `{"type":"animation","animation":"<animation ID>","event":"complete"}` to run actions on the frame a finite, one-shot animation naturally reaches its end. This works for translations, paths, and keyframes. Pausing, seeking to the endpoint, and scrubbing with a physical control do not emit completion. Looping and indefinite tracks have no completion event. Playing a completed track starts a new run that can emit completion again. Completion shares the controller and spatial event phase and runs in trigger creation order.
+- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Triggers without matched-target actions can also be invoked manually, subject to enablement, one-shot consumption, and cooldown.
 - Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
+- Use a [state threshold source](#state-threshold-triggers) to fire when a numeric state value reaches or crosses a boundary.
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
 
 | Action types | Target and additional fields |
@@ -389,7 +393,7 @@ Use any state action in a trigger's ordered `actions` list or invoke one through
 | `state.and`, `state.or` | Boolean | `key`, `operand` | Apply logical AND or OR |
 | `state.append` | String | `key`, `operand` | Concatenate the operand after the current value |
 
-Reset actions affect only state entries. State actions emit no events. Values and operands must match the declared types exactly. VRBridge rejects undeclared keys, duplicate declarations, incompatible type changes, division or remainder by zero, reversed clamp bounds, and non-finite numbers or results. Saved triggers are checked when authored and loaded. Live operands may still make an action fail at execution time. The failed action leaves its target unchanged. An ordered sequence stops at the failing action and keeps earlier effects. Check the error from `action.execute`, the batch result's `error`, or `trigger.inspect` under `last.error`.
+Reset actions restore state entries and can cause a state threshold crossing. Values and operands must match the declared types exactly. VRBridge rejects undeclared keys, duplicate declarations, incompatible type changes, division or remainder by zero, reversed clamp bounds, and non-finite numbers or results. Saved triggers are checked when authored and loaded. Live operands may still make an action fail at execution time. The failed action leaves its target unchanged. An ordered sequence stops at the failing action and keeps earlier effects. Check the error from `action.execute`, the batch result's `error`, or `trigger.inspect` under `last.error`.
 
 For example, with `score` initially 100 and `bonus` initially 50, the following `trigger.create` parameters set `score` to 300 when the right trigger is pressed in Default mode.
 
@@ -404,6 +408,23 @@ For example, with `score` initially 100 and `bonus` initially 50, the following 
 ```
 
 Bind an existing timer expiration or pressable event the same way. To restore the initial values from a reset button, use `[{ "type": "state.resetAll" }]` as that trigger's action list.
+
+### State threshold triggers
+
+Use a numeric state key in a `trigger.create` source. This example dismisses an indicator when the number of remaining bricks reaches zero or below.
+
+```json
+{
+  "source": {"type":"stateThreshold","key":"bricksRemaining","threshold":0,"direction":"falling"},
+  "actions": [{"type":"entity.setVisible","target":"object-1","value":false}]
+}
+```
+
+`rising` matches a change from below the threshold to at or above it. `falling` matches a change from above to at or below it. `either` matches both. Starting at the threshold or holding a value does not fire a trigger. Loading, creating or editing the trigger, re-enabling it, and `trigger.rearm` take a fresh baseline.
+
+The viewer checks changed state after other trigger phases, including timers. It compares the previous sampled value with the final value for the frame. An intermediate crossing that reverses before sampling does not fire. Matches are collected before their actions run, then dispatched in trigger creation order. A threshold action that changes state can produce another crossing on the next frame. Enablement, `once`, and cooldown use the usual trigger rules. Ignored cooldown crossings are not replayed.
+
+The trigger works locally after the bridge disconnects. `trigger.inspect` reports the latest crossing in `last.match` with `key`, `threshold`, actual `direction`, `previous`, and `value`. Saved definitions require an existing numeric key, and `state.delete` rejects removing a key used by a threshold trigger.
 
 ## Bounded controls and reversible playback
 
@@ -679,8 +700,8 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 
 | Operation | Parameters and behavior |
 | --- | --- |
-| `animation.create` | Requires `targetId`, `property`, and either `keyframes` or a position track with `motion` and either `path` or `pathId`. Returns the track, paused at zero. |
-| `animation.update` | Takes `id` and can change `name`, `easing`, `speed`, `loop`, or replace `keyframes`, `path`, `motion`, or `orientation` as applicable. A speed change preserves the current playhead. |
+| `animation.create` | Requires `targetId`, `property`, and a supported definition: `keyframes`, a position track with `motion` and `path` or `pathId`, or a position track with `translation`. Returns the track, paused at zero. |
+| `animation.update` | Takes `id` and can change `name`, `easing`, `speed`, `loop`, or replace `keyframes`, `path`, `motion`, `orientation`, `translation`, or `duration` as applicable. A speed change preserves the current playhead. |
 | `animation.get` | Takes `id` and returns the definition, duration, and live playback state, time, and direction. Path tracks also report their length. |
 | `animation.list` | Lists tracks in the scene or for a supplied `targetId`. |
 | `animation.play` | Starts or continues playback and restarts a completed track from zero. |
@@ -691,6 +712,16 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 Playback operations select a track with `id`, an object’s tracks with `targetId`, a follower set with `syncId`, or all tracks with `all: true`. Selecting any synchronized follower also selects its entire set. The result contains every affected track. To reset a track and hold it at its starting pose, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
 
 The server saves track definitions automatically. When the bridge loads a saved scene, `repeat` and `ping-pong` tracks start playing from time zero and `once` tracks load paused at zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
+
+### Direction and speed
+
+Create a position track with a `translation` containing a nonzero XYZ `direction` and a `speed` of 0.001–1,000 meters per second. The bridge normalizes the direction. Translation adds a world-space offset to the object's authored position. For a parented object, the base position follows its parent while the translation offset retains its world direction and length.
+
+```json
+{"operation":"animation.create","params":{"targetId":"object-1","property":"position","translation":{"direction":[0,0,-1],"speed":2},"duration":3}}
+```
+
+The track starts paused. Pass its returned ID to `animation.play` to move six meters along negative Z and hold the end position. Set `duration` to a positive number of playback seconds up to 86,400. To move indefinitely, omit `duration` or use `null`, then use `animation.pause` to hold the current position. The top-level `speed` remains the playback multiplier and defaults to 1. `animation.update` can replace `translation` or set a new `duration`; the offset is recalculated at the resulting playhead. A finite track can drive a [completion trigger](#scene-triggers-and-actions).
 
 ### Examples
 

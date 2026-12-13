@@ -128,3 +128,39 @@ test('reconnection keeps existing live entries, updates reset values, and reload
   runtime.sync({}, true);
   assert.deepEqual(await run('state.inspectAll'), { source: 'runtime', entries: [] });
 });
+
+test('thresholds sample final state values, preserve trigger order, and defer cascades', async () => {
+  const { runtime, definitions, run, execute, read, tick } = viewer();
+  const threshold = (id, key, value, direction, actions, options = {}) => ({
+    id, definition: { source: { type: 'stateThreshold', key, threshold: value, direction }, actions, ...options },
+  });
+  runtime.sync({ state: definitions.state, trigger: [
+    threshold('win', 'score', 0, 'falling', [action('append', 'status', literal(' A')),
+      action('set', 'bonus', literal(60))], { once: true }),
+    threshold('both', 'score', 0, 'either', [action('append', 'status', literal(' B'))]),
+    threshold('cascade', 'bonus', 60, 'rising', [action('append', 'status', literal(' C'))]),
+  ] }, true);
+  tick(0);
+  assert.equal(await read('status'), 'Ready');
+  await run('action.executeBatch', { actions: [action('set', 'score', literal(-1)), action('reset', 'score')] });
+  tick(1);
+  assert.equal(await read('status'), 'Ready');
+
+  await execute(action('set', 'score', literal(0)));
+  tick(2);
+  assert.equal(await read('status'), 'Ready A B');
+  assert.deepEqual((await run('trigger.inspect', { id: 'win' })).last.match,
+    { key: 'score', threshold: 0, direction: 'falling', previous: 100, value: 0 });
+  tick(3);
+  assert.equal(await read('status'), 'Ready A B C');
+  await execute(action('set', 'score', literal(-1)));
+  tick(4);
+  await execute(action('reset', 'score'));
+  tick(5);
+  assert.equal(await read('status'), 'Ready A B C B');
+  assert.equal((await run('trigger.inspect', { id: 'both' })).last.match.direction, 'rising');
+  await execute(action('set', 'score', literal(-1)));
+  await run('trigger.rearm', { id: 'both' });
+  tick(6);
+  assert.equal(await read('status'), 'Ready A B C B');
+});
