@@ -35,6 +35,7 @@ export const applicationStatuses = new Map([
   ['OBJECT_NOT_FOUND', 404], ['OBJECT_LIMIT', 409], ['TRACKING_UNAVAILABLE', 503], ['MARK_UNAVAILABLE', 503], ['CAPTURE_NOT_FOUND', 404],
   ['ANIMATION_NOT_FOUND', 404], ['MESH_NOT_FOUND', 404], ['INSTANCE_NOT_FOUND', 404], ['INSTANCE_LIMIT', 409],
   ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
+  ['EXPORT_EXISTS', 409], ['NO_EXPORTABLE_GEOMETRY', 400],
 ]);
 
 const threePackage = new URL('../node_modules/three/package.json', import.meta.url);

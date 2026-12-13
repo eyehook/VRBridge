@@ -1,17 +1,15 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.68`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.69`.
 
 ## Changes in this push
 
-- Added viewer-local random expressions for supported numeric action inputs, with optional repeatable seeds and per-expression runtime diagnostics.
-- Added named query sets for saved box and sphere volumes and the viewer-local `spatial.query` operation. Queries use current evaluated transforms and report unavailable tracking, refreshed bounds, and exact tests.
-- Updated API discovery, scene summaries, documentation, and regression coverage.
-
+- `scene.exportGlb` reads the server’s committed authored geometry and writes a self-contained file to `exports/`. It ships through API discovery and uses a server worker for geometry conversion and resource cleanup. No viewer connection is required.
 ## Verification
 
-- All 93 Node tests passed, including loopback API discovery, seeded replay, saved query sets after restart, and local queries against an animated door after disconnect. Git whitespace checks passed.
-- On arm64 in Node, a 32-action random trigger completed in 0.018 ms at the 95th percentile. Twenty queries over 256 volumes, including 16 moving volumes, completed in 0.26 ms total at the 95th percentile.
+- Git whitespace checks passed. All 94 Node tests passed. The isolated HTTP fixture covered saved transforms, nested and overlapping selections, embedded textures, missing assets, path validation, concurrent filename conflicts, and byte-for-byte scene metadata integrity.
+- Blender 5.2.2 LTS imported an isolated GLB with 1,001 editable mesh objects, nested groups, and a packed 2 × 2 PNG. The check confirmed the textured box’s 8 × 2 × 4 m dimensions in Blender’s Z-up coordinates, its world position, UVs, and PBR material settings.
+- On an arm64 Mac running Node 24.22.3, 12 exports of the 1,001-mesh fixture took 57–71 ms each and wrote 94,568 bytes per file. Process RSS sampled after each export settled at 102–103 MiB. The exporter adds no immersive frame work.
 
 ## Remaining work
 

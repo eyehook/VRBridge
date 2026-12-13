@@ -57,6 +57,36 @@ Call `scene.summary` without parameters for an overview of the saved scene, avai
 
 Call `diagnostics.sceneLoad` without parameters for the connected viewer’s load report after queued scene updates. Each object and configured environment component reports its status and any asset IDs and failure reasons. `loaded` describes successful loading regardless of visibility. `fallback` indicates the viewer substituted an appearance or the flat floor, `unavailable` indicates an object or its placements could not load, and `default` indicates no custom environment setting. A viewer without an applied snapshot returns `available:false` and a reason. A disconnected viewer returns `DISCONNECTED`.
 
+### Export static geometry to GLB
+
+Call `scene.exportGlb` through `POST /execute`. It works without a connected viewer and reads the saved startup transforms and materials. The export leaves the saved scene untouched.
+
+Set `filename` and optionally pass managed object or group IDs in `ids`. A group includes all descendants. Repeated IDs and overlapping group selections include each entity once. A selection can include independent objects and groups together. Omit `ids` to export the entire scene. An empty list or an unknown ID fails before a file is written. Selected children keep their world transforms when their parent is outside the selection.
+
+```json
+{"operation":"scene.exportGlb","params":{"ids":["object-7"],"filename":"handle.glb"}}
+```
+
+```json
+{"operation":"scene.exportGlb","params":{"ids":["object-7","object-12"],"filename":"hardware"}}
+```
+
+```json
+{"operation":"scene.exportGlb","params":{"ids":["object-18"],"filename":"Door assembly.glb"}}
+```
+
+```json
+{"operation":"scene.exportGlb","params":{"filename":"full-scene.glb"}}
+```
+
+Files go to the server checkout’s `exports/` directory, which is created automatically. The filename may be up to 120 characters and must start with an ASCII letter or digit. The stem can also contain spaces, underscores and hyphens. A trailing space, path separator or other extension is invalid. The server adds or normalizes the `.glb` extension and returns `EXPORT_EXISTS` if the resulting name is taken.
+
+The result includes `filename`, the absolute server `path`, `meshCount`, `groupCount`, `sizeBytes`, and an array of `warnings`. When the selection contains no exportable mesh geometry, `NO_EXPORTABLE_GEOMETRY` includes available omission details.
+
+The GLB includes individually editable primitives, uploaded meshes, and available instance or scatter placements. Each exported collection has a group node and each placement counts as a mesh object. The export preserves names, nested groups, meter units, transforms, normals, UV mapping, vertex colors, base color, roughness, metalness, opacity, and double-sided materials. Supported uploaded PNG and JPEG base-color textures are embedded when UVs are available. A missing texture leaves the base material and adds a warning.
+
+The export omits animations, behaviors, lighting, particles, the environment and viewer helpers. Terrain, the authored floor, and entities that depend on a tracked parent pose are omitted with warnings. Saved hidden nodes are included as visible with warnings.
+
 ### Lighting
 
 New scenes start with one hemisphere and one directional light. Format 5 scenes receive those same defaults when loaded. Lights are saved managed entities. Use `light.list` to discover IDs, `light.get` to read one light, `light.update` to patch its transform or the fields in its `light` object, and `light.delete` to remove it. A light’s kind is fixed after creation. `scene.clear` removes lights along with other managed entities. An empty light collection stays empty after restart.

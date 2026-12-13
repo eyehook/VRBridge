@@ -32,7 +32,7 @@ export const listOperation = {
   response: { type: 'array', items: descriptor },
 };
 
-function imageInfo(bytes) {
+export function imageInfo(bytes) {
   if (bytes.length >= 45 && bytes.subarray(0, 8).equals(pngSignature) &&
       bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR' && bytes.subarray(-12).equals(pngEnd)) {
     return { mimeType: 'image/png', width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };

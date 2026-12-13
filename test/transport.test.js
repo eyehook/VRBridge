@@ -1,3 +1,4 @@
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createControllerInput } from '../client/controller-input.js';
 import { gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
@@ -333,7 +334,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'motion.create', 'motion.update', 'motion.get', 'motion.list', 'motion.delete',
     'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
-    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
+    'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
@@ -1981,6 +1982,131 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(Number(created.id.split('-').at(-1)), Number(existing.id.split('-').at(-1)) + 1);
     assert.deepEqual(notifications, [{ type: 'scene.upsert', object: created }]);
     await run('scene.clear');
+  });
+  await t.test('static GLB export works offline and preserves the saved scene', async () => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    assert.deepEqual(await state(), { connected: false });
+    const fixturePng = join(checkout, 'export-texture.png');
+    await writeFile(fixturePng, woodPng);
+    const texture = await run('texture.upload', { name: 'GLB export texture', path: fixturePng });
+    const outer = await run('group.create', {
+      label: 'Export outer', position: [2, 3, -4], scale: 2,
+      rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+    });
+    const inner = await run('group.create', {
+      label: 'Export inner', position: [1, 0, 0], parent: { kind: 'group', id: outer.id, orientationInheritance: 'none' },
+    });
+    const child = await run('scene.create', {
+      name: 'Export child', type: 'box', geometry: { width: 2, height: 1, depth: 0.5 },
+      position: [1, 2, 3], scale: [1, 2, 3], parent: { kind: 'group', id: inner.id },
+    });
+    await run('animation.create', {
+      targetId: child.id, property: 'position', keyframes: [{ time: 0, value: [10, 0, 0] }, { time: 1, value: [20, 0, 0] }],
+    });
+    const panel = await run('scene.create', {
+      type: 'plane', name: 'Export panel', position: [-3, 2, 5],
+      material: { color: '#224466', textureId: texture.id, roughness: 0.4, metalness: 0.6, opacity: 0.8 },
+    });
+    const sphere = await run('scene.create', { type: 'sphere', name: 'Export sphere' });
+    const tracked = await run('scene.create', {
+      type: 'box', name: 'Tracked box', parent: { kind: 'reference', reference: 'leftController' },
+    });
+    const exportDir = join(checkout, 'exports');
+    const scenePath = join(checkout, 'scene-data', 'scene.json');
+    const saved = await readFile(scenePath);
+    async function runExport(filename, ids) {
+      const result = await run('scene.exportGlb', { filename, ids });
+      assert.equal(result.path, join(await realpath(exportDir), result.filename));
+      const bytes = await readFile(result.path);
+      assert.equal(result.sizeBytes, bytes.length);
+      assert.equal(bytes.toString('utf8', 0, 4), 'glTF');
+      assert.equal(bytes.readUInt32LE(4), 2);
+      assert.equal(bytes.readUInt32LE(8), bytes.length);
+      const jsonLength = bytes.readUInt32LE(12);
+      const json = JSON.parse(bytes.toString('utf8', 20, 20 + jsonLength));
+      const binary = bytes.subarray(28 + jsonLength);
+      return { ...result, json, binary, buffer: Uint8Array.from(bytes).buffer };
+    }
+
+    assert.equal((await call('scene.exportGlb', { ids: [panel.id] })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('scene.exportGlb', { filename: '../outside.glb' })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('scene.exportGlb', { filename: 'other.obj' })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('scene.exportGlb', { filename: 'empty', ids: [] })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('scene.exportGlb', { filename: 'invalid', ids: [panel.id, 'unknown'] })).error.code, 'OBJECT_NOT_FOUND');
+    await symlink(join(checkout, 'scene-data'), exportDir, 'dir');
+    assert.equal((await call('scene.exportGlb', { filename: 'outside', ids: [panel.id] })).error.code, 'EXPORT_DIRECTORY_UNAVAILABLE');
+    await rm(exportDir);
+    const none = await call('scene.exportGlb', { filename: 'tracked', ids: [tracked.id] });
+    assert.equal(none.error.code, 'NO_EXPORTABLE_GEOMETRY');
+    assert.match(none.error.message, /Tracked box.*leftController/);
+    assert.deepEqual(await readdir(exportDir), []);
+
+    const solo = await runExport('solo.GLB', [child.id]);
+    assert.equal(solo.filename, 'solo.glb');
+    assert.equal(solo.meshCount, 1);
+    assert.equal(solo.groupCount, 0);
+    assert.deepEqual(solo.json.nodes.map(node => node.name), ['Export child']);
+    const grouped = await runExport('nested', [child.id, outer.id, inner.id, outer.id]);
+    assert.equal(grouped.meshCount, 1);
+    assert.equal(grouped.groupCount, 2);
+    assert.equal(grouped.json.animations, undefined);
+    const loader = new GLTFLoader();
+    const groupedScene = (await loader.parseAsync(grouped.buffer, '')).scene;
+    const loadedChild = groupedScene.getObjectByName('Export_child');
+    assert.equal(loadedChild.parent.name, 'Export_inner');
+    assert.equal(loadedChild.parent.parent.name, 'Export_outer');
+    const soloScene = (await loader.parseAsync(solo.buffer, '')).scene;
+    const soloChild = soloScene.getObjectByName('Export_child');
+    const expected = new Vector3(6, 7, 2);
+    assert.ok(loadedChild.getWorldPosition(new Vector3()).distanceTo(expected) < 1e-6);
+    assert.ok(soloChild.getWorldPosition(new Vector3()).distanceTo(expected) < 1e-6);
+    assert.ok(soloChild.getWorldScale(new Vector3()).distanceTo(new Vector3(2, 4, 6)) < 1e-6);
+    assert.equal(soloChild.geometry.getAttribute('normal').count, 24);
+
+    const independent = await runExport('independent', [panel.id, sphere.id]);
+    assert.equal(independent.meshCount, 2);
+    assert.equal(independent.groupCount, 0);
+    const material = independent.json.materials.find(candidate => candidate.alphaMode === 'BLEND');
+    const pbr = material.pbrMetallicRoughness;
+    assert.equal(material.doubleSided, true);
+    assert.equal(pbr.roughnessFactor, 0.4);
+    assert.equal(pbr.metallicFactor, 0.6);
+    assert.equal(pbr.baseColorFactor[3], 0.8);
+    assert.ok(new Color().fromArray(pbr.baseColorFactor).equals(new Color('#224466')));
+    const image = independent.json.images[independent.json.textures[pbr.baseColorTexture.index].source];
+    assert.equal(image.mimeType, 'image/png');
+    const view = independent.json.bufferViews[image.bufferView];
+    assert.deepEqual(independent.binary.subarray(view.byteOffset, view.byteOffset + woodPng.length), woodPng);
+    assert.equal(image.uri, undefined);
+    const panelNode = independent.json.nodes.find(node => node.name === 'Export panel');
+    const uvAccessor = independent.json.accessors[independent.json.meshes[panelNode.mesh].primitives[0].attributes.TEXCOORD_0];
+    const uvView = independent.json.bufferViews[uvAccessor.bufferView];
+    assert.equal(independent.binary.readFloatLE(uvView.byteOffset + (uvAccessor.byteOffset ?? 0) + 4), 0);
+
+    const whole = await runExport('whole scene');
+    assert.equal(whole.meshCount, 3);
+    assert.equal(whole.groupCount, 2);
+    assert.match(whole.warnings.join(' '), /Tracked box.*leftController/);
+    await rm(join(checkout, 'scene-data', 'textures', texture.id, 'image'));
+    const fallback = await runExport('fallback', [panel.id]);
+    assert.equal(fallback.meshCount, 1);
+    assert.match(fallback.warnings.join(' '), /Export panel.*Texture.*omitted/);
+    assert.equal(fallback.json.images, undefined);
+    assert.equal(fallback.json.materials[0].pbrMetallicRoughness.baseColorFactor[3], 0.8);
+    const claims = await Promise.all(Array.from({ length: 2 }, () =>
+      call('scene.exportGlb', { filename: 'same', ids: [child.id] })));
+    assert.deepEqual(claims.map(reply => reply.error?.code ?? 'OK').sort(), ['EXPORT_EXISTS', 'OK']);
+    assert.equal((await call('scene.exportGlb', { filename: 'solo' })).error.code, 'EXPORT_EXISTS');
+    assert.deepEqual(await readFile(join(exportDir, 'solo.glb')), Buffer.from(solo.buffer));
+    assert.deepEqual((await readdir(exportDir)).sort(), [
+      'fallback.glb', 'independent.glb', 'nested.glb', 'same.glb', 'solo.glb', 'whole scene.glb',
+    ]);
+    assert.deepEqual(await readFile(scenePath), saved);
+    assert.deepEqual(await state(), { connected: false });
   });
 
 });

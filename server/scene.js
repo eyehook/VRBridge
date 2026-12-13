@@ -1225,6 +1225,9 @@ export function createSceneState(limits, {
 
   return {
     operations,
+    authoredGeometry() {
+      return { objects, collections, terrain, floor: floorVisible ? floor : null };
+    },
     *snapshot() {
       const unavailableScatter = [];
       for (const [id, collection] of collections) {

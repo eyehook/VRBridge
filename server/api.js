@@ -9,10 +9,11 @@ import { failure } from '../client/protocol.js';
 import { meshListOperation, listMeshes } from './meshes.js';
 import { statusOperation } from './screenshots.js';
 import { listOperation, listTextures, uploadOperation, uploadTexture } from './textures.js';
+import { exportGlb, glbExportOperation } from './glb-export.js';
 
 export function createApi(scene, screenshots, queryViewer) {
   const operations = [
-    describeOperation, ...scene.operations, poseOperation, markOperation, parentSnapshotOperation, sceneLoadOperation,
+    describeOperation, ...scene.operations, glbExportOperation, poseOperation, markOperation, parentSnapshotOperation, sceneLoadOperation,
     ...inputModeOperations, thumbsticksOperation, captureOperation, statusOperation, profileOperation, uploadOperation, listOperation, meshListOperation, terrainOperations.upload, terrainOperations.list,
   ];
   const sceneNames = new Set(scene.operations.map(({ name }) => name));
@@ -30,6 +31,16 @@ export function createApi(scene, screenshots, queryViewer) {
     if (operation === uploadOperation.name) return uploadTexture(params, signal);
     if (operation === listOperation.name) return listTextures();
     if (operation === meshListOperation.name) return listMeshes();
+    if (operation === glbExportOperation.name) {
+      const requestId = randomUUID();
+      try {
+        return { requestId, success: true, result: await exportGlb(params, scene.authoredGeometry(), signal) };
+      } catch (error) {
+        if (error instanceof OperationError) return failure(requestId, error.code, error.message);
+        if (!signal?.aborted) console.error('GLB export failed:', error);
+        return failure(requestId, 'EXECUTION_FAILED', 'The server could not create the GLB. Check the server log for details.');
+      }
+    }
     if (operation === terrainOperations.list.name) {
       return { requestId: randomUUID(), success: true, result: await listTerrain() };
     }
