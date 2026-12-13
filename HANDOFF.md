@@ -1,17 +1,23 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.70`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.72`.
 
 ## Changes in this push
 
-- Ignore the local `scene-archive/` directory alongside `scene-data/` and `exports/`.
+- Serve random-expression.js and spatial-query.js so viewer imports finish before connection startup. Restart the bridge to load the updated route table.
+- Individual primitives and uploaded meshes now support saved walkable and collidable flags. The viewer resolves terrain, stairs, ramps, stacked floors and clearance locally during XR thumbstick walking. API.md includes a complete two-level example.
+- Collision checks sweep a foot-to-head line. Foot support samples are at most 2.5 cm apart. Avoid narrower features and dense single meshes.
 
 ## Verification
 
-- Git confirmed that `scene-archive/` matches the ignore rule and contains no tracked files. Git whitespace checks passed.
-- The preceding GLB export release passed all 94 Node tests. Blender 5.2.2 LTS imported the 1,001-mesh fixture and verified its hierarchy, dimensions, UVs, PBR materials, and embedded PNG. On an arm64 Mac with Node 24.22.3, 12 exports took 57–71 ms each and produced 94,568-byte files, with post-export RSS settling at 102–103 MiB.
+- The user confirmed the viewer connected after restarting. A simulated walk through the local three-story building reached 6.8 m and returned to ground at 30, 72 and 90 Hz. The saved building remains in ignored scene-data/.
+
+- All 104 Node tests passed, including viewer module graph loading, isolated bridge restart and surface fixtures. Git whitespace checks passed. The API example reached 3.36 m and returned to ground at simulated 30, 72, 90 and 120 Hz using 5 m/s.
+- Apple M2, Node 24.22.3, 129 × 129 flat heightfield, 5 m/s at 90 Hz. After 1,000 warmups, 10,000 resolver calls had median/p95 costs of 0.0004/0.0006 ms on terrain alone, 0.0039/0.0050 ms crossing risers with 32 eligible boxes and 0.061/0.071 ms with 1,000. Boxes were spaced 30 cm apart with 18 cm rises, sampling the first 30 transitions. These timings exclude rendering, tracking and XR integration.
 
 ## Remaining work
+
+- On Quest 3, verify walking comfort, head clearance, seated offsets, turning and disconnected operation on the two-level example. Measure frame times and missed frames with dense meshes and many surfaces.
 
 - On Quest 3, measure frame timings and missed frames for bursts of random actions and queries. Include large query sets with animated parents. Use those measurements to decide whether to add spatial indexing for large sets.
 - Add segment casts and line-of-sight triggers as a follow-up to object queries.

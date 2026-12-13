@@ -60,6 +60,9 @@ export async function openScene(limits, transport) {
   });
 }
 
+const surfaceDefaults = { walkable: false, collidable: false };
+const individual = type => type === 'mesh' || Object.hasOwn(geometryDefaults, type);
+
 function prepare(changes, previous) {
   const { position, rotation, material, ...rest } = changes;
   const data = { ...previous, ...rest };
@@ -146,7 +149,7 @@ export function createSceneState(limits, {
 }) {
   let { nextId, floor = null, floorVisible = true, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
   let terrainSampler;
-  let objects = new Map(initial.objects.map(object => [object.id, object]));
+  let objects = new Map(initial.objects.map(object => [object.id, individual(object.type) ? { ...surfaceDefaults, ...object } : object]));
   let collections = initial.collections ?? new Map();
   let paths = restorePaths(initial.paths ?? []);
   let tracks = validationTracks ?? restoreAnimations(initial.animations ?? [], initial.objects, paths);
@@ -828,7 +831,7 @@ export function createSceneState(limits, {
     }
     const counter = nextId + 1;
     const data = prepare(changes, {
-      id: `object-${counter}`, type,
+      id: `object-${counter}`, type, ...(individual(type) ? surfaceDefaults : {}),
       ...(type === 'light' ? { light: normalizeLight(light) } :
         type === 'particleEmitter' ? { particles: { ...particleDefaults, ...particles } } :
         { ...(meshId ? { meshId } : { geometry: size }), material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 } }),
@@ -960,6 +963,9 @@ export function createSceneState(limits, {
   async function update({ id: value, geometry, particles, light, positionSpace = 'world', ...changes }, signal) {
     const previous = reference(value);
     const { id } = previous;
+    if (!individual(previous.type) && ('walkable' in changes || 'collidable' in changes)) {
+      throw new OperationError('INVALID_PARAMETERS', 'Only individual primitives and uploaded meshes support walkable and collidable.');
+    }
     if (previous.type === 'group' && (geometry || changes.meshId || changes.material || changes.name !== undefined) ||
         previous.type !== 'group' && changes.label !== undefined) {
       throw new OperationError('INVALID_PARAMETERS', 'Groups use labels and transforms. Geometry and materials require a mesh entity.');

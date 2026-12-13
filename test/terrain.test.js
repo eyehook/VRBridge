@@ -67,3 +67,10 @@ test('browser terrain keeps the active mesh while loading and stitches unequal L
   assert.equal(scene.children.length, 0);
   assert.equal(terrain.height(10, 20), null);
 });
+
+test('walking grade uses both axes of each terrain triangle without changing height queries', () => {
+  const field = heightfield(2, 2, (x, z) => x && z ? 2 : 0);
+  assert.equal(field.height(10.2, 20.2, 1), 5);
+  assert.equal(field.height(10.75, 20.75, 1), null);
+  assert.equal(field.height(10.75, 20.75), 5.5);
+});

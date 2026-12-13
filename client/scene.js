@@ -19,7 +19,7 @@ import { primitive } from './primitive.js';
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 const errorReason = error => String(error?.message ?? error).slice(0, 512);
 
-export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion, setLocomotion } = {}) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion, surfaces, setLocomotion } = {}) {
   const managed = new Map();
   const errors = new Map();
   const unavailableScatter = new Map();
@@ -328,6 +328,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     entry.frame?.removeFromParent();
     framed.delete(id);
     headings.delete(id);
+    surfaces?.remove(id);
     managed.delete(id);
     if (entry.particles) {
       emitters.delete(id);
@@ -449,6 +450,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
           ...(instanced ? { ids: [], slots: new Map() } : {}),
         });
       }
+      surfaces?.set(data, managed.get(data.id).mesh);
       if (textureError) {
         texture.release();
         console.warn(`VRBridge texture ${textureId} unavailable for ${data.id}. Using the base material.`, textureError);

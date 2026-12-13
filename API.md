@@ -227,7 +227,7 @@ Select the asset with a world-space XYZ origin and a world-space XZ spawn inside
 {"operation":"terrain.getHeight","params":{"x":2600,"z":1900}}
 ```
 
-The server returns `{"available":true,"y":42.5}`, `{"available":false,"reason":"outside"}`, or `{"available":false,"reason":"noTerrain"}`. Queries work with the viewer disconnected. The server samples the saved selection and caches its decoded grid after the first in-bounds query. A query can reflect a new saved terrain while the viewer is still displaying the previous terrain during loading or after a load failure. The server uses the same triangle interpolation as browser ground-following and Spatial Mark Mode. Thumbstick movement stops at the map edge, and the seated height offset stays additive. Spatial Mark Mode first intersects the terrain, then uses its ordinary vertical adjustment.
+The server returns `{"available":true,"y":42.5}`, `{"available":false,"reason":"outside"}`, or `{"available":false,"reason":"noTerrain"}`. Queries work with the viewer disconnected. The server samples the saved selection and caches its decoded grid after the first in-bounds query. A query can reflect a new saved terrain while the viewer is still displaying the previous terrain during loading or after a load failure. The server uses the same triangle interpolation as browser ground-following and Spatial Mark Mode. Thumbstick movement stops at the map edge unless walkable geometry extends beyond it, and the seated height offset stays additive. Spatial Mark Mode first intersects the terrain, then uses its ordinary vertical adjustment.
 
 ## Sky appearance
 
@@ -248,6 +248,35 @@ For a star field or cloud panorama, upload a seamless 360° equirectangular imag
 ## Controller input modes
 
 Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes Admin Settings and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
+
+## Walkable surfaces
+
+Use `scene.create` or `scene.update` to set two independent booleans on any individual primitive or uploaded `mesh`. Both default to `false`, including in older scenes. Inspect them through `scene.get` or `scene.list`. They save with the object. Groups, instance collections, scatter, lights and emitters do not accept either flag. Group transforms and visibility affect their children. A hidden object or one under a hidden ancestor is excluded, as is deleted geometry.
+
+- `walkable` lets upward-facing triangles support thumbstick walking. For uploaded geometry, wind the triangles counterclockwise as viewed from above. Shading normals and double-sided rendering do not change support.
+- `collidable` blocks the vertical line from the player's feet to tracked head height including the seated offset. Use it for walls and low ceilings. Set both flags on solid stairs and decks so their tops support walking and their sides and undersides block passage. A reachable riser clears the feet during a step. With only `walkable` set, the player can pass through the geometry on a different supporting surface. These flags do not configure motion collision triggers.
+
+The viewer samples below the proposed headset X/Z. It chooses the highest eligible surface within **0.25 m up or down** from the last resolved foot height, including terrain or the default Y = 0 ground when no heightmap is active. Hiding the decorative flat floor leaves that ground in place. Slopes up to **45°** qualify. A high bridge stays out of reach from below. On the bridge the same rule keeps the player above the lower floor. Leave headroom below collidable floors.
+
+Each input displacement is divided into increments of at most 2.5 cm. At an unsupported edge the viewer tries sliding along X then Z, otherwise it stops. The rig eases toward each new support height while the next step uses the exact height. There is no fall or automatic descent. Removing support can leave the player stranded until a reachable surface is restored or the player is repositioned. Walking runs locally after load, including during disconnection, and never saves player motion.
+
+### Stairs, ramp and overlapping decks
+
+Send these `scene.create` parameters individually in order. Start at the origin facing negative Z. Two 18 cm box steps lead to a 30° plane ramp. Its 6 m length gains 3 m and ends at the upper platform. The lower floor continues underneath the platform. Approach it from the side to walk below the deck.
+
+```json
+[
+  {"type":"box","name":"Lower floor","position":[0,-0.1,-5],"geometry":{"width":8,"height":0.2,"depth":12},"walkable":true,"collidable":true},
+  {"type":"box","name":"Step 1","position":[0,0.09,-1.15],"geometry":{"width":2,"height":0.18,"depth":0.3},"walkable":true,"collidable":true},
+  {"type":"box","name":"Step 2","position":[0,0.18,-1.45],"geometry":{"width":2,"height":0.36,"depth":0.3},"walkable":true,"collidable":true},
+  {"type":"plane","name":"Ramp","position":[0,1.86,-4.198076],"rotation":[-0.5,0,0,0.8660254],"geometry":{"width":2,"height":6},"walkable":true,"collidable":true},
+  {"type":"box","name":"Upper platform","position":[0,3.26,-8.796152],"geometry":{"width":4,"height":0.2,"depth":4},"walkable":true,"collidable":true}
+]
+```
+
+To remove foot support while keeping a solid obstruction, send `scene.update` with `{"id":"<platform ID>","walkable":false}`.
+
+Use static geometry. Moving surfaces do not carry players. This check has no shoulder radius and does not constrain physical room-scale movement, teleportation or scripted rides. Features narrower than a sampling increment can be missed by foot sampling. Walls use a continuous sweep within each increment. Prefer simple surfaces or split large, dense meshes into spatially separate parts to limit triangle checks.
 
 ## Thumbstick movement and input
 
@@ -389,7 +418,7 @@ A ride starts immediately at the first position sampled by the motion profile, m
 }
 ```
 
-One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. With terrain loaded, thumbstick walking resumes terrain following once the player is within bounds. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
+One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. Terrain-only scenes resume ground following within bounds. In scenes with walking geometry, end a ride at a reachable support height. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
 
 ### Spatial queries
 

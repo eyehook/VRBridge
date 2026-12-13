@@ -181,13 +181,19 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const source = await module.text();
     if (name === 'three.module') assert.ok(source.includes("'./three.core.js'"));
   }
-  for (const path of ['/admin-settings.js', '/frame-profiler.js', '/settings.js', '/ground.js', '/sky.js',
-    '/vendor/tactile/core.js', '/vendor/tactile/layout.js', '/vendor/tactile/xr.js']) {
-    const module = await fetch(base + path);
-    assert.equal(module.status, 200, path);
-    assert.match(module.headers.get('content-type'), /javascript/);
-    await module.text();
-  }
+  await t.test('viewer can fetch every local module in the startup import graph', async () => {
+    const paths = new Set(['/client.js', '/vendor/tactile/core.js', '/vendor/tactile/layout.js', '/vendor/tactile/xr.js']);
+    for (const path of paths) {
+      const module = await fetch(base + path);
+      assert.equal(module.status, 200, path);
+      assert.match(module.headers.get('content-type'), /javascript/, path);
+      const code = await module.text();
+      for (const [, specifier] of code.matchAll(/\b(?:from|import)\s*['"](\.{1,2}\/[^'"]+|\/[^'"]+)['"]/g)) {
+        paths.add(new URL(specifier, module.url).pathname);
+      }
+    }
+    assert.ok(paths.has('/random-expression.js') && paths.has('/spatial-query.js'));
+  });
   const checkedAssets = [
     ['/', 'client/index.html', '<title>VRBridge test edit</title>'],
     ['/client.js', 'client/client.js', '// updated client'],
@@ -792,8 +798,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.equal(module.headers.get('cache-control'), vendorCache);
       assert.match(await module.text(), new RegExp('export.*' + name));
     }
-    const { result: box } = await call('scene.create', { type: 'roundedBox', geometry: { segments: 2 } });
+    const { result: box } = await call('scene.create', { type: 'roundedBox', walkable: true, collidable: true, geometry: { segments: 2 } });
     assert.equal(box.geometry.segments, 2);
+    assert.equal(box.walkable, true);
+    assert.equal(box.collidable, true);
     await stopBridge();
     base = await startBridge();
     assert.deepEqual((await call('scene.get', { id: box.id })).result, box);

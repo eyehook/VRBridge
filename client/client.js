@@ -1,5 +1,5 @@
 import { defaultLocomotion } from './api-schema.js';
-import { terrainTravelFraction } from './heightfield.js';
+import { createSurfaces, smoothElevation } from './surfaces.js';
 import { createTerrain } from './terrain.js';
 import { particleStatsOperation } from './particle-schema.js';
 import * as THREE from 'three';
@@ -49,10 +49,14 @@ const ground = createGround(scene, textures);
 const headOffset = new THREE.Vector3();
 let pendingSpawn;
 let groundY = 0;
+let supportY = 0;
+let onGround = true;
 
 const terrain = createTerrain(scene, () => {
   const bounds = terrain.bounds;
   playerMotion.reset();
+  onGround = true;
+  supportY = 0;
   pendingSpawn = terrain.spawn;
   ground.setTerrainActive(Boolean(bounds));
   ground.recenter(bounds ? 0 : rig.position.x, bounds ? 0 : rig.position.z);
@@ -75,6 +79,7 @@ const terrain = createTerrain(scene, () => {
   spatialMark.cancel();
   renderScene.interruptParticles();
 });
+const surfaces = createSurfaces(terrain);
 const spatialMark = createSpatialMark(registry, scene, rig, terrain);
 
 const settings = readSettings();
@@ -169,6 +174,8 @@ renderer.xr.addEventListener('sessionstart', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
   playerMotion.reset();
+  onGround = true;
+  supportY = 0;
   rig.position.set(0, 0, 0);
   pendingSpawn = terrain.spawn;
   groundY = 0;
@@ -178,6 +185,8 @@ renderer.xr.addEventListener('sessionend', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
   playerMotion.reset();
+  onGround = true;
+  supportY = 0;
   updateHandMarkers();
   lastFrame = undefined;
   rig.position.set(0, 0, 0);
@@ -189,28 +198,16 @@ renderer.xr.addEventListener('sessionend', () => {
 });
 resize();
 
-function updateTerrainPosition(head, previousX, previousZ) {
+function updateTerrainPosition() {
   const { minX, minZ, maxX, maxZ } = terrain.bounds;
-  headOffset.copy(head.position).applyQuaternion(rig.quaternion);
-  if (pendingSpawn) {
-    rig.position.x = pendingSpawn[0] - headOffset.x;
-    rig.position.z = pendingSpawn[1] - headOffset.z;
-    pendingSpawn = undefined;
-  }
-  let x = rig.position.x + headOffset.x;
-  let z = rig.position.z + headOffset.z;
-  if (previousX !== undefined) {
-    const dx = x - previousX;
-    const dz = z - previousZ;
-    const fraction = terrainTravelFraction(terrain.bounds, previousX, previousZ, dx, dz);
-    x = previousX + fraction * dx;
-    z = previousZ + fraction * dz;
-  }
-  x = THREE.MathUtils.clamp(x, minX, maxX);
-  z = THREE.MathUtils.clamp(z, minZ, maxZ);
+  const x = THREE.MathUtils.clamp(pendingSpawn?.[0] ?? rig.position.x + headOffset.x, minX, maxX);
+  const z = THREE.MathUtils.clamp(pendingSpawn?.[1] ?? rig.position.z + headOffset.z, minZ, maxZ);
+  const spawning = !!pendingSpawn;
+  pendingSpawn = undefined;
   rig.position.x = x - headOffset.x;
   rig.position.z = z - headOffset.z;
-  groundY = terrain.height(x, z);
+  supportY = terrain.height(x, z);
+  if (spawning || !surfaces.size) groundY = supportY;
   applyHeightOffset(rig, settings.heightOffset, groundY);
 }
 
@@ -221,19 +218,35 @@ function updateXR(frame, reference, head, dt, { thumbsticks: { left, right } }, 
   const y = locomotion.walking.enabled ? left.y ?? 0 : 0;
   const turn = locomotion.turning.enabled ? right.x ?? 0 : 0;
   headOffset.copy(head.position).applyQuaternion(rig.quaternion);
-  if (terrain.active && playerMotion.placed && allowMovement && hasWalkingInput(x, y) &&
-      terrain.height(rig.position.x + headOffset.x, rig.position.z + headOffset.z) !== null) {
-    playerMotion.reset();
+  const walking = allowMovement && hasWalkingInput(x, y);
+  if (playerMotion.placed && walking) {
+    const base = terrain.height(rig.position.x + headOffset.x, rig.position.z + headOffset.z);
+    if (surfaces.size || base !== null) {
+      playerMotion.reset();
+      onGround = !surfaces.size;
+    }
   }
-  const onTerrain = terrain.active && !playerMotion.placed;
-  if (onTerrain) updateTerrainPosition(head);
-  if (!allowMovement || (!x && !y && !turn)) return;
-
+  if (terrain.active && onGround && !playerMotion.placed) updateTerrainPosition();
   const previousX = rig.position.x + headOffset.x;
   const previousZ = rig.position.z + headOffset.z;
-  move(head, x, y, turn, dt, locomotion);
-  if (onTerrain) updateTerrainPosition(head, previousX, previousZ);
-  else if (!terrain.active) ground.recenter(rig.position.x, rig.position.z);
+  if (allowMovement && (x || y || turn)) move(head, x, y, turn, dt, locomotion);
+  if (walking && !playerMotion.placed && (terrain.active || surfaces.size || !onGround)) {
+    headOffset.copy(head.position).applyQuaternion(rig.quaternion);
+    const next = surfaces.walk(previousX, supportY, previousZ,
+      rig.position.x + headOffset.x - previousX, rig.position.z + headOffset.z - previousZ,
+      Math.max(0.1, head.position.y + settings.heightOffset), groundY);
+    rig.position.x = next.x - headOffset.x;
+    rig.position.z = next.z - headOffset.z;
+    supportY = next.y;
+    onGround = supportY === (terrain.active ? terrain.height(next.x, next.z) : 0);
+    if (!surfaces.size && onGround) groundY = supportY;
+    applyHeightOffset(rig, settings.heightOffset, groundY);
+  }
+  if (groundY !== supportY && !playerMotion.placed) {
+    groundY = smoothElevation(groundY, supportY, dt);
+    applyHeightOffset(rig, settings.heightOffset, groundY);
+  }
+  if (walking && !terrain.active) ground.recenter(rig.position.x, rig.position.z);
 }
 
 const playerDelta = new THREE.Vector3();
@@ -243,7 +256,7 @@ const playerMotion = createPlayerMotion((position, jump, controlled) => {
   rig.position.copy(position);
   rig.updateMatrixWorld(true);
   pendingSpawn = undefined;
-  groundY = position.y - settings.heightOffset;
+  supportY = groundY = position.y - settings.heightOffset;
   if (!immersive) {
     desktopCamera.position.copy(position);
     desktopCamera.position.y += 1.55;
@@ -262,7 +275,7 @@ const playerMotion = createPlayerMotion((position, jump, controlled) => {
 });
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
 const renderScene = createSceneRenderer(scene, parentTracking.frames, {
-  ground, terrain, textures, setSky, playerMotion,
+  ground, terrain, surfaces, textures, setSky, playerMotion,
   setLocomotion(settings = defaultLocomotion) { locomotion = settings; },
 });
 renderScene.registerBehaviors(registry);

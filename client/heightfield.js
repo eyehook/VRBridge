@@ -43,7 +43,7 @@ export function createHeightfield(manifest, origin, bytes) {
     return baseY + elevationScaleMeters * samples.getUint16((row * columns + column) * 2, true);
   }
 
-  function height(x, z) {
+  function height(x, z, maxGrade = Infinity) {
     if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
     const u = Math.min(columns - 1, (x - minX) / step);
     const v = Math.min(rows - 1, (z - minZ) / step);
@@ -53,6 +53,10 @@ export function createHeightfield(manifest, origin, bytes) {
     const dz = v - row;
     const b = sample(column + 1, row);
     const c = sample(column, row + 1);
+    if (maxGrade !== Infinity) {
+      const corner = dx + dz <= 1 ? sample(column, row) : sample(column + 1, row + 1);
+      if (Math.hypot(b - corner, c - corner) > step * maxGrade) return null;
+    }
     if (dx + dz <= 1) return sample(column, row) * (1 - dx - dz) + b * dx + c * dz;
     return sample(column + 1, row + 1) * (dx + dz - 1) + b * (1 - dz) + c * (1 - dx);
   }
