@@ -38,7 +38,7 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | --- | --- |
 | 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
 | 403 | `FORBIDDEN` |
-| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND`, `TEXTURE_NOT_FOUND` |
+| 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND`, `TEXTURE_NOT_FOUND`, `PATH_NOT_FOUND` |
 | 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
@@ -46,6 +46,14 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | 502 | `INVALID_RESPONSE` |
 | 503 | `DISCONNECTED`, `INTERRUPTED`, `BUSY`, `TRACKING_UNAVAILABLE`, `MARK_UNAVAILABLE` |
 | 504 | `TIMEOUT` |
+
+### Discovery, limits and readiness
+
+`api.describe` accepts optional filters. Use `{"detail":"summary"}` for names and descriptions, `{"namespace":"scene"}` for one family or `{"operation":"scene.create"}` for one complete schema. Filters intersect. Unmatched filters give an empty list. The default detail is `full`. Validation errors identify invalid fields and numeric limits when the operation can identify a unique schema branch.
+
+`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
+
+`diagnostics.status` returns `serverVersion`, `connected`, `viewerVersion`, `sceneLoaded`, `immersive`, `trackingAvailable` and `lastError`. A response confirms server reachability. Disconnected viewer fields are null. With a connected viewer it samples current readiness without waiting for asset loading. Tracking describes headset pose availability during XR and is null before sampling or outside XR. Scene readiness means a snapshot was applied. Inspect individual resource failures through `diagnostics.sceneLoad`. A failed status probe records its error code in `lastError`. A scene synchronization failure records its reason there. Startup failures before connection appear on the page, including an explicit reload prompt on version mismatch.
 
 ## Scene operations
 

@@ -6,7 +6,7 @@ function poseFailure(result) {
     DISCONNECTED: 'disconnected', INTERRUPTED: 'interrupted', TIMEOUT: 'timeout', BUSY: 'busy',
     TRACKING_UNAVAILABLE: 'pose-unavailable',
   })[result.error.code] ?? 'pose-unavailable';
-  return { status: statusFor(result, applicationStatuses), body: { pose: null, reason } };
+  return { status: statusFor(result), body: { pose: null, reason } };
 }
 
 export const diagnostics = new Map([
@@ -29,14 +29,6 @@ export const applicationLimits = integer => ({
   maxDimension: integer('VRBRIDGE_MAX_DIMENSION', 10, 1, 1000),
   maxScale: integer('VRBRIDGE_MAX_SCALE', 20, 1, 1000),
 });
-
-export const applicationStatuses = new Map([
-  ['PLAYER_CONTROLLED', 409],
-  ['OBJECT_NOT_FOUND', 404], ['OBJECT_LIMIT', 409], ['TRACKING_UNAVAILABLE', 503], ['MARK_UNAVAILABLE', 503], ['CAPTURE_NOT_FOUND', 404],
-  ['ANIMATION_NOT_FOUND', 404], ['MESH_NOT_FOUND', 404], ['INSTANCE_NOT_FOUND', 404], ['INSTANCE_LIMIT', 409],
-  ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
-  ['EXPORT_EXISTS', 409], ['NO_EXPORTABLE_GEOMETRY', 400],
-]);
 
 const threePackage = new URL('../node_modules/three/package.json', import.meta.url);
 const { version: threeVersion } = JSON.parse(await readFile(threePackage, 'utf8'));

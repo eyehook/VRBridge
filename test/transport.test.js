@@ -319,10 +319,29 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   })).error.code, 'DISCONNECTED');
   assert.equal((await post({ operation: 'test.echo' })).status, 404);
   assert.equal((await post({ operation: 'scene.create', params: { type: 'unknown' } })).status, 400);
+  await t.test('discovery, live quotas, readiness and missing path classification', async () => {
+    const summary = (await call('api.describe', { namespace: 'light', detail: 'summary' })).result.operations;
+    assert.equal(summary.length, 5);
+    assert.ok(summary.every(row => row.name.startsWith('light.') && !row.parameters));
+    const single = (await call('api.describe', { operation: 'scene.create' })).result.operations;
+    assert.equal(single.length, 1);
+    assert.ok(single[0].parameters.oneOf);
+    const { result } = await call('api.capacity');
+    assert.equal(result.maxRequestBytes, 256);
+    assert.equal(result.objects.used, (await call('scene.list')).result.length);
+    assert.equal(result.objects.remaining, result.objects.limit - result.objects.used);
+    assert.equal(result.maxBatchOperations, 64);
+    assert.equal(result.behaviors.trigger.limit, 256);
+    assert.equal((await post({ operation: 'path.get', params: { id: 'path-123' } })).status, 404);
+    const status = (await call('diagnostics.status')).result;
+    assert.equal(status.connected, false);
+    assert.equal(status.trackingAvailable, null);
+    assert.equal(status.serverVersion, version);
+  });
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'light.create', 'light.get', 'light.list', 'light.update', 'light.delete',
+    'api.describe', 'api.capacity', 'diagnostics.status', 'light.create', 'light.get', 'light.list', 'light.update', 'light.delete',
     'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
     'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',

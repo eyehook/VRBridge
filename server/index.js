@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createTransport, isLocal, readBody, readRequest, sendJson, statusFor } from './transport.js';
 import { transformBytes } from '../client/instance-format.js';
 import { failure } from '../client/protocol.js';
-import { applicationFiles, diagnostics, applicationLimits, applicationStatuses } from './application.js';
+import { applicationFiles, diagnostics, applicationLimits } from './application.js';
 import { createTranscriptReader } from './transcript.js';
 import { createScreenshots } from './screenshots.js';
 import { handleMesh } from './meshes.js';
@@ -49,7 +49,7 @@ const finishMigration = await migrateSceneAssets();
 const scene = await openScene(limits, transport);
 await finishMigration();
 const screenshots = createScreenshots(transport);
-const execute = createApi(scene, screenshots, transport.execute);
+const execute = createApi(scene, screenshots, transport.execute, { version, maxRequestBytes, connected: transport.connected });
 
 async function handle(request, response) {
   const path = request.url.split('?')[0];
@@ -74,7 +74,7 @@ async function handle(request, response) {
     const bytes = await readBody(request, response, limits.maxInstances * transformBytes);
     if (!bytes || response.destroyed) return;
     const result = await scene.addPacked(instanceUpload[1], bytes, controller.signal);
-    if (!response.destroyed) sendJson(response, statusFor(result, applicationStatuses), result);
+    if (!response.destroyed) sendJson(response, statusFor(result), result);
     return;
   }
   if (path.startsWith('/screenshot/')) {
@@ -145,7 +145,7 @@ async function handle(request, response) {
       sendJson(response, status, body);
       return;
     }
-    sendJson(response, statusFor(result, applicationStatuses), result);
+    sendJson(response, statusFor(result), result);
     return;
   }
 

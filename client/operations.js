@@ -10,20 +10,38 @@ export class OperationError extends Error {
 export const object = (properties = {}, required = []) =>
   ({ type: 'object', properties, required, additionalProperties: false });
 
+const text = { type: 'string' };
+const metadata = { name: text, description: text, parameters: { type: 'object' }, response: { type: 'object' } };
 export const describeOperation = {
   name: 'api.describe',
-  description: 'Discover the operations and JSON Schemas supported by VRBridge.',
-  parameters: object(),
-  response: object({ operations: { type: 'array', items: object({
-    name: { type: 'string' }, description: { type: 'string' },
-    parameters: { type: 'object' }, response: { type: 'object' },
-  }, ['name', 'description', 'parameters', 'response']) } }, ['operations']),
+  description: 'Discover operations. Filter by namespace or exact operation. Summary omits schemas.',
+  parameters: object({ namespace: { ...text, minLength: 1 }, operation: { ...text, minLength: 1 },
+    detail: { enum: ['summary', 'full'] } }),
+  response: object({ operations: { type: 'array', items: object(metadata, ['name', 'description']) } }, ['operations']),
 };
+
+export function describe(operations, { namespace, operation, detail }) {
+  const matches = operations.filter(({ name }) => (!namespace || name.startsWith(namespace + '.')) &&
+    (!operation || operation === name));
+  return { operations: detail === 'summary' ? matches.map(({ name, description }) => ({ name, description })) : matches };
+}
 
 export function invalid(value, schema, path = 'params') {
   if (schema.oneOf) {
-    return schema.oneOf.filter(option => !invalid(value, option, path)).length === 1
-      ? null : `${path} does not match any allowed form.`;
+    const errors = schema.oneOf.map(option => invalid(value, option, path));
+    const matches = errors.filter(error => !error).length;
+    if (matches === 1) return null;
+    if (matches > 1) return `${path} matches multiple allowed forms. Supply one unambiguous form.`;
+    if (record(value)) {
+      for (const key of ['type', 'kind', 'ref', 'relativeTo']) {
+        if (!Object.hasOwn(value, key) || !schema.oneOf.every(o => o.properties?.[key]?.enum)) continue;
+        const candidates = schema.oneOf.flatMap((o, i) => o.properties[key].enum.includes(value[key]) ? [i] : []);
+        if (!candidates.length) return `${path}.${key} has an unsupported value.`;
+        if (candidates.length === 1) return errors[candidates[0]];
+      }
+    }
+    const specific = errors.filter(error => error.startsWith(path + '.') || error.startsWith(path + '['));
+    return specific.length === 1 ? specific[0] : `${path} does not match any allowed form.`;
   }
   if (schema.enum && !schema.enum.includes(value)) return `${path} has an unsupported value.`;
   switch (schema.type) {
@@ -51,9 +69,12 @@ export function invalid(value, schema, path = 'params') {
       break;
     case 'number':
     case 'integer':
-      if (!Number.isFinite(value) || (schema.type === 'integer' && !Number.isInteger(value)) ||
-          value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity) ||
-          value <= (schema.exclusiveMinimum ?? -Infinity)) return `${path} must be a finite number in the allowed range.`;
+      if (!Number.isFinite(value) || (schema.type === 'integer' && !Number.isInteger(value))) {
+        return `${path} must be a finite ${schema.type}.`;
+      }
+      if (value < schema.minimum) return `${path} must be at least ${schema.minimum}, received ${value}.`;
+      if (value > schema.maximum) return `${path} must be at most ${schema.maximum}, received ${value}.`;
+      if (value <= schema.exclusiveMinimum) return `${path} must exceed ${schema.exclusiveMinimum}, received ${value}.`;
       break;
     case 'string':
       if (typeof value !== 'string' || value.length < (schema.minLength ?? 0) || value.length > (schema.maxLength ?? Infinity) ||
@@ -83,7 +104,7 @@ export function createRegistry() {
   }
 
   registerDefinition(describeOperation,
-    () => ({ operations: [...operations.values()].map(({ metadata }) => metadata) }));
+    params => describe([...operations.values()].map(({ metadata }) => metadata), params));
 
   async function dispatch({ requestId, operation, params, captureId }, signal) {
     try {

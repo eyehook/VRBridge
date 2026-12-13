@@ -403,3 +403,15 @@ export const thumbsticksOperation = operation('input.getThumbsticks', 'Read the 
 
 export const captureOperation = operation('diagnostics.capture', 'Start a PNG capture from the centered headset view or desktop camera.',
     object(), object({ captureId: { type: 'string' }, status: { enum: ['pending'] } }, ['captureId', 'status']));
+
+const nullable = schema => ({ oneOf: [schema, { type: 'null' }] });
+const readiness = {
+  viewerVersion: nullable({ type: 'string' }), sceneLoaded: nullable(boolean),
+  immersive: nullable(boolean), trackingAvailable: nullable(boolean), lastError: nullable({ type: 'string' }),
+};
+export const viewerStatus = operation('diagnostics.status', 'Sample viewer readiness.', object(),
+  object(readiness, Object.keys(readiness)));
+const statusFields = { serverVersion: { type: 'string' }, connected: boolean, ...readiness };
+export const statusDiagnostic = operation(viewerStatus.name,
+  'Report server version, viewer connection, scene readiness and immersive tracking. Unknown fields are null.',
+  object(), object(statusFields, Object.keys(statusFields)));

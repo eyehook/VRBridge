@@ -796,6 +796,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       sceneLoaded = false;
       syncFailure = errorReason(error);
     },
+    readiness: () => ({ sceneLoaded, lastError: syncFailure ?? null }),
     registerDiagnostics(registry) {
       registry.registerDefinition(sceneLoadOperation, sceneLoad);
     },

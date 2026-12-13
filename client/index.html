@@ -6,7 +6,15 @@
   <title>VRBridge</title>
   <link rel="stylesheet" href="/style.css">
   <script type="importmap">{"imports":{"three":"{{THREE_PATH}}/three.module.js","three/addons/geometries/":"{{THREE_PATH}}/geometries/"}}</script>
-  <script type="module" src="/client.js"></script>
+  <script type="module">
+    try {
+      await import('/client.js');
+    } catch (error) {
+      document.querySelector('#connection').textContent =
+        'Viewer startup failed. Check the bridge and reload. ' + error.message;
+      console.error('VRBridge startup failed', error);
+    }
+  </script>
 </head>
 <body>
   <main aria-label="VRBridge scene" data-version="{{VERSION}}">

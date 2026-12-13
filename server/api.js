@@ -2,8 +2,8 @@ import { terrainOperations } from '../client/terrain-schema.js';
 import { listTerrain, uploadTerrain } from './terrain.js';
 import { OperationError } from '../client/operations.js';
 import { randomUUID } from 'node:crypto';
-import { describeOperation, invalid } from '../client/operations.js';
-import { captureOperation, inputModeOperations, markOperation, parentSnapshotOperation, poseOperation, sceneLoadOperation, thumbsticksOperation } from '../client/api-schema.js';
+import { describe, describeOperation, invalid, object } from '../client/operations.js';
+import { statusDiagnostic, viewerStatus, captureOperation, inputModeOperations, markOperation, parentSnapshotOperation, poseOperation, sceneLoadOperation, thumbsticksOperation } from '../client/api-schema.js';
 import { profileOperation } from '../client/frame-profiler.js';
 import { failure } from '../client/protocol.js';
 import { meshListOperation, listMeshes } from './meshes.js';
@@ -11,9 +11,19 @@ import { statusOperation } from './screenshots.js';
 import { listOperation, listTextures, uploadOperation, uploadTexture } from './textures.js';
 import { exportGlb, glbExportOperation } from './glb-export.js';
 
-export function createApi(scene, screenshots, queryViewer) {
+const number = { type: 'number' };
+const quota = object({ used: number, limit: number, remaining: number }, ['used', 'limit', 'remaining']);
+const quotas = {
+  objects: quota, instances: quota, lights: quota, particles: quota,
+  behaviors: object(Object.fromEntries(['state', 'motion', 'control', 'pressable', 'timer', 'trigger', 'volume'].map(k => [k, quota]))),
+  maxDimension: number, maxScale: number, maxBatchOperations: number, maxBatchActions: number, maxRequestBytes: number,
+};
+const capacity = { name: 'api.capacity', description: 'Read configured limits and current saved scene usage.',
+  parameters: object(), response: object(quotas, Object.keys(quotas)) };
+
+export function createApi(scene, screenshots, queryViewer, { version, maxRequestBytes, connected } = {}) {
   const operations = [
-    describeOperation, ...scene.operations, glbExportOperation, poseOperation, markOperation, parentSnapshotOperation, sceneLoadOperation,
+    describeOperation, capacity, statusDiagnostic, ...scene.operations, glbExportOperation, poseOperation, markOperation, parentSnapshotOperation, sceneLoadOperation,
     ...inputModeOperations, thumbsticksOperation, captureOperation, statusOperation, profileOperation, uploadOperation, listOperation, meshListOperation, terrainOperations.upload, terrainOperations.list,
   ];
   const sceneNames = new Set(scene.operations.map(({ name }) => name));
@@ -26,7 +36,23 @@ export function createApi(scene, screenshots, queryViewer) {
     const error = invalid(params, definition.parameters);
     if (error) return failure(randomUUID(), 'INVALID_PARAMETERS', error);
     if (operation === describeOperation.name) {
-      return { requestId: randomUUID(), success: true, result: { operations } };
+      return { requestId: randomUUID(), success: true, result: describe(operations, params) };
+    }
+    if (definition === capacity) {
+      return { requestId: randomUUID(), success: true, result: { ...scene.capacity(), maxRequestBytes } };
+    }
+    if (definition === statusDiagnostic) {
+      const result = { serverVersion: version, connected: connected(), viewerVersion: null,
+        sceneLoaded: null, immersive: null, trackingAvailable: null, lastError: null };
+      if (result.connected) {
+        const reply = await queryViewer(operation, params, signal);
+        if (reply.success && !invalid(reply.result, viewerStatus.response)) Object.assign(result, reply.result);
+        else {
+          result.connected = connected();
+          result.lastError = reply.success ? 'INVALID_RESPONSE' : reply.error.code;
+        }
+      }
+      return { requestId: randomUUID(), success: true, result };
     }
     if (operation === uploadOperation.name) return uploadTexture(params, signal);
     if (operation === listOperation.name) return listTextures();

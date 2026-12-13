@@ -10,12 +10,20 @@ export const sendJson = (response, status, value) => {
   response.end(JSON.stringify(value));
 };
 
-const errorStatuses = new Map([
+export const errorStatuses = new Map([
+  ['PATH_NOT_FOUND', 404], ['PLAYER_UNAVAILABLE', 503], ['UNRESOLVED_ALIAS', 400],
+  ['UNSUPPORTED_BATCH_OPERATION', 400], ['EXPORT_DIRECTORY_UNAVAILABLE', 500],
+  ['MESH_LOAD_FAILED', 500], ['TEXTURE_LOAD_FAILED', 500], ['EXECUTION_FAILED', 500],
+  ['PLAYER_CONTROLLED', 409],
+  ['OBJECT_NOT_FOUND', 404], ['OBJECT_LIMIT', 409], ['TRACKING_UNAVAILABLE', 503], ['MARK_UNAVAILABLE', 503], ['CAPTURE_NOT_FOUND', 404],
+  ['ANIMATION_NOT_FOUND', 404], ['MESH_NOT_FOUND', 404], ['INSTANCE_NOT_FOUND', 404], ['INSTANCE_LIMIT', 409],
+  ['TEXTURE_NOT_FOUND', 404], ['TEXTURE_NAME_EXISTS', 409], ['INVALID_TEXTURE', 400], ['TEXTURE_SOURCE_UNAVAILABLE', 400],
+  ['EXPORT_EXISTS', 409], ['NO_EXPORTABLE_GEOMETRY', 400],
   ['INVALID_REQUEST', 400], ['INVALID_PARAMETERS', 400], ['UNKNOWN_OPERATION', 404],
   ['DISCONNECTED', 503], ['INTERRUPTED', 503], ['BUSY', 503], ['TIMEOUT', 504], ['INVALID_RESPONSE', 502],
 ]);
-export const statusFor = (result, applicationStatuses) => result.success ? 200 :
-  errorStatuses.get(result.error.code) ?? applicationStatuses.get(result.error.code) ?? 500;
+export const statusFor = result => result.success ? 200 :
+  errorStatuses.get(result.error.code) ?? 500;
 
 export function createTransport(server, { version, timeoutMs, maxResponseBytes, sceneSnapshot }) {
   const token = randomBytes(32).toString('base64url');

@@ -676,7 +676,7 @@ export function createSceneState(limits, {
       return definition ? row : { id };
     }
     mutate(definitions.create, (definition, signal) => {
-      if (behaviors[kind].size >= 256) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
+      if (behaviors[kind].size >= behaviorCollections[kind].list.maxItems) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
       return write(`${kind}-${randomUUID()}`, definition, signal);
     });
     mutate(definitions.update, ({ id, definition }, signal) => {
@@ -1231,6 +1231,21 @@ export function createSceneState(limits, {
 
   return {
     operations,
+    capacity() {
+      const rows = [...objects.values()];
+      const count = (used, limit) => ({ used, limit, remaining: Math.max(0, limit - used) });
+      return {
+        objects: count(objects.size, limits.maxObjects),
+        instances: count(rows.reduce((n, o) => n + (o.instanceCount ?? 0), 0), limits.maxInstances ?? 100000),
+        lights: count(rows.filter(o => o.light).length, maxLights),
+        particles: count(rows.reduce((n, o) => n + (o.particles?.capacity ?? 0), 0), maxSceneParticleCapacity),
+        behaviors: Object.fromEntries(behaviorKinds.map(kind => [kind,
+          count(behaviors[kind].size, (behaviorCollections[kind] ?? stateDefinitions).list.maxItems)])),
+        maxDimension: limits.maxDimension, maxScale: limits.maxScale,
+        maxBatchOperations: validateBatchOperation.parameters.properties.operations.maxItems,
+        maxBatchActions: behaviorLiveOperations.batch.parameters.properties.actions.maxItems,
+      };
+    },
     authoredGeometry() {
       return { objects, collections, terrain, floor: floorVisible ? floor : null };
     },

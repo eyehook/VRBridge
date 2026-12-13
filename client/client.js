@@ -1,4 +1,4 @@
-import { defaultLocomotion } from './api-schema.js';
+import { defaultLocomotion, viewerStatus } from './api-schema.js';
 import { createSurfaces, smoothElevation } from './surfaces.js';
 import { createTerrain } from './terrain.js';
 import { particleStatsOperation } from './particle-schema.js';
@@ -283,10 +283,12 @@ renderScene.registerDiagnostics(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
 let trackedReference;
 let trackingInterrupted = false;
+let trackingAvailable = null;
 let playerJumped = false;
 let adminEntries = controllerInput.adminEntries;
 function interruptTrackedMotion() {
   trackingInterrupted = true;
+  trackingAvailable = null;
   renderScene.interruptParticles();
 }
 renderer.xr.addEventListener('sessionstart', interruptTrackedMotion);
@@ -311,6 +313,7 @@ renderer.setAnimationLoop((time, frame) => {
       interruptTrackedMotion();
     }
     const viewer = reference && frame.getViewerPose(reference);
+    trackingAvailable = Boolean(viewer);
     const input = controllerInput.sample(frame.session.inputSources, source =>
       Boolean(viewer && !trackingInterrupted && source.targetRaySpace && frame.getPose(source.targetRaySpace, reference)));
     controllerEvents = input.events;
@@ -356,6 +359,10 @@ renderer.setAnimationLoop((time, frame) => {
 
 createTracking(registry, renderer.xr, rig);
 registerScreenshot(registry, { renderer, rig, xrCamera, desktopCamera, getScene: () => adminSettings.open ? adminSettings.scene : scene });
+registry.registerDefinition(viewerStatus, () => ({
+  viewerVersion: version, immersive: renderer.xr.isPresenting,
+  trackingAvailable: renderer.xr.isPresenting ? trackingAvailable : null, ...renderScene.readiness(),
+}));
 connectApplication({
   version,
   registry,
