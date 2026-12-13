@@ -1,39 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bindDepth, passes, passFrames, timeline, driftFrames, maxDepth, secondsToBottom} from './depth.js';
+import { bindDepth, depthScale, driftBandHeight, habitatPosition, habitats, initialDepth, maxDepth,
+  moteChunks, playerPosition, secondsToBottom, timeline, waterColumn } from './depth.js';
 
-test('the shared dial spans a full dive in either direction', async () => {
-  const buttons=['ASCEND','DESCEND'].map(name=>({id:name,definition:{name}}));
-  const control=await bindDepth((op,params)=>{
-    assert.equal(op,'control.create');
+test('the bidirectional dial drives rig position and two instrument and water tracks', async () => {
+  const buttons = ['ASCEND', 'DESCEND'].map(name => ({ id: name, definition: { name } }));
+  const control = await bindDepth((operation, params) => {
+    assert.equal(operation, 'control.create');
     return params;
-  },['needle','water'],buttons);
-  assert.deepEqual(control.inputs.map(i=>i.rate*secondsToBottom),[-maxDepth,maxDepth]);
-  assert.deepEqual(timeline([[100,1],[200,2]]).map(k=>k.value),[1,1,2,2]);
-  const dust=driftFrames();
-  assert.equal(dust.at(-1).time,1);
-  assert.ok(dust.every((k,i)=>!i || k.time>dust[i-1].time));
+  }, ['needle', 'water'], buttons);
+  assert.deepEqual(control.inputs.map(input => input.rate * secondsToBottom), [-maxDepth, maxDepth]);
+  assert.deepEqual(timeline([[100, 1], [200, 2]]).map(frame => frame.value), [1, 1, 2, 2]);
+  assert.deepEqual(control.playerPosition.atMax, [0, -300, 0]);
+  assert.equal(control.initial, initialDepth);
+  assert.deepEqual(control.tracks, ['needle', 'water']);
 });
 
-test('all swimmers move at particle speed in view and recycle outside the aperture',()=>{
-  const crossings=[];
-  passes.forEach(({centers},zone)=>centers.forEach((_,index)=>{
-    const frames=passFrames(zone,index);
-    assert.equal(frames[0].time,0);
-    assert.equal(frames.at(-1).time,1);
-    for(let j=1;j<frames.length;j++){
-      const a=frames[j-1], b=frames[j];
-      const y=a.value[1], next=b.value[1];
-      assert.ok(a.time<b.time);
-      if(a.easing==='step' || y===next){
-        assert.ok(Math.min(Math.abs(y),Math.abs(next))>10);
-      } else {
-        assert.ok(Math.abs((next-y)/(b.time-a.time)-300)<1e-6);
-        if(y<=0 && next>=0) crossings.push(a.time*3000-y*10);
-      }
-    }
-  }));
-  crossings.sort((a,b)=>a-b);
-  for(let i=1;i<crossings.length;i++) assert.ok(crossings[i]-crossings[i-1]<=45);
-  assert.ok(crossings.at(-1)>2960);
+test('stationary water and mote tiles cover the entire rig path', () => {
+  const tileHeight = driftBandHeight * 3;
+  const y = moteChunks().flat().map(({ position }) => position[1]);
+  assert.ok(y.every((height, index) => height === -tileHeight * (index + 1)));
+  assert.ok(y.at(-1) + 1.2 - tileHeight / 2 < playerPosition.atMax[1]);
+  assert.ok(waterColumn.position[1] - 22 * waterColumn.scale[1] < playerPosition.atMax[1]);
+  assert.ok(waterColumn.position[1] + 22 * waterColumn.scale[1] > playerPosition.atMin[1]);
+  habitats.forEach(({ depths }, zone) =>
+    depths.forEach((depth, index) => assert.deepEqual(habitatPosition(zone, index), [0, 1.2 - depth * depthScale, 0])));
 });

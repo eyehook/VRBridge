@@ -107,6 +107,62 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const state = async () => (await fetch(base + '/state')).json();
   const call = async (operation, params = {}) => (await post({ operation, params })).json();
   const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim();
+  await t.test('managed lighting defaults, grouping and edits survive reconnect and restart', async () => {
+    const run = async (operation, params) => {
+      const result = await call(operation, params);
+      assert.equal(result.success, true, JSON.stringify(result.error));
+      return result.result;
+    };
+    const defaults = await run('light.list');
+    assert.deepEqual(defaults.map(({ light }) => light.kind), ['hemisphere', 'directional']);
+    await run('light.update', { id: defaults[0].id, light: { intensity: 1 } });
+    assert.equal((await run('light.get', { id: defaults[0].id })).light.intensity, 1);
+    assert.equal((await call('light.update', { id: defaults[1].id, light: { direction: [0, 0, 0] } })).error.code,
+      'INVALID_PARAMETERS');
+    const bulb = await run('light.create', {
+      name: 'Cabin light', position: [2, 3, 4], light: { kind: 'point', color: '#ffe1b0', intensity: 8, range: 4 },
+    });
+    assert.equal((await call('light.update', { id: bulb.id, light: { range: 0 } })).error.code, 'INVALID_PARAMETERS');
+    const group = await run('group.create', { label: 'Lamp assembly', children: [bulb.id] });
+    assert.deepEqual(group.position, [2, 3, 4]);
+    assert.deepEqual((await run('group.get', { group: group.id })).children, [bulb.id]);
+    await run('light.update', { id: bulb.id, positionSpace: 'local', position: [1, 0, 0] });
+    await run('scene.update', { id: group.id, position: [1, 2, 3], scale: 2 });
+    await stopBridge();
+    base = await startBridge();
+    const saved = await run('light.get', { id: bulb.id });
+    assert.equal(saved.parent.id, group.id);
+    assert.equal(saved.light.range, 4);
+    const session = await fetch(base + '/session', {
+      headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
+    });
+    const { token } = await session.json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    try {
+      const scene = new Scene();
+      const render = createSceneRenderer(scene);
+      await render(JSON.parse((await once(socket, 'message'))[0]));
+      const point = scene.getObjectByProperty('isPointLight', true);
+      assert.deepEqual(point.position.toArray(), [3, 2, 3]);
+      assert.equal(point.distance, 4);
+      assert.equal(point.castShadow, false);
+      const changed = once(socket, 'message');
+      await run('scene.update', { id: group.id, visible: false });
+      await render(JSON.parse((await changed)[0]));
+      assert.equal(point.visible, false);
+      const deleted = once(socket, 'message');
+      await run('light.delete', { id: bulb.id });
+      await render(JSON.parse((await deleted)[0]));
+      assert.equal(point.parent, null);
+    } finally {
+      socket.terminate();
+    }
+    for (const { id } of defaults) await run('light.delete', { id });
+    await run('group.delete', { group: group.id });
+    await stopBridge();
+    base = await startBridge();
+    assert.deepEqual(await run('light.list'), []);
+  });
   const page = await fetch(base + '/');
   assert.equal(page.headers.get('cache-control'), 'no-store');
   const viewerHTML = await page.text();
@@ -258,7 +314,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
+    'api.describe', 'light.create', 'light.get', 'light.list', 'light.update', 'light.delete',
+    'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
     'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.clear',
     'terrain.get', 'terrain.set', 'terrain.getHeight',
@@ -464,7 +521,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   base = await startBridge();
   assert.deepEqual((await call('scene.list')).result, []);
   const concurrent = await Promise.all([call('scene.create', { type: 'box' }), call('scene.create', { type: 'sphere' })]);
-  assert.deepEqual(concurrent.map(({ result }) => result.id).sort(), ['object-3', 'object-4']);
+  assert.ok(concurrent.every(({ success }) => success));
+  assert.equal(new Set(concurrent.map(({ result }) => result.id)).size, 2);
   assert.equal((await call('scene.list')).result.length, 2);
 
   await t.test('instance batches share assets, synchronize incrementally and restore at scale', async () => {
@@ -630,7 +688,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       await stopBridge();
       await rename(sceneDir, join(checkout, 'scene-backup'));
       base = await startBridge();
-      for (const operation of ['scene.list', 'mesh.list', 'texture.list']) {
+      assert.deepEqual((await call('scene.list')).result.map(({ light }) => light.kind), ['hemisphere', 'directional']);
+      for (const operation of ['mesh.list', 'texture.list']) {
         assert.deepEqual((await call(operation)).result, []);
       }
       assert.deepEqual(await readFile(saved.path), png);
@@ -832,7 +891,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(mesh.getWorldPosition(new Vector3()).toArray(), [3, 3, 0]);
 
     const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
-    assert.equal(manifest.format, 5);
+    assert.equal(manifest.format, 6);
     assert.deepEqual(manifest.objects.find(object => object.id === group.id), group);
     assert.deepEqual(manifest.objects.find(object => object.id === child.id), child);
   });

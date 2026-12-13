@@ -1,8 +1,8 @@
-import { driftBandHeight, passes, passFrames } from './depth.js';
+import { driftBandHeight, habitats, habitatPosition, waterColumn } from './depth.js';
 import * as T from 'three';
 
 // A single opaque water column with slanted sun streaks and edge extinction.
-export function water({mesh, depth, group, zones, maxDepth, drift, bindPosition}) {
+export function water({mesh, depth, group, zones, maxDepth, staticMesh}) {
   const plane = new T.PlaneGeometry(52,44,192,96);
   const p = plane.attributes.position, colors = [];
   for (let i=0; i<p.count; i++) {
@@ -13,7 +13,7 @@ export function water({mesh, depth, group, zones, maxDepth, drift, bindPosition}
     colors.push(a,a,Math.min(1,a+.1));
   }
   plane.setAttribute('color',new T.Float32BufferAttribute(colors,3));
-  const sea = mesh('Pelagic light',new T.Mesh(plane,new T.MeshBasicMaterial()),[0,1.2,-14]);
+  const sea = mesh('Pelagic light',new T.Mesh(plane,new T.MeshBasicMaterial()),waterColumn.position,undefined,waterColumn.scale);
   const habitat = (id, property, points) => depth(id,property,
     points.map(([d,v])=>[d*maxDepth/3000,v]));
   habitat(sea,'color',[[0,'#55fff2'],[20,'#36e6f5'],[50,'#139dd9'],[200,'#074780'],
@@ -21,13 +21,12 @@ export function water({mesh, depth, group, zones, maxDepth, drift, bindPosition}
 
   zones.forEach((ids,zone)=>{
     ids.forEach((child,index)=>{
-      const name=passes[zone].label + (index ? ' pass '+(index+1) : '');
+      const name=habitats[zone].label + (index ? ' pass '+(index+1) : '');
       const id=group(name,[child],[0,1.2,0]);
-      bindPosition(id,passFrames(zone,index));
+      staticMesh(id,habitatPosition(zone,index));
     });
   });
-  // Repeat identical 12 m bands beyond both edges of the viewing cone.
-  // Wrapping the offset then replaces every visible mote with its twin.
+  // Make a tile of three bands for fixed placement down the water column.
   const dust = new T.Group();
   const grain = new T.OctahedronGeometry(1);
   const tint = new T.MeshBasicMaterial({color:0x78abb4});
@@ -40,6 +39,5 @@ export function water({mesh, depth, group, zones, maxDepth, drift, bindPosition}
       dust.add(mote);
     }
   }
-  drift(mesh('Sounding drift',dust,[0,1.2,0]));
-
+  return dust;
 }

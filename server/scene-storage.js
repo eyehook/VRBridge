@@ -2,6 +2,7 @@ import { createHeightfield } from '../client/heightfield.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
+import { lightNeedsDirection, maxLights } from '../client/lighting-schema.js';
 import { behaviorCollections } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +21,18 @@ const recipeSchema = definitions.createScatter.parameters.properties.recipe;
 const rowSchema = definitions.getInstances.response.properties.instances.items;
 const binaryUrl = name => join(instanceDirectory, name);
 
+function withDefaultLights(objects, nextId) {
+  const defaults = [
+    { name: 'Hemisphere', light: { kind: 'hemisphere', skyColor: '#e6efff', groundColor: '#8a7765', intensity: 2 } },
+    { name: 'Directional', light: { kind: 'directional', color: '#ffffff', intensity: 3,
+      direction: [-3, -5, -2].map(value => value / Math.sqrt(38)) } },
+  ];
+  return [...objects, ...defaults.map((data, index) => ({
+    ...data, id: `object-${nextId + index + 1}`, type: 'light', position: [0, 0, 0],
+    scale: [1, 1, 1], rotation: [0, 0, 0, 1], visible: true,
+  }))];
+}
+
 export async function openSceneStorage() {
   let assets = new Map();
   const initial = await load();
@@ -29,18 +42,25 @@ export async function openSceneStorage() {
     try {
       bytes = await readFile(file, 'utf8');
     } catch (error) {
-      if (error.code === 'ENOENT') return { nextId: 0, objects: [], collections: new Map() };
+      if (error.code === 'ENOENT') {
+        const objects = withDefaultLights([], 0);
+        return { nextId: objects.length, objects, collections: new Map() };
+      }
       throw error;
     }
     try {
       const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], paths = [], behaviors = {}, floor = null, floorVisible = true, sky = null, terrain = null } = JSON.parse(bytes);
-      if (format !== 5 || !Number.isSafeInteger(nextId) || nextId < 0 ||
+      if ((format !== 5 && format !== 6) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) || invalid(floor, floorSchema) || typeof floorVisible !== 'boolean' || invalid(sky, skySchema) || invalid(terrain, terrainSelection) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
           objects.some(({ type, geometry }) => geometry && geometryIssue(type, geometry)) ||
           new Set(objects.map(object => object.id)).size !== objects.length ||
           objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
         throw new Error('Invalid saved scene contents.');
+      }
+      const lights = objects.filter(object => object.type === 'light');
+      if (lights.length > maxLights || (format === 5 && lights.length) || lights.some(({ light }) => lightNeedsDirection(light))) {
+        throw new Error('Invalid saved lighting configuration.');
       }
       let particleCapacity = 0;
       for (const { particles } of objects) {
@@ -117,7 +137,10 @@ export async function openSceneStorage() {
           controls.some(({ definition }) => !definition.tracks.length && !definition.playerPosition)) {
         throw new Error('Saved controls must have a binding, and only one may bind the player position.');
       }
-      return { nextId, objects, collections, animations, paths, behaviors, floor, floorVisible, sky, terrain };
+      return {
+        nextId: format === 5 ? nextId + 2 : nextId, objects: format === 5 ? withDefaultLights(objects, nextId) : objects,
+        collections, animations, paths, behaviors, floor, floorVisible, sky, terrain,
+      };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
@@ -151,7 +174,7 @@ export async function openSceneStorage() {
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 5, objects, nextId, instanceAssets, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 6, objects, nextId, instanceAssets, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

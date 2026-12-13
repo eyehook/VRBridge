@@ -75,13 +75,6 @@ const terrain = createTerrain(scene, () => {
 });
 const spatialMark = createSpatialMark(registry, scene, rig, terrain);
 
-scene.add(new THREE.HemisphereLight('#e6efff', '#8a7765', 2));
-for (const [position, intensity] of [[[3, 5, 2], 3], [[-3, 4, -5], 1.5]]) {
-  const light = new THREE.DirectionalLight('#ffffff', intensity);
-  light.position.fromArray(position);
-  scene.add(light);
-}
-
 const settings = readSettings();
 const profiler = createFrameProfiler();
 registry.registerDefinition(profileOperation, () => profiler.snapshot());

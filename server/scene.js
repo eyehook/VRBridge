@@ -20,6 +20,7 @@ import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshBounds, readMeshMetadata } from './meshes.js';
 import { readTextureMetadata } from './textures.js';
 import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.js';
+import { lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
 
 export async function openScene(limits, transport) {
   const { initial, save } = await openSceneStorage();
@@ -73,6 +74,15 @@ function prepare(changes, previous) {
   }
   if (Array.isArray(position)) data.position = position;
   return data;
+}
+
+function normalizeLight(light) {
+  if (light.kind !== 'directional') return light;
+  if (lightNeedsDirection(light)) {
+    throw new OperationError('INVALID_PARAMETERS', 'A directional light needs a nonzero direction.');
+  }
+  const length = Math.hypot(...light.direction);
+  return { ...light, direction: light.direction.map(value => value / length) };
 }
 
 function removeOrphanedBehaviors(behaviors, objects, tracks) {
@@ -713,21 +723,25 @@ export function createSceneState(limits, {
     return generateScatter(recipe, count, field, frame);
   }
 
-  async function create({ type, geometry, meshId, instances, recipe, particles, ...changes }, signal) {
+  async function create({ type, geometry, meshId, instances, recipe, particles, light, ...changes }, signal) {
     const size = { ...geometryDefaults[type], ...geometry };
     const issue = geometryIssue(type, size);
     if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     if (objects.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
+    if (light && [...objects.values()].filter(object => object.type === 'light').length >= maxLights) {
+      throw new OperationError('OBJECT_LIMIT', `A scene supports up to ${maxLights} lights.`);
+    }
     const counter = nextId + 1;
     const data = prepare(changes, {
       id: `object-${counter}`, type,
-      ...(type === 'particleEmitter' ? { particles: { ...particleDefaults, ...particles } } :
+      ...(type === 'light' ? { light: normalizeLight(light) } :
+        type === 'particleEmitter' ? { particles: { ...particleDefaults, ...particles } } :
         { ...(meshId ? { meshId } : { geometry: size }), material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 } }),
-      position: type === 'instanced' ? [0, 0, 0] : [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
+      position: type === 'instanced' || type === 'light' ? [0, 0, 0] : [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
       visible: true,
     });
     if (data.particles) checkParticles(data);
-    else await validateAssets(data);
+    if (data.material) await validateAssets(data);
     await prepareCreation(data, changes, signal);
     let nextCollections = collections;
     let binary;
@@ -747,6 +761,7 @@ export function createSceneState(limits, {
     return data;
   }
   mutate(definitions.create, create);
+  mutate(definitions.createLight, (params, signal) => create({ ...params, type: 'light' }, signal));
   mutate(definitions.createInstances, ({ instances = [], ...params }, signal) =>
     create({ ...params, type: 'instanced', instances }, signal));
 
@@ -847,7 +862,7 @@ export function createSceneState(limits, {
     return { collection, instances };
   });
 
-  mutate(definitions.update, async ({ id: value, geometry, particles, positionSpace = 'world', ...changes }, signal) => {
+  async function update({ id: value, geometry, particles, light, positionSpace = 'world', ...changes }, signal) {
     const previous = reference(value);
     const { id } = previous;
     if (previous.type === 'group' && (geometry || changes.meshId || changes.material || changes.name !== undefined) ||
@@ -864,10 +879,17 @@ export function createSceneState(limits, {
     if (changes.meshId && !previous.meshId) {
       throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
     }
-    if ((particles && !previous.particles) || (previous.particles && (geometry || changes.material))) {
+    if ((particles && !previous.particles) || (!previous.material && (geometry || changes.material))) {
       throw new OperationError('INVALID_PARAMETERS', 'Particle configuration requires an emitter. Geometry and materials require a mesh.');
     }
     const data = prepare(changes, previous);
+    if (light) {
+      const issue = invalid(light, lightPatch(previous.light.kind), 'params.light');
+      if (issue || !Object.keys(light).length) {
+        throw new OperationError('INVALID_PARAMETERS', issue ?? 'Supply a nonempty light patch.');
+      }
+      data.light = normalizeLight({ ...previous.light, ...light });
+    }
     if (particles) {
       data.particles = { ...previous.particles, ...particles };
       checkParticles(data);
@@ -882,7 +904,7 @@ export function createSceneState(limits, {
       const issue = geometryIssue(previous.type, data.geometry);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     }
-    if (data.type !== 'group' && !data.particles) await validateAssets(data, previous);
+    if (data.material) await validateAssets(data, previous);
     if (changes.position && positionSpace === 'world') {
       const context = await placementContext(changes.position, data.parent, signal);
       if (!Array.isArray(changes.position)) data.position = await resolve(changes.position, signal, context);
@@ -911,7 +933,19 @@ export function createSceneState(limits, {
     await commit(next, nextId, { type: 'scene.upsert', object: data,
       ...(behaviorProperties.visible || behaviorProperties.emission ? { behaviorProperties } : {}) }, signal);
     return data;
+  }
+  mutate(definitions.update, update);
+  function requireLight(id) {
+    const entity = lookup(id);
+    if (!entity.light) throw new OperationError('INVALID_PARAMETERS', 'The ID must identify a light.');
+    return entity;
+  }
+  mutate(definitions.updateLight, (params, signal) => {
+    requireLight(params.id);
+    return update(params, signal);
   });
+  registry.registerDefinition(definitions.getLight, ({ id }) => requireLight(id));
+  registry.registerDefinition(definitions.listLights, () => [...objects.values()].filter(object => object.light));
 
   registry.registerDefinition(definitions.get, ({ id }) => reference(id));
   registry.registerDefinition(definitions.list, () => [...objects.values()]);
@@ -922,11 +956,12 @@ export function createSceneState(limits, {
       if (parentId) childCounts.set(parentId, (childCounts.get(parentId) ?? 0) + 1);
     }
     const entities = [];
-    for (const { id, type, name, label, parent, instanceCount, generator } of objects.values()) {
-      if (parent?.kind === 'group' && type !== 'group' && type !== 'instanced') continue;
+    for (const { id, type, name, label, parent, instanceCount, generator, light } of objects.values()) {
+      if (parent?.kind === 'group' && type !== 'group' && type !== 'instanced' && !light) continue;
       entities.push({
         id, type, ...(name !== undefined ? { name } : {}), ...(parent ? { parent } : {}),
         ...(type === 'group' ? { label, childCount: childCounts.get(id) ?? 0 } : {}),
+        ...(light ? { lightKind: light.kind } : {}),
         ...(type === 'instanced' ? { instanceCount, ...(generator ? { generator } : {}) } : {}),
       });
     }
@@ -949,7 +984,7 @@ export function createSceneState(limits, {
       })),
     };
   });
-  mutate(definitions.delete, async ({ id }, signal) => {
+  async function deleteEntity({ id }, signal) {
     if (lookup(id).type === 'group') {
       throw new OperationError('INVALID_PARAMETERS', 'Use group.ungroup to keep the children or group.delete to delete the subtree.');
     }
@@ -961,6 +996,11 @@ export function createSceneState(limits, {
     for (const track of tracksFor(id)) nextTracks.delete(track.id);
     await commit(next, nextId, { type: 'scene.delete', id }, signal, nextCollections, undefined, nextTracks);
     return { id, deleted: true };
+  }
+  mutate(definitions.delete, deleteEntity);
+  mutate(definitions.deleteLight, (params, signal) => {
+    requireLight(params.id);
+    return deleteEntity(params, signal);
   });
   registry.registerDefinition(definitions.getFloor, () => ({ floor }));
   mutate(definitions.setFloor, async ({ floor: appearance }, signal) => {

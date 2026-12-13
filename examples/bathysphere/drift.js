@@ -1,6 +1,6 @@
 import { Group, Mesh, MeshBasicMaterial, OctahedronGeometry } from 'three';
 import { bake } from './bake.js';
-import { driftBandHeight, driftFrames } from './depth.js';
+import { driftBandHeight } from './depth.js';
 
 export function driftLayers() {
   const grain = new OctahedronGeometry(1);
@@ -27,8 +27,4 @@ export function driftLayers() {
     }
     return { name, position: center, material: { opacity, roughness: 1 }, bytes: bake(root) };
   });
-}
-
-export function driftTrack(targetId) {
-  return { targetId, property: 'position', loop: 'once', keyframes: driftFrames() };
 }

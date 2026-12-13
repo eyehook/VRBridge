@@ -57,6 +57,26 @@ Call `scene.summary` without parameters for an overview of the saved scene, avai
 
 Call `diagnostics.sceneLoad` without parameters for the connected viewer’s load report after queued scene updates. Each object and configured environment component reports its status and any asset IDs and failure reasons. `loaded` describes successful loading regardless of visibility. `fallback` indicates the viewer substituted an appearance or the flat floor, `unavailable` indicates an object or its placements could not load, and `default` indicates no custom environment setting. A viewer without an applied snapshot returns `available:false` and a reason. A disconnected viewer returns `DISCONNECTED`.
 
+### Lighting
+
+New scenes start with one hemisphere and one directional light. Format 5 scenes receive those same defaults when loaded. Lights are saved managed entities. Use `light.list` to discover IDs, `light.get` to read one light, `light.update` to patch its transform or the fields in its `light` object, and `light.delete` to remove it. A light’s kind is fixed after creation. `scene.clear` removes lights along with other managed entities. An empty light collection stays empty after restart.
+
+Supply a `light` object to `light.create`.
+
+| Kind | Required fields |
+| --- | --- |
+| `hemisphere` | `skyColor`, `groundColor`, and `intensity`. The sky direction is world up. |
+| `directional` | `color`, `intensity`, and a nonzero XYZ `direction` pointing along the rays. The direction follows the light’s evaluated orientation. |
+| `point` | `color`, `intensity`, and a positive `range` in world meters. The light falls off with distance. |
+
+```json
+{"operation":"light.create","params":{"name":"Cabin lamp","position":[0,1.4,-0.5],"light":{"kind":"point","color":"#ffe1b0","intensity":8,"range":4}}}
+```
+
+Add the returned ID to a group through `group.create` or `parent.add`, or supply `parent` at creation. The evaluated transform moves the bulb with its group. Group scale changes its placement and leaves its intensity and range unchanged. A hidden light or hidden ancestor disables its illumination. Position on create is parent-local when parented. `light.update` uses world coordinates by default and accepts `positionSpace:"local"`.
+
+This milestone supports up to eight lights per scene. All three kinds are shadow-free.
+
 ### Validate a planned scene update
 
 Send `scene.validateBatch` with 1 to 64 ordered authoring operations under `params.operations`. The server runs them against a copy of the current scene with the same asset, hierarchy, animation, and capacity checks used by live writes. Successful operations accumulate in the copy, so later steps can depend on earlier ones. The saved scene and viewer stay untouched. The bridge can read tracking during validation when a placement needs it.
@@ -78,7 +98,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover authored scene, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, pressable, and control changes. Use `as` on `scene.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, `trigger.create`, `pressable.create`, and `control.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover authored scene, light, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, pressable, and control changes. Use `as` on `scene.create`, `light.create`, `group.create`, `instances.create`, `scatter.create`, `path.create`, `animation.create`, `volume.create`, `trigger.create`, `pressable.create`, and `control.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 When applying the plan, send its operations individually and replace each alias with the actual ID from the corresponding successful create. A valid result describes the scene and tracking at the time of the dry run. Live operations check the state again when applied.
 
@@ -91,7 +111,7 @@ When applying the plan, send its operations individually and replace each alias 
 | `scene.list` | Returns an array of managed objects with their authored transforms. |
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
 | `scene.delete` | Takes `id`, removes a mesh, instance collection, or emitter from the saved scene, and returns `{id, deleted: true}`. |
-| `scene.clear` | Saves an empty scene and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, lights, and diagnostics remain available. |
+| `scene.clear` | Saves an empty scene, including removal of its lights, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
 
 Object IDs persist across viewer reloads and bridge restarts. Names are optional and can repeat. Objects start at `[0,1.5,-2]` with identity rotation `[0,0,0,1]`, scale `[1,1,1]`, and visibility enabled. Default material is white `#ffffff` with roughness 0.5, metalness 0, and opacity 1. Roughness, metalness, and opacity are between 0 and 1. Set `material.doubleSided` to `true` to render both sides of each triangle without duplicating geometry. Planes, circles, rings, and teapots are double-sided by default. Other objects default to front-face rendering. The same option applies to explicit and procedural instance collections. Primitive geometry uses local shape coordinates. Raw meshes use their authored local coordinates.
 

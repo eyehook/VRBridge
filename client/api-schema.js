@@ -2,6 +2,7 @@ import { terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
 import { object } from './operations.js';
+import { lightDefinition } from './lighting-schema.js';
 
 export const textureIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 export const meshIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -174,11 +175,14 @@ export function sceneOperations(limits) {
   const { name, position: placement, pivot, visible } = transforms;
   const emitterTransforms = { name, position: placement, pivot, visible, rotation, scale };
   const emitter = { type: { enum: ['particleEmitter'] } };
+  const light = object({ ...emitterTransforms, id, type: { enum: ['light'] }, parent: storedParent,
+    position, scale: storedScale, light: lightDefinition }, ['id', 'type', 'position', 'rotation', 'scale', 'visible', 'light']);
   const descriptor = { oneOf: [
     ...Object.keys(geometryDefaults).map(type => describeObject({ type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits, true) })),
     describeObject(mesh),
     describeObject(collection),
     group,
+    light,
     object({ ...emitterTransforms, ...emitter, id, parent: storedParent, position, scale: storedScale, particles: particleDefinition },
       ['id', 'type', 'position', 'rotation', 'scale', 'visible', 'particles']),
   ] };
@@ -215,7 +219,7 @@ export function sceneOperations(limits) {
   const sceneDescriptors = { type: 'array', items: descriptor };
   const summaryEntity = {
     id, type: string, name, parent: storedParent, label, childCount: nonnegativeInteger,
-    instanceCount: count, generator,
+    instanceCount: count, generator, lightKind: { enum: ['hemisphere', 'directional', 'point'] },
   };
   const summaryAnchor = { oneOf: [
     object({ kind: { enum: ['entity'] }, id }, ['kind', 'id']),
@@ -227,6 +231,14 @@ export function sceneOperations(limits) {
     type: string, event: string, hand: string, button: string, volume: id, pressable: id, anchor: summaryAnchor,
   }, ['type']);
   return {
+    createLight: operation('light.create', 'Create a shadow-free light. Position is parent-local when parent is supplied. A directional vector points where the light shines.',
+      object({ ...emitterTransforms, parent, light: lightDefinition }, ['light']), light),
+    getLight: operation('light.get', 'Read a saved light by ID.', byId, light),
+    listLights: operation('light.list', 'List saved lights and their parent relationships.', object(), array(light)),
+    updateLight: operation('light.update', 'Patch a light and its transform by ID. Its kind is fixed. Position is world-space by default.',
+      object({ id, ...emitterTransforms, positionSpace: { enum: ['world', 'local'] },
+        light: { type: 'object', description: 'Nonempty patch of the current light kind’s properties.' } }, ['id']), light),
+    deleteLight: operation('light.delete', 'Delete a light by ID.', byId, object({ id, deleted: boolean }, ['id', 'deleted'])),
     summary: operation('scene.summary', 'Summarize the saved scene hierarchy, collections and behavior links. Nested ordinary entities are available through group.get and scene.get.',
       object(), object({
         source: { enum: ['savedScene'] },
@@ -303,7 +315,7 @@ export function sceneOperations(limits) {
       object(), skyState),
     setSky: operation('scene.setSky', 'Set sky colors or a 2:1 equirectangular texture with optional yaw in degrees. Use null to restore the default.',
       skyState, skyState),
-    clear: operation('scene.clear', 'Remove all managed objects while preserving the application environment.',
+    clear: operation('scene.clear', 'Remove all managed objects, including lights, while preserving sky, floor and terrain.',
     object(), object({ removed: { type: 'integer' } }, ['removed'])),
   };
 }

@@ -24,6 +24,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const errors = new Map();
   const unavailableScatter = new Map();
   const emitters = new Map();
+  const lights = new Map();
+  const lightOrientation = new THREE.Quaternion();
   const environment = new Map();
   let sceneLoaded = false;
   let syncFailure;
@@ -189,6 +191,16 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     }
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
+    for (const [id, entry] of lights) {
+      evaluateEntry(id, now);
+      const { mesh, light, data } = entry;
+      light.visible = entry.visible;
+      if (light.isPointLight) mesh.getWorldPosition(light.position);
+      if (light.isDirectionalLight) {
+        light.position.fromArray(data.light.direction)
+          .applyQuaternion(mesh.getWorldQuaternion(lightOrientation)).negate();
+      }
+    }
     return now;
   }
 
@@ -305,6 +317,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       entry.particles.dispose();
       return;
     }
+    if (entry.light) {
+      lights.delete(id);
+      entry.light.removeFromParent();
+      entry.light.dispose();
+      return;
+    }
     if (entry.data.type === 'group') return;
     if (mesh.isInstancedMesh) mesh.dispose();
     if (geometryAsset) geometryAsset.release();
@@ -315,6 +333,28 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
 
   async function upsert(data, signal) {
     let entry = managed.get(data.id);
+    if (data.light) {
+      const { kind, color, skyColor, groundColor, intensity, range } = data.light;
+      if (!entry) {
+        const light = kind === 'point' ? new THREE.PointLight()
+          : kind === 'directional' ? new THREE.DirectionalLight() : new THREE.HemisphereLight();
+        entry = { mesh: new THREE.Group(), light };
+        managed.set(data.id, entry);
+        lights.set(data.id, entry);
+        light.visible = false;
+        scene.add(light);
+      }
+      entry.data = data;
+      entry.mesh.name = data.name ?? '';
+      entry.mesh.visible = data.visible;
+      entry.light.color.set(color ?? skyColor);
+      entry.light.intensity = intensity;
+      if (kind === 'hemisphere') entry.light.groundColor.set(groundColor);
+      if (kind === 'point') entry.light.distance = range;
+      applyTransform(entry.mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
+      errors.delete(data.id);
+      return;
+    }
     if (data.type === 'particleEmitter') {
       if (!entry?.particles) {
         if (entry) remove(data.id);

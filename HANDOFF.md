@@ -1,21 +1,23 @@
 # VRBridge handoff
 
-Last updated December 12, 2026. Branch `main`. Version `0.2.50`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.53`.
 
 ## Changes in this push
 
-- Amended Article 4 to allow a browser joining a running single-viewer bridge to inherit temporary playback timing and emitter controls.
-- Added startup warnings and viewer fallbacks for unavailable mesh, texture, and terrain assets. Recovery preserves saved references and terrain-dependent scatter recipes.
-- Added `scene.summary` for saved hierarchy and behavior links, and `diagnostics.sceneLoad` for viewer load results and fallbacks.
-- Updated the Bathysphere builder so all three mote layers rise on descent, fall on ascent, and hold with depth. The local saved scene was updated through the public API. It lives in the Git-ignored scene store.
-- Added the optional bounded-control `playerPosition` binding for reversible rig movement between world positions. The Bathysphere still uses moving ocean layers for its dive.
+- Added saved, shadow-free hemisphere, directional, and point lights with `light.create`, `light.get`, `light.list`, `light.update`, and `light.delete`. Lights support grouping and parenting. New scenes start with one hemisphere light and one directional light.
+- The bridge writes manifest format 6 and gives format 5 scenes the new default lighting when loaded.
+- Reworked the Bathysphere builder to move the player rig and cabin through fixed habitats and mote bands. The gauge and water color still follow depth, and swimmers retain their local animations. The builder includes blue undersea fill and amber cabin lamps.
+- Removed the Bathysphere API feedback document and its README link.
+- Applied the moving-cabin conversion and lighting to the local saved Bathysphere through the public API. The slow mote sway, cyan rise, and floor-aligned control panel were subsequent edits to the Git-ignored saved scene.
 
 ## Verification
 
-- All 63 automated tests passed, including degraded scene startup and asset recovery, API discovery, viewer diagnostics, and reversal with pressables on a moving rig.
-- Verified all three mote bindings in the local saved Bathysphere and in a fresh desktop rebuild. Git whitespace checks passed.
+- All 64 automated tests passed, including light grouping, viewer updates, and restart persistence.
+- Verified the moving cabin, depth bindings, and stationary mote bands in the saved scene and a fresh rebuild. Verified the live mote animations and panel height through the API, and the user confirmed both visually. Git whitespace checks passed.
 
 ## Remaining work
+
+- On Quest 3, compare frame timings and estimated missed frames from the same viewpoint with the two default lights, then with several overlapping point lights and a moving grouped lamp. Measure the eight-light ceiling with representative geometry before tuning the scene limit.
 
 - On Quest 3, verify a player-bound control with cabin-mounted pressables through descent, reversal, hold, tracking loss, and Admin transitions. Confirm headset and controller offsets stay aligned with the cabin.
 

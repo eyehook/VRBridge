@@ -130,7 +130,10 @@ export async function groupBounds(roots, objects, collections, matrixFor, meshBo
     }
     const matrix = matrixFor(entity);
     let local;
-    if (entity.particles) {
+    if (entity.light) {
+      bounds.expandByPoint(position.setFromMatrixPosition(matrix));
+      continue;
+    } else if (entity.particles) {
       const shape = entity.particles.spawnShape;
       const half = position.set(shape.radius ?? (shape.width ?? 0) / 2,
         (shape.height ?? 0) / 2, shape.radius ?? (shape.depth ?? 0) / 2);
