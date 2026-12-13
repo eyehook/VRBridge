@@ -198,3 +198,86 @@ test('indexed spatial targets report ordered matches and exits outside the query
   const reply = await registry.dispatch({ requestId: 'test', operation: 'trigger.invoke', params: { id: 'enter' } });
   assert.equal(reply.error.code, 'INVALID_PARAMETERS');
 });
+
+test('random expressions keep independent saved streams and restart for manual actions', async () => {
+  const registry = createRegistry();
+  const runtime = createBehaviorRuntime(new Scene(), () => null, () => {});
+  runtime.register(registry);
+  const key = 'roll';
+  const state = [{ id: key, generation: 'roll-generation', definition: { initial: 0 } }];
+  const sample = { type: 'state.set', key, operand: { ref: 'random', seed: 0 } };
+  const trigger = (id, actions) => ({ id, definition: { source: { type: 'manual' }, actions } });
+  const definitions = { state, trigger: [
+    trigger('a', [sample, { type: 'timer.create', target: 'random-timer', delay: { ref: 'random' } }]),
+    trigger('b', [sample]),
+  ] };
+  runtime.sync(definitions);
+  const call = (operation, params) => registry.dispatch({ requestId: 'random', operation, params });
+  async function run(operation, params) {
+    const response = await call(operation, params);
+    assert.equal(response.success, true, JSON.stringify(response.error));
+    return response.result;
+  }
+  const invoke = id => run('trigger.invoke', { id });
+  const inspect = id => run('trigger.inspect', { id });
+  const read = async () => (await run('state.inspect', { key })).value;
+  const first = 0.26642920868471265;
+  const second = 0.0003297457005828619;
+  const unsampled = (await inspect('a')).random;
+  assert.deepEqual(unsampled[0], { index: 0, path: '/operand', seed: 0, draws: 0, last: null });
+  assert.ok(Number.isInteger(unsampled[1].seed));
+  await invoke('a');
+  assert.equal(await read(), first);
+  runtime.sync(structuredClone(definitions));
+  await invoke('a');
+  assert.equal(await read(), second);
+  assert.equal((await inspect('a')).random[1].seed, unsampled[1].seed);
+  assert.equal((await inspect('a')).random[1].draws, 2);
+  await invoke('b');
+  assert.equal(await read(), first);
+  await run('trigger.rearm', { id: 'a' });
+  assert.equal((await inspect('a')).random[0].draws, 2);
+
+  const invalid = { ...sample, operand: { ref: 'random', range: [10, 2] } };
+  const rejected = await call('action.executeBatch', { actions: [
+    { ...sample, operand: { literal: 9 } }, invalid,
+  ] });
+  assert.equal(rejected.error.code, 'INVALID_PARAMETERS');
+  assert.equal(await read(), first);
+
+  for (let i = 0; i < 2; i++) {
+    const result = await run('action.execute', sample);
+    assert.equal(result.random[0].last, first);
+  }
+  runtime.sync(definitions, true);
+  await invoke('a');
+  assert.equal(await read(), first);
+});
+
+test('spatial queries test actual shapes and report unavailable anchors', async () => {
+  const registry = createRegistry();
+  const wall = new Matrix4().makeRotationZ(Math.PI / 4);
+  const runtime = createBehaviorRuntime(new Scene(), ({ id }) => id === 'wall' ? wall : null, () => {});
+  runtime.register(registry);
+  const wallAnchor = { kind: 'entity', id: 'wall' };
+  const headset = { kind: 'reference', reference: 'headset' };
+  runtime.sync({ volume: [
+    { id: 'wall-volume', definition: {
+      anchor: wallAnchor, shape: { type: 'box', dimensions: [4, 0.2, 1] }, querySets: ['solid'],
+    } },
+    { id: 'tracked-volume', definition: {
+      anchor: headset, shape: { type: 'sphere', radius: 1 }, querySets: ['solid'],
+    } },
+  ] });
+  async function query(position) {
+    const reply = await registry.dispatch({ requestId: 'shapes', operation: 'spatial.query',
+      params: { set: 'solid', position, shape: { type: 'sphere', radius: 0.2 } } });
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const miss = await query([1, -1, 0]);
+  assert.equal(miss.tested, 1);
+  assert.deepEqual(miss.matches, []);
+  assert.deepEqual(miss.unavailable, [{ id: 'tracked-volume', anchor: headset }]);
+  assert.deepEqual((await query([1, 1, 0])).matches, [{ id: 'wall-volume', anchor: wallAnchor }]);
+});

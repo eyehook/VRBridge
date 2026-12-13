@@ -262,7 +262,7 @@ export function sceneOperations(limits) {
         objectCount: nonnegativeInteger,
         entities: array(object(summaryEntity, ['id', 'type'])),
         motions: behaviorLink({ target: id }),
-        volumes: behaviorLink({ anchor: summaryAnchor }),
+        volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
           type: string, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),

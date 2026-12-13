@@ -1,3 +1,4 @@
+import { randomNumber } from './random-expression.js';
 import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
 import { object } from './operations.js';
 import { pathMotion, thumbstickAxis, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
@@ -18,11 +19,11 @@ const timerSchedule = {
 };
 const anchor = choices(tagged('kind', 'entity', { id }), tagged('kind', 'reference', { reference: { enum: parentReferences } }));
 const target = object({ anchor, dimensions: tuple(3, positive), offset: tuple(3) }, ['anchor']);
-const shape = choices(
+const queryShape = choices(
   tagged('type', 'sphere', { radius: positive }),
   tagged('type', 'box', { dimensions: tuple(3, positive) }),
-  tagged('type', 'cone', { length: positive, halfAngle: { type: 'number', minimum: 0.001, maximum: 89.9 } }),
 );
+const cone = tagged('type', 'cone', { length: positive, halfAngle: { type: 'number', minimum: 0.001, maximum: 89.9 } });
 const spatialFields = { event: { enum: ['enter', 'exit'] }, volume: id };
 const collisionTarget = choices(
   object({ anchor, dimensions: tuple(3, positive), offset: tuple(3) }, ['anchor', 'dimensions']),
@@ -69,10 +70,10 @@ export function contactValue(mapping, match) {
 
 export const actionSchema = choices(
   ...stateActions,
-  tagged('type', 'motion.setVelocity', { target: id, velocity }),
-  tagged('type', 'motion.scaleVelocity', { target: id, factor }),
+  tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
+  tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
   ...['motion.stop', 'motion.reset'].map(type => tagged('type', type, { target: id })),
-  { ...tagged('type', 'player.teleport', { position: worldPosition }),
+  { ...tagged('type', 'player.teleport', { position: { ...worldPosition, items: randomNumber(worldPosition.items) } }),
     description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
   { ...tagged('type', 'player.followPath', { path: worldPath, motion: pathMotion }),
     description: 'Move the player rig through an inline world path once using the given motion profile.' },
@@ -80,8 +81,8 @@ export const actionSchema = choices(
     description: 'End an active ride at the current position.' },
   ...['animation.play', 'animation.pause', 'animation.resume', 'particles.play', 'particles.pause',
     'particles.resume', 'particles.reset'].map(type => tagged('type', type, { target: id })),
-  tagged('type', 'animation.seek', { target: id, time }),
-  tagged('type', 'timer.create', { target: id, ...timerSchedule }, ['interval']),
+  tagged('type', 'animation.seek', { target: id, time: randomNumber(time) }),
+  tagged('type', 'timer.create', { target: id, delay: randomNumber(timerSchedule.delay), interval: randomNumber(timerSchedule.interval) }, ['interval']),
   tagged('type', 'timer.start', { target: id, scope: timerScope }, ['scope']),
   tagged('type', 'timer.stop', { target: id, scope: timerScope }, ['scope']),
   tagged('type', 'timer.delete', { target: id }),
@@ -89,7 +90,10 @@ export const actionSchema = choices(
     tagged('type', type, { target: id, value: boolean })),
 );
 
-const volume = object({ anchor, shape, debug: boolean }, ['anchor', 'shape']);
+const volume = choices(
+  object({ anchor, shape: queryShape, debug: boolean, querySets: list(id, 32) }, ['anchor', 'shape']),
+  object({ anchor, shape: cone, debug: boolean }, ['anchor', 'shape']),
+);
 const description = (schema, text) => ({ ...schema, description: text });
 const enabled = description(boolean, 'Defaults to true.');
 const pressable = object({
@@ -186,11 +190,25 @@ const controlState = object({
     pressable: id, ...contactTiming, actionMs: time, firstChangedFrameMs: nullableTime,
   }, ['pressable', 'contactMs', 'activationMs', 'actionMs', 'firstChangedFrameMs'])] },
 }, ['id', 'value', 'rate', 'fraction', 'timing']);
+const randomSamples = { type: 'array', items: object({
+  index: { type: 'integer', minimum: 0 }, path: { type: 'string' },
+  seed: { type: 'integer', minimum: 0, maximum: 0xffffffff },
+  draws: { type: 'integer', minimum: 0 }, last: choices({ type: 'number' }, { type: 'null' }),
+}, ['index', 'path', 'seed', 'draws', 'last']) };
 const batchResult = object({
+  random: randomSamples,
   completed: { type: 'integer', minimum: 0 }, actionMs: time,
   error: object({ index: { type: 'integer', minimum: 0 }, message: { type: 'string' } }, ['index', 'message']),
 }, ['completed', 'actionMs']);
+const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
+const count = { type: 'integer', minimum: 0 };
 export const behaviorLiveOperations = {
+  spatialQuery: operation('spatial.query', 'Find saved query volumes overlapping a world-space box or sphere in the viewer.',
+    object({ set: id, position: worldPosition, shape: queryShape }, ['set', 'position', 'shape']),
+    object({
+      source: { enum: ['runtime'] }, matches: queryResultRows, unavailable: queryResultRows,
+      indeterminate: queryResultRows, members: count, boundsUpdated: count, tested: count,
+    }, ['source', 'matches', 'unavailable', 'indeterminate', 'members', 'boundsUpdated', 'tested'])),
   ...stateLiveOperations,
   inspectMotion: operation('motion.inspect', 'Read viewer offset, velocity, last contact and step limits.', byId, motionState),
   inspectTimer: operation('timer.inspect', 'Read a viewer timer’s countdown and expiration count. Scope defaults to saved.',
@@ -206,10 +224,10 @@ export const behaviorLiveOperations = {
     object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
   invoke: operation('trigger.invoke', 'Fire an enabled trigger in the viewer, subject to one-shot and cooldown rules.', byId, runtime),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, runtime),
-  inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement and last action outcomes.', byId, runtime),
+  inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, { ...runtime, properties: { random: randomSamples } }),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,
     object({ id, timing: object(contactTiming, ['contactMs', 'activationMs']), enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
       lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },
     ['id', 'enabled', 'contact', 'activated', 'depression', 'lastCancellation'])),
-  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, runtime),
+  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, object({ applied: boolean, random: randomSamples }, ['applied'])),
 };

@@ -1,3 +1,4 @@
+import { randomExpression } from './random-expression.js';
 import { object, OperationError } from './operations.js';
 
 export const stateKey = { type: 'string', minLength: 1, maxLength: 128 };
@@ -45,12 +46,14 @@ const operandSchema = { oneOf: [
   object({ literal: stateValue }, ['literal']),
   object({ state: stateKey }, ['state']),
 ] };
+const numericOperandSchema = { oneOf: [...operandSchema.oneOf, randomExpression()] };
 const action = (name, fields = {}) =>
   object({ type: { enum: [`state.${name}`] }, ...fields }, ['type', ...Object.keys(fields)]);
 export const stateActions = [
-  ...Object.keys(binary).map(name => action(name, { key: stateKey, operand: operandSchema })),
+  ...Object.keys(binary).map(name => action(name, { key: stateKey,
+    operand: [null, 'number'].includes(binary[name][0]) ? numericOperandSchema : operandSchema })),
   action('reset', { key: stateKey }), action('resetAll'), action('toggle', { key: stateKey }),
-  action('clamp', { key: stateKey, min: operandSchema, max: operandSchema }),
+  action('clamp', { key: stateKey, min: numericOperandSchema, max: numericOperandSchema }),
 ];
 export const isStateAction = type => type.startsWith('state.');
 
@@ -77,8 +80,8 @@ function invalidAction(action, reason) {
 }
 
 function resolveOperand(action, operand, type, read, validating) {
-  if (validating && operand.ref === 'normalizedContact') {
-    if (type !== 'number') invalidAction(action, 'contact mappings require a numeric target.');
+  if (validating && (operand.ref === 'normalizedContact' || operand.ref === 'random')) {
+    if (type !== 'number') invalidAction(action, operand.ref === 'random' ? 'random expressions require a numeric target.' : 'contact mappings require a numeric target.');
     return undefined;
   }
   const result = operand.state === undefined ? operand.literal : read(operand.state);

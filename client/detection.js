@@ -114,8 +114,8 @@ export function createSpatialTest() {
     return best <= tolerance ** 2;
   }
 
-  return function overlaps(shape, volume, target, { dimensions, offset, capsule }) {
-    if (!dimensions && !capsule) {
+  return function overlaps(shape, volume, target, { dimensions, offset, capsule, targetShape }) {
+    if (!dimensions && !capsule && !targetShape) {
       point.setFromMatrixPosition(target);
       if (offset) point.fromArray(offset).applyMatrix4(target);
       point.applyMatrix4(inverse.copy(volume).invert());
@@ -132,7 +132,7 @@ export function createSpatialTest() {
       while (simplex.includes(scratch[index])) index++;
       const vertex = scratch[index];
       support(shape, volume, direction, vertex);
-      support(capsule ?? box, target, direction.negate(), other, offset);
+      support(targetShape ?? capsule ?? box, target, direction.negate(), other, offset);
       direction.negate();
       vertex.sub(other);
       if (vertex.dot(direction) < -tolerance) return false;
@@ -162,6 +162,17 @@ function setWorldBounds(bounds, matrix, x, y, z, offset, center) {
     bounds.translate(center.set(e[0] * ox + e[4] * oy + e[8] * oz,
       e[1] * ox + e[5] * oy + e[9] * oz, e[2] * ox + e[6] * oy + e[10] * oz));
   }
+}
+
+export function setVolumeBounds(bounds, matrix, shape, { padded = false } = {}) {
+  if (shape.type === 'box') {
+    const [x, y, z] = shape.dimensions;
+    setWorldBounds(bounds, matrix, x / 2, y / 2, z / 2);
+  } else {
+    const radius = shape.type === 'sphere' ? shape.radius : radiusAtBase(shape);
+    setWorldBounds(bounds, matrix, radius, radius, shape.type === 'sphere' ? radius : shape.length);
+  }
+  return padded ? bounds.expandByScalar(tolerance) : bounds;
 }
 
 function buildIndex(rows) {
@@ -216,15 +227,7 @@ export function createSpatialTargets(targets) {
       if (indexed && frame) {
         if (!index) index = buildIndex([...rows]);
         else refit(index);
-        if (shape.type === 'box') {
-          const [x, y, z] = shape.dimensions;
-          setWorldBounds(query, frame, x / 2, y / 2, z / 2);
-        } else {
-          const radius = shape.type === 'sphere' ? shape.radius : radiusAtBase(shape);
-          const depth = shape.type === 'sphere' ? radius : shape.length;
-          setWorldBounds(query, frame, radius, radius, depth);
-        }
-        markCandidates(index, query.expandByScalar(tolerance));
+        markCandidates(index, setVolumeBounds(query, frame, shape, { padded: true }));
       }
       let aggregate = null;
       for (const row of rows) {

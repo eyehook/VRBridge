@@ -1,3 +1,5 @@
+import { createSpatialQueries } from './spatial-query.js';
+import { createRandomAction, validateRandomAction } from './random-expression.js';
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
 import { createMotions } from './motion.js';
 import { contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesMatchedTarget } from './behavior-schema.js';
@@ -9,9 +11,14 @@ const pressableEvents = ['cancel', 'release', 'contact', 'press'];
 const buttons = ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'];
 const unknown = id => new OperationError('OBJECT_NOT_FOUND', `No runtime target has ID ${id}.`);
 
+const randomActions = actions => actions.map(action => createRandomAction(action, isStateAction(action.type)));
+const inspectRandom = streams => streams.flatMap((stream, index) =>
+  stream?.inspect().map(sample => ({ index, ...sample })) ?? []);
+
 export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000) {
   const motions = createMotions(resolve);
   const overlap = createSpatialTest();
+  const queries = createSpatialQueries(resolve, overlap);
   let triggers = new Map();
   let volumes = new Map();
   const pending = [];
@@ -54,6 +61,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     }
     const priorVolumes = volumes;
     volumes = nextVolumes;
+    queries.sync(volumes);
 
     const nextTriggers = new Map();
     for (const { id, definition } of definitions.trigger ?? []) {
@@ -64,7 +72,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
         if (priorVolumes.get(volume) !== volumes.get(volume)) resetOverlap(previous);
         nextTriggers.set(id, previous);
       } else {
-        const trigger = { id, definition, signature, enabled: definition.enabled ?? true,
+        const trigger = { id, definition, signature, random: randomActions(definition.actions), enabled: definition.enabled ?? true,
           consumed: !reset && previous?.consumed ? true : false, overlap: null,
           spatial: definition.source.type === 'spatial' ? createSpatialTargets(spatialTargets(definition.source)) : null,
           nextTime: reset ? 0 : previous?.nextTime ?? 0, last: reset ? null : previous?.last ?? null };
@@ -117,11 +125,12 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     apply(action, batchTime);
   }
 
-  function executeBatch(actions, match) {
+  function executeBatch(actions, match, streams) {
     const last = { completed: 0, actionMs: performance.now() };
     const time = now();
-    for (const action of actions) {
+    for (const [index, definition] of actions.entries()) {
       try {
+        const action = streams[index]?.resolve() ?? definition;
         const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
         execute(resolved, last.actionMs, time, match);
         last.completed++;
@@ -137,7 +146,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     if (!trigger.enabled || trigger.consumed || time < trigger.nextTime) return { fired: false };
     trigger.nextTime = time + (trigger.definition.cooldown ?? 0);
     trigger.consumed = trigger.definition.once ?? false;
-    const last = { fired: true, ...executeBatch(trigger.definition.actions, match) };
+    const last = { fired: true, ...executeBatch(trigger.definition.actions, match, trigger.random) };
     if (match) last.match = match;
     trigger.last = last;
     return last;
@@ -227,7 +236,14 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
     motions.register(registry);
-    registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => executeBatch(actions));
+    registry.registerDefinition(behaviorLiveOperations.spatialQuery, queries.query);
+    registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => {
+      actions.forEach(validateRandomAction);
+      const streams = randomActions(actions);
+      const result = executeBatch(actions, undefined, streams);
+      const random = inspectRandom(streams);
+      return random.length ? { ...result, random } : result;
+    });
     registry.registerDefinition(behaviorLiveOperations.inspectState, state.inspect);
     registry.registerDefinition(behaviorLiveOperations.inspectAllState, state.inspectAll);
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
@@ -247,12 +263,17 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       return { id, consumed: false };
     });
     registry.registerDefinition(inspect, ({ id }) => {
-      const { enabled, consumed, overlap, last, nextTime } = get(id);
-      return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()) };
+      const { enabled, consumed, overlap, last, nextTime, random: streams } = get(id);
+      const random = inspectRandom(streams);
+      return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
+        ...(random.length ? { random } : {}) };
     });
     registry.registerDefinition(action, definition => {
-      execute(definition, undefined, now());
-      return { applied: true };
+      validateRandomAction(definition);
+      const streams = randomActions([definition]);
+      execute(streams[0]?.resolve() ?? definition, undefined, now());
+      const random = inspectRandom(streams);
+      return random.length ? { applied: true, random } : { applied: true };
     });
   }
 

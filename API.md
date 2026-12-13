@@ -255,6 +255,8 @@ Use `volume.create` with an anchor and a shape. The following example attaches a
 
 The cone starts at the anchor origin and extends along local negative Z. Its half-angle uses degrees. A sphere uses `radius`. A box uses `dimensions` in local X, Y, Z order. Sphere and box volumes are centered on the anchor. Debug outlines default to hidden. Use an empty group as an independently positioned, parented, or animated anchor. A volume can also anchor directly to `{"kind":"reference","reference":"headset"}`. Supported references are `player`, `headset`, `leftController`, and `rightController`.
 
+Box and sphere volumes can also join named sets for [spatial queries](#spatial-queries).
+
 Use the returned volume ID in a spatial trigger.
 
 ```json
@@ -358,6 +360,42 @@ A ride starts immediately at the first position sampled by the motion profile, m
 ```
 
 One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. With terrain loaded, thumbstick walking resumes terrain following once the player is within bounds. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
+
+### Spatial queries
+
+Give a saved box or sphere volume up to 32 set names in `querySets` when creating or replacing its definition. Set names are case-sensitive. The same volume can belong to several sets and appears once per query. For example:
+
+```json
+{"operation":"volume.create","params":{"anchor":{"kind":"entity","id":"door-1"},"shape":{"type":"box","dimensions":[1.2,2.1,0.15]},"querySets":["solid","occluders"]}}
+```
+
+Call `spatial.query` with a set name, a world-space center in meters, and an axis-aligned box or sphere:
+
+```json
+{"operation":"spatial.query","params":{"set":"solid","position":[0,1,-4],"shape":{"type":"sphere","radius":0.5}}}
+```
+
+The viewer checks registered volumes at their current evaluated world transforms, including animation and parenting. It filters candidates by cached bounds, then checks overlap against the transformed shapes. Membership is independent of rendering visibility. An unknown or empty set returns empty results.
+
+- `matches` contains overlapping volumes in saved volume order. Each row has the volume `id` and its `anchor`.
+- `unavailable` contains volumes without a current anchor pose. `indeterminate` contains candidates whose overlap test did not converge. Both use the same row format as `matches`.
+- `members` is the number of volumes in the set. `boundsUpdated` counts bounds refreshed during the call, and `tested` counts candidates tested against the query shape.
+
+`scene.summary` reports saved membership on volume entries. `spatial.query` reports runtime results and requires a connected viewer when called through the bridge. The query runs entirely in the viewer and uses the same local definitions and transforms after a bridge disconnect.
+
+### Random numeric expressions
+
+Use `{"ref":"random"}` in a supported numeric action field to draw a number in the viewer when the action runs. For example, a trigger can assign a new value to a declared numeric state key:
+
+```json
+{"type":"state.set","key":"roll","operand":{"ref":"random","range":[0,10],"seed":42}}
+```
+
+`range` defaults to `[0,1]`. Sampling is uniform from the lower endpoint inclusive to the upper endpoint exclusive. Endpoints must be finite, strictly increasing and within the limits of the receiving field. Supply a range explicitly if the field cannot accept the default range. Supported fields are numeric state operands and clamp bounds, `timer.create` delay and interval, `animation.seek` time, `player.teleport` position components, `motion.setVelocity` components and `motion.scaleVelocity` factor. Action-specific checks still apply to sampled values. For example, a sampled zero divisor fails the action.
+
+Each expression occurrence owns an independent sequence. Set an optional unsigned 32-bit `seed` to reproduce that sequence across fresh loads. The viewer chooses the seed when omitted. A reconnect or trigger rearm preserves the runtime sequence. A fresh scene load or replacement of a trigger definition starts its sequences again. An action draws once per occurrence when reached, even if applying the sampled value subsequently fails. To reuse one draw, store it in numeric state and read that key from subsequent actions.
+
+`trigger.inspect` reports a `random` array for triggers with random expressions. Each row has a zero-based action `index`, a JSON Pointer `path` within that action, the effective `seed`, the number of `draws` and the `last` sample (null before the first draw). `action.execute` and `action.executeBatch` accept the same expressions and return the same diagnostics for the request. These calls start fresh sequences each time. Saved triggers continue drawing locally if the bridge disconnects.
 
 ## Scene state
 

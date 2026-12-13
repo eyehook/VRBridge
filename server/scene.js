@@ -1,3 +1,4 @@
+import { validateRandomAction } from '../client/random-expression.js';
 import { defaultLocomotion } from '../client/api-schema.js';
 import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, stateLiveOperations, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
@@ -635,6 +636,7 @@ export function createSceneState(limits, {
           throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown source animation.');
         }
         for (const action of actions) {
+          validateRandomAction(action);
           if (usesMatchedTarget(action)) continue;
           if (isPlayerAction(action.type)) validatePlayerAction(action);
           else if (isStateAction(action.type)) validateStateAction(action, behaviors.state);
@@ -688,11 +690,15 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
-      if (definition === behaviorLiveOperations.execute) validatePlayerAction(params);
-      if (definition === behaviorLiveOperations.batch) params.actions.forEach(action => validatePlayerAction(action));
+      const actions = definition === behaviorLiveOperations.execute ? [params]
+        : definition === behaviorLiveOperations.batch ? params.actions : [];
+      for (const action of actions) {
+        validateRandomAction(action);
+        validatePlayerAction(action);
+      }
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
-      if ((definition === behaviorLiveOperations.inspectMotion || definition === stateLiveOperations.inspectState || definition === stateLiveOperations.inspectAllState) &&
+      if ((definition === behaviorLiveOperations.spatialQuery || definition === behaviorLiveOperations.inspectMotion || definition === stateLiveOperations.inspectState || definition === stateLiveOperations.inspectAllState) &&
           invalid(reply.result, definition.response)) {
         throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid runtime state.');
       }
@@ -1060,7 +1066,7 @@ export function createSceneState(limits, {
     return {
       source: 'savedScene', objectCount: objects.size, entities,
       motions: links('motion', ({ target }) => ({ target })),
-      volumes: links('volume', ({ anchor }) => ({ anchor })),
+      volumes: links('volume', ({ anchor, querySets }) => ({ anchor, ...(querySets?.length ? { querySets } : {}) })),
       pressables: links('pressable', ({ target }) => ({ target })),
       triggers: links('trigger', ({ source: { target, targets, ...source }, actions }) => ({
         source: { ...source, ...(targets ? { targetCount: targets.length } : {}), ...(target ? { anchor: target.anchor } : {}) },

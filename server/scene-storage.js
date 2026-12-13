@@ -1,3 +1,4 @@
+import { validateRandomAction } from '../client/random-expression.js';
 import { createHeightfield } from '../client/heightfield.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
@@ -142,6 +143,7 @@ export async function openSceneStorage() {
         const issue = matchedTargetIssue(definition);
         if (issue) throw new Error(issue);
         for (const action of definition.actions) {
+          validateRandomAction(action);
           if (isStateAction(action.type)) validateStateAction(action, state);
         }
       }

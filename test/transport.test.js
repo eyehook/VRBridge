@@ -331,7 +331,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'control.create', 'control.update', 'control.get', 'control.list', 'control.delete',
     'timer.create', 'timer.update', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.update', 'motion.get', 'motion.list', 'motion.delete',
-    'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
+    'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
     'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
@@ -1190,6 +1190,74 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await run('scene.setFloorVisibility', { visible: true });
   });
 
+  await t.test('spatial queries use saved sets and follow animated parents in the viewer', async () => {
+    async function run(operation, params) {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    }
+    await run('scene.clear');
+    const door = await run('scene.create', { type: 'box' });
+    const group = await run('group.create', { label: 'Track', children: [door.id] });
+    const animation = await run('animation.create', {
+      targetId: group.id, property: 'position',
+      path: { interpolation: 'linear', closed: false, points: [[0, 0, 0], [5, 0, 0]] },
+      motion: { mode: 'constant-speed', speed: 5 },
+    });
+    const anchor = { kind: 'entity', id: door.id };
+    const volume = await run('volume.create', {
+      anchor, shape: { type: 'box', dimensions: [1, 2, 0.1] },
+      querySets: ['occluders', 'solid'],
+    });
+    assert.equal((await call('volume.create', {
+      anchor, shape: { type: 'cone', length: 2, halfAngle: 30 }, querySets: ['occluders'],
+    })).error.code, 'INVALID_PARAMETERS');
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual(await run('volume.get', { id: volume.id }), volume);
+    assert.deepEqual((await run('scene.summary')).volumes, [
+      { id: volume.id, anchor, querySets: ['occluders', 'solid'] },
+    ]);
+    const query = { set: 'occluders', position: [0, 0, 0], shape: { type: 'sphere', radius: 0.2 } };
+    assert.equal((await call('spatial.query', query)).error.code, 'DISCONNECTED');
+
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    try {
+      const render = createSceneRenderer(new Scene());
+      const registry = createRegistry();
+      render.registerBehaviors(registry);
+      await render(JSON.parse((await once(socket, 'message'))[0]));
+      socket.on('message', async data => {
+        socket.send(JSON.stringify(await registry.dispatch(JSON.parse(data))));
+      });
+      const expected = [{ id: volume.id, anchor }];
+      const initial = await run('spatial.query', query);
+      assert.deepEqual(initial.matches, expected);
+      assert.equal(initial.boundsUpdated, 1);
+      assert.equal((await run('spatial.query', { ...query, set: 'solid' })).boundsUpdated, 0);
+      assert.deepEqual((await run('spatial.query', { ...query, set: 'other' })).matches, []);
+
+      const closed = once(socket, 'close');
+      socket.close();
+      await closed;
+      async function local(operation, params) {
+        const reply = await registry.dispatch({ requestId: 'local', operation, params });
+        assert.equal(reply.success, true, JSON.stringify(reply.error));
+        return reply.result;
+      }
+      await local('action.execute', { type: 'animation.seek', target: animation.id, time: 1 });
+      render.tick();
+      const moved = await local('spatial.query', query);
+      assert.deepEqual(moved.matches, []);
+      assert.equal(moved.tested, 0);
+      assert.equal(moved.boundsUpdated, 1);
+      assert.deepEqual((await local('spatial.query', { ...query, position: [5, 0, 0] })).matches, expected);
+    } finally {
+      socket.terminate();
+    }
+  });
+
   await t.test('behavior definitions survive restart while browser actions stay temporary', async () => {
     await stopBridge();
     base = await startBridge(4096);
@@ -1399,6 +1467,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       { type: 'state.toggle', key: 'score' },
     ] })).error.code, 'INVALID_PARAMETERS');
     const trigger = await run('trigger.create', { source, actions });
+    const randomAction = { type: 'state.set', key: 'score', operand: { ref: 'random', seed: 0, range: [0, 10] } };
+    const randomTrigger = await run('trigger.create', { source, actions: [randomAction] });
+    const badRandom = { ...randomAction, operand: { ref: 'random', range: [5, 5] } };
+    assert.equal((await call('trigger.update', {
+      id: randomTrigger.id, definition: { source, actions: [badRandom] },
+    })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('action.execute', badRandom)).error.code, 'INVALID_PARAMETERS');
     const blocked = await call('state.delete', { key: 'bonus' });
     assert.equal(blocked.error.code, 'INVALID_PARAMETERS');
     assert.match(blocked.error.message, new RegExp(trigger.id));
@@ -1428,6 +1503,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(await run('state.list'), [score, bonus, rounds]);
     assert.deepEqual(await run('trigger.get', { id: trigger.id }), trigger);
     assert.deepEqual(await run('trigger.get', { id: threshold.id }), threshold);
+    assert.deepEqual(await run('trigger.get', { id: randomTrigger.id }), randomTrigger);
     assert.equal((await call('state.inspect', { key: 'score' })).error.code, 'DISCONNECTED');
     assert.equal((await call('state.inspectAll')).error.code, 'DISCONNECTED');
 
@@ -1470,6 +1546,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       });
       await run('trigger.invoke', { id: trigger.id });
       assert.equal((await inspect()).value, 250);
+      await run('trigger.invoke', { id: randomTrigger.id });
+      assert.equal((await inspect()).value, 2.6642920868471265);
+      assert.deepEqual((await run('trigger.inspect', { id: randomTrigger.id })).random, [
+        { index: 0, path: '/operand', seed: 0, draws: 1, last: 2.6642920868471265 },
+      ]);
     });
     await usingViewer(async () => {
       assert.equal((await inspect()).value, 75);

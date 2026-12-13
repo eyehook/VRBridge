@@ -1,21 +1,22 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.65`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.68`.
 
 ## Changes in this push
 
-- Added the standalone Prism brick-breaker scene in `examples/prism/scene-data`. See `FEEDBACK.md` for installation, play instructions, measurements and proposed improvements.
-- Added continuous thumbstick axes to bounded controls, including dead zones, signed rates and mixed pressable inputs.
-- Added viewer-local kinematic motion, swept sphere contacts against oriented boxes and spheres, ordered collision responses, contact diagnostics and normalized contact mapping for direction, speed and numeric state.
-- Updated API discovery, saved scene validation, dependency cleanup, documentation and regression coverage.
+- Added viewer-local random expressions for supported numeric action inputs, with optional repeatable seeds and per-expression runtime diagnostics.
+- Added named query sets for saved box and sphere volumes and the viewer-local `spatial.query` operation. Queries use current evaluated transforms and report unavailable tracking, refreshed bounds, and exact tests.
+- Updated API discovery, scene summaries, documentation, and regression coverage.
 
 ## Verification
 
-- All 90 Node tests passed, including loopback transport and saved-scene gameplay. Git whitespace checks passed.
-- Simulated analog play cleared 24 bricks on one serve. Seven paddle positions produced the intended angles with unchanged speed. A separate miss test verified life loss and serve reset.
-- Checked the saved paddle trigger through the public API after a bridge restart. The example matches the local scene.
+- All 93 Node tests passed, including loopback API discovery, seeded replay, saved query sets after restart, and local queries against an animated door after disconnect. Git whitespace checks passed.
+- On arm64 in Node, a 32-action random trigger completed in 0.018 ms at the 95th percentile. Twenty queries over 256 volumes, including 16 moving volumes, completed in 0.26 ms total at the 95th percentile.
 
 ## Remaining work
+
+- On Quest 3, measure frame timings and missed frames for bursts of random actions and queries. Include large query sets with animated parents. Use those measurements to decide whether to add spatial indexing for large sets.
+- Add segment casts and line-of-sight triggers as a follow-up to object queries.
 
 - On Quest 3, verify Prism with real thumbstick input and the bridge disconnected. Measure missed frames, frame times and input latency during play. Compare the default board with denser collision workloads.
 
