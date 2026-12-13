@@ -1,15 +1,15 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.69`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.70`.
 
 ## Changes in this push
 
-- `scene.exportGlb` reads the server’s committed authored geometry and writes a self-contained file to `exports/`. It ships through API discovery and uses a server worker for geometry conversion and resource cleanup. No viewer connection is required.
+- Ignore the local `scene-archive/` directory alongside `scene-data/` and `exports/`.
+
 ## Verification
 
-- Git whitespace checks passed. All 94 Node tests passed. The isolated HTTP fixture covered saved transforms, nested and overlapping selections, embedded textures, missing assets, path validation, concurrent filename conflicts, and byte-for-byte scene metadata integrity.
-- Blender 5.2.2 LTS imported an isolated GLB with 1,001 editable mesh objects, nested groups, and a packed 2 × 2 PNG. The check confirmed the textured box’s 8 × 2 × 4 m dimensions in Blender’s Z-up coordinates, its world position, UVs, and PBR material settings.
-- On an arm64 Mac running Node 24.22.3, 12 exports of the 1,001-mesh fixture took 57–71 ms each and wrote 94,568 bytes per file. Process RSS sampled after each export settled at 102–103 MiB. The exporter adds no immersive frame work.
+- Git confirmed that `scene-archive/` matches the ignore rule and contains no tracked files. Git whitespace checks passed.
+- The preceding GLB export release passed all 94 Node tests. Blender 5.2.2 LTS imported the 1,001-mesh fixture and verified its hierarchy, dimensions, UVs, PBR materials, and embedded PNG. On an arm64 Mac with Node 24.22.3, 12 exports took 57–71 ms each and produced 94,568-byte files, with post-export RSS settling at 102–103 MiB.
 
 ## Remaining work
 
