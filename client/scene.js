@@ -19,7 +19,7 @@ import { primitive } from './primitive.js';
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 const errorReason = error => String(error?.message ?? error).slice(0, 512);
 
-export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion } = {}) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion, setLocomotion } = {}) {
   const managed = new Map();
   const errors = new Map();
   const unavailableScatter = new Map();
@@ -584,6 +584,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     signal?.throwIfAborted();
     switch (message.type) {
       case 'scene.snapshot': {
+        setLocomotion?.(message.locomotion);
         const freshSession = message.particleSession !== particleSession;
         particleSession = message.particleSession;
         interruptParticles();
@@ -645,6 +646,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         await updateTerrain(message, signal);
         break;
       }
+      case 'scene.locomotion':
+        setLocomotion?.(message.locomotion);
+        break;
       case 'scene.sky':
         await updateAppearance(updateSky, message.sky, signal, 'sky');
         break;

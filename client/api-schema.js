@@ -8,6 +8,18 @@ export const textureIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 export const meshIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 
+export const defaultLocomotion = Object.freeze({
+  walking: Object.freeze({ enabled: true, speed: 5 }),
+  turning: Object.freeze({ enabled: true, speed: 90 }),
+});
+const movementFields = maximum => ({ enabled: { type: 'boolean' }, speed: { type: 'number', exclusiveMinimum: 0, maximum } });
+const walking = movementFields(20);
+const turning = movementFields(360);
+export const locomotionSchema = object({
+  walking: object(walking, ['enabled', 'speed']), turning: object(turning, ['enabled', 'speed']),
+}, ['walking', 'turning']);
+export const stickDirections = ['left', 'right', 'up', 'down'];
+
 export const devices = ['headset', 'leftController', 'rightController'];
 const number = { type: 'number' };
 const boolean = { type: 'boolean' };
@@ -228,7 +240,7 @@ export function sceneOperations(limits) {
   const behaviorLink = (fields, optional = {}) =>
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
-    type: string, event: string, hand: string, button: string, volume: id, pressable: id, anchor: summaryAnchor,
+    type: string, event: string, hand: string, button: string, direction: { enum: stickDirections }, volume: id, pressable: id, anchor: summaryAnchor,
     timer: string, scope: { enum: ['temporary', 'saved'] },
   }, ['type']);
   return {
@@ -248,12 +260,13 @@ export function sceneOperations(limits) {
         volumes: behaviorLink({ anchor: summaryAnchor }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, target: string, scope: { enum: ['temporary', 'saved'] },
+          type: string, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
         }, ['type'])) }),
+        state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
         controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean }),
         animations: array(object({ id, targetId: id, property: string, pathId: id }, ['id', 'targetId', 'property'])),
-      }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'timers', 'controls', 'animations'])),
+      }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'state', 'timers', 'controls', 'animations'])),
     createGroup: operation('group.create', 'Create a labeled group from root entities or create an empty group. Position defaults to the center of the current world bounds or the origin.',
       object({ ...groupSpec, children: members }, ['label']), group),
     getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',
@@ -319,6 +332,10 @@ export function sceneOperations(limits) {
       object(), skyState),
     setSky: operation('scene.setSky', 'Set sky colors or a 2:1 equirectangular texture with optional yaw in degrees. Use null to restore the default.',
       skyState, skyState),
+    getLocomotion: operation('scene.getLocomotion', 'Read saved walking and smooth turning settings.',
+      object(), locomotionSchema),
+    setLocomotion: operation('scene.setLocomotion', 'Patch walking in meters per second and turning in degrees per second. Use null to restore defaults.',
+      object({ locomotion: { oneOf: [object({ walking: object(walking), turning: object(turning) }), { type: 'null' }] } }, ['locomotion']), locomotionSchema),
     clear: operation('scene.clear', 'Remove all managed objects, including lights, while preserving sky, floor and terrain.',
     object(), object({ removed: { type: 'integer' } }, ['removed'])),
   };
@@ -365,6 +382,15 @@ export const inputModeOperations = [
   operation('input.getMode', 'Read the active controller input mode.', object(), inputMode),
   operation('input.setMode', 'Switch the active controller input mode.', inputMode, inputMode),
 ];
+
+const stickAxis = { type: 'number', minimum: -1, maximum: 1 };
+const stickReading = { oneOf: [
+  object({ available: { enum: [false] } }, ['available']),
+  object({ available: { enum: [true] }, x: stickAxis, y: stickAxis,
+    pressed: { type: 'boolean' } }, ['available', 'x', 'y', 'pressed']),
+] };
+export const thumbsticksOperation = operation('input.getThumbsticks', 'Read the latest tracked XR thumbstick axes and click state.',
+  object(), object({ left: stickReading, right: stickReading }, ['left', 'right']));
 
 export const captureOperation = operation('diagnostics.capture', 'Start a PNG capture from the centered headset view or desktop camera.',
     object(), object({ captureId: { type: 'string' }, status: { enum: ['pending'] } }, ['captureId', 'status']));

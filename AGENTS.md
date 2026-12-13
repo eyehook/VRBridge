@@ -1,6 +1,8 @@
 # VRBridge project instructions
 
-Read [CONSTITUTION.md](CONSTITUTION.md) and [HANDOFF.md](HANDOFF.md), then check Git status before starting work.
+Read [CONSTITUTION.md](CONSTITUTION.md) once before starting VRBridge work in a conversation. Refer back to relevant sections if the constitution changes or a specific question warrants it.
+
+Read [HANDOFF.md](HANDOFF.md) and check Git status before starting work.
 
 All architectural decisions, implementations, API extensions, and scene-authoring activities must comply with [CONSTITUTION.md](CONSTITUTION.md). If a requested capability cannot be implemented without violating the constitution, identify the conflict and propose a compliant alternative. Do not silently circumvent constitutional requirements.
 

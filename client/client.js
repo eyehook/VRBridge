@@ -1,3 +1,4 @@
+import { defaultLocomotion } from './api-schema.js';
 import { terrainTravelFraction } from './heightfield.js';
 import { createTerrain } from './terrain.js';
 import { particleStatsOperation } from './particle-schema.js';
@@ -28,6 +29,7 @@ const controls = document.querySelector('.controls');
 const rig = new THREE.Group();
 scene.add(rig);
 const move = createLocomotion(rig);
+let locomotion = defaultLocomotion;
 const updateHandMarkers = createHandMarkers(rig);
 const registry = createRegistry();
 
@@ -212,12 +214,12 @@ function updateTerrainPosition(head, previousX, previousZ) {
   applyHeightOffset(rig, settings.heightOffset, groundY);
 }
 
-function updateXR(frame, reference, head, dt, { left, right }, allowMovement, wasRiding) {
+function updateXR(frame, reference, head, dt, { thumbsticks: { left, right } }, allowMovement, wasRiding) {
   if (allowMovement) updateHandMarkers(frame, reference);
   if (!head || wasRiding) return;
-  const x = left?.axes[2] ?? 0;
-  const y = left?.axes[3] ?? 0;
-  const turn = right?.gamepad.axes[2] ?? 0;
+  const x = locomotion.walking.enabled ? left.x ?? 0 : 0;
+  const y = locomotion.walking.enabled ? left.y ?? 0 : 0;
+  const turn = locomotion.turning.enabled ? right.x ?? 0 : 0;
   headOffset.copy(head.position).applyQuaternion(rig.quaternion);
   if (terrain.active && playerMotion.placed && allowMovement && hasWalkingInput(x, y) &&
       terrain.height(rig.position.x + headOffset.x, rig.position.z + headOffset.z) !== null) {
@@ -229,7 +231,7 @@ function updateXR(frame, reference, head, dt, { left, right }, allowMovement, wa
 
   const previousX = rig.position.x + headOffset.x;
   const previousZ = rig.position.z + headOffset.z;
-  move(head, x, y, turn, dt);
+  move(head, x, y, turn, dt, locomotion);
   if (onTerrain) updateTerrainPosition(head, previousX, previousZ);
   else if (!terrain.active) ground.recenter(rig.position.x, rig.position.z);
 }
@@ -259,7 +261,10 @@ const playerMotion = createPlayerMotion((position, jump, controlled) => {
   }
 });
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
-const renderScene = createSceneRenderer(scene, parentTracking.frames, { ground, terrain, textures, setSky, playerMotion });
+const renderScene = createSceneRenderer(scene, parentTracking.frames, {
+  ground, terrain, textures, setSky, playerMotion,
+  setLocomotion(settings = defaultLocomotion) { locomotion = settings; },
+});
 renderScene.registerBehaviors(registry);
 renderScene.registerDiagnostics(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
@@ -293,7 +298,8 @@ renderer.setAnimationLoop((time, frame) => {
       interruptTrackedMotion();
     }
     const viewer = reference && frame.getViewerPose(reference);
-    const input = controllerInput.sample(frame.session.inputSources);
+    const input = controllerInput.sample(frame.session.inputSources, source =>
+      Boolean(viewer && !trackingInterrupted && source.targetRaySpace && frame.getPose(source.targetRaySpace, reference)));
     controllerEvents = input.events;
     inAdmin = Boolean(input.admin);
     const toggledSettings = input.admin?.settings;

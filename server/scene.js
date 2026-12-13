@@ -1,3 +1,5 @@
+import { defaultLocomotion } from '../client/api-schema.js';
+import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, stateLiveOperations, validateStateAction } from '../client/scene-state.js';
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
@@ -101,7 +103,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   function hasTarget(action) {
     const { type, target } = action;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
-    if (isPlayerAction(type)) return true;
+    if (isPlayerAction(type) || isStateAction(type)) return true;
     if (type.startsWith('animation.')) return tracks.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
     return objects.has(target);
@@ -128,14 +130,14 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
     // Removing a trigger can invalidate another trigger's action.
   } while (removed);
-  return changed ? { volume, trigger, pressable, control, timer } : behaviors;
+  return changed ? { ...behaviors, volume, trigger, pressable, control } : behaviors;
 }
 
 export function createSceneState(limits, {
   initial, save, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
   validationTracks,
 }) {
-  let { nextId, floor = null, floorVisible = true, sky = null, terrain = null } = initial;
+  let { nextId, floor = null, floorVisible = true, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
   let terrainSampler;
   let objects = new Map(initial.objects.map(object => [object.id, object]));
   let collections = initial.collections ?? new Map();
@@ -158,18 +160,12 @@ export function createSceneState(limits, {
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
   const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, ...Object.values(particleControls), particleStatsOperation];
-  const emptyBehaviors = () => ({ volume: new Map(), trigger: new Map(), pressable: new Map(), control: new Map(), timer: new Map() });
-  let behaviors = removeOrphanedBehaviors({
-    volume: new Map((initial.behaviors?.volume ?? []).map(row => [row.id, row])),
-    trigger: new Map((initial.behaviors?.trigger ?? []).map(row => [row.id, row])),
-    control: new Map((initial.behaviors?.control ?? []).map(row => [row.id, row])),
-    pressable: new Map((initial.behaviors?.pressable ?? []).map(row => [row.id, row])),
-    timer: new Map((initial.behaviors?.timer ?? []).map(row => [row.id, row])),
-  }, objects, tracks);
-  const serializeBehaviors = ({ volume, trigger, pressable, control, timer } = behaviors) => ({
-    volume: [...volume.values()], trigger: [...trigger.values()], pressable: [...pressable.values()], control: [...control.values()],
-    timer: [...timer.values()],
-  });
+  const behaviorKinds = [...Object.keys(behaviorCollections), 'state'];
+  const emptyBehaviors = () => Object.fromEntries(behaviorKinds.map(kind => [kind, new Map()]));
+  let behaviors = removeOrphanedBehaviors(Object.fromEntries(behaviorKinds.map(kind =>
+    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [row.id, row]))])), objects, tracks);
+  const serializeBehaviors = (definitions = behaviors) => Object.fromEntries(
+    behaviorKinds.map(kind => [kind, [...definitions[kind].values()]]));
   const particleSession = randomUUID();
   const particlePlayback = new Map();
 
@@ -459,19 +455,21 @@ export function createSceneState(limits, {
     }
   }
 
-  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks, nextPaths = paths) {
+  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks, nextPaths = paths, authoredBehaviors = behaviors) {
     signal?.throwIfAborted();
     const cleared = change?.type === 'scene.clear';
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
-      : hasDeletion ? removeOrphanedBehaviors(behaviors, nextObjects, nextTracks) : behaviors;
+      : hasDeletion ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
     const savedBehaviors = serializeBehaviors(nextBehaviors);
     const nextFloor = change?.type === 'scene.floor' ? change.floor : floor;
     const nextFloorVisible = change?.type === 'scene.floorVisibility' ? change.visible : floorVisible;
     const nextSky = change?.type === 'scene.sky' ? change.sky : sky;
     const nextTerrain = change?.type === 'scene.terrain' ? change.terrain : terrain;
+    const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
     await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain }, signal);
+      animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
+    locomotion = nextLocomotion;
     terrain = nextTerrain;
     if (change?.type === 'scene.terrain') {
       terrainAsset = change.terrainAsset;
@@ -502,6 +500,47 @@ export function createSceneState(limits, {
       return task;
     });
   }
+
+  const stateOps = stateDefinitions.operations;
+  operations.push(...Object.values(stateOps));
+
+  function writeState(key, row, signal) {
+    const state = new Map(behaviors.state);
+    if (row) state.set(key, row);
+    else state.delete(key);
+    return commit(objects, nextId, null, signal, collections, undefined, tracks, paths, { ...behaviors, state });
+  }
+
+  mutate(stateOps.create, async ({ key, initial }, signal) => {
+    if (behaviors.state.has(key)) {
+      throw new OperationError('INVALID_PARAMETERS', `State key ${JSON.stringify(key)} is already declared.`);
+    }
+    if (behaviors.state.size >= stateDefinitions.list.maxItems) {
+      throw new OperationError('OBJECT_LIMIT', 'Too many state definitions.');
+    }
+    await writeState(key, { id: key, generation: randomUUID(), definition: { initial } }, signal);
+    return { key, initial };
+  });
+  mutate(stateOps.update, async ({ key, initial }, signal) => {
+    if (typeof initial !== typeof initialStateValue(behaviors.state, key)) {
+      throw new OperationError('INVALID_PARAMETERS', 'The initial value must keep the declared state type.');
+    }
+    await writeState(key, { ...behaviors.state.get(key), definition: { initial } }, signal);
+    return { key, initial };
+  });
+  mutate(stateOps.delete, async ({ key }, signal) => {
+    initialStateValue(behaviors.state, key);
+    for (const { id, definition } of behaviors.trigger.values()) {
+      if (definition.actions.some(action => isStateAction(action.type) && stateActionKeys(action).includes(key))) {
+        throw new OperationError('INVALID_PARAMETERS', `State key ${JSON.stringify(key)} is referenced by trigger ${id}. Edit or delete the trigger first.`);
+      }
+    }
+    await writeState(key, null, signal);
+    return { key };
+  });
+  registry.registerDefinition(stateOps.get, ({ key }) => ({ key, initial: initialStateValue(behaviors.state, key) }));
+  registry.registerDefinition(stateOps.list, () => [...behaviors.state.values()].map(({ id, definition }) =>
+    ({ key: id, initial: definition.initial })));
 
   for (const [kind, { operations: definitions }] of Object.entries(behaviorCollections)) {
     operations.push(...Object.values(definitions));
@@ -570,6 +609,7 @@ export function createSceneState(limits, {
         }
         for (const action of actions) {
           if (isPlayerAction(action.type)) validatePlayerAction(action);
+          else if (isStateAction(action.type)) validateStateAction(action, behaviors.state);
           else if (isTimerAction(action.type)) {
             if (targetsSavedTimer(action) && !behaviors.timer.has(action.target)) {
               throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
@@ -594,7 +634,7 @@ export function createSceneState(limits, {
       const editedBehaviors = { ...behaviors, [kind]: next };
       const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
       const saved = serializeBehaviors(nextBehaviors);
-      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), paths: savePaths(paths), behaviors: saved, floor, floorVisible, sky, terrain }, signal);
+      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), paths: savePaths(paths), behaviors: saved, floor, floorVisible, sky, terrain, locomotion }, signal);
       behaviors = nextBehaviors;
       publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
       return definition ? row : { id };
@@ -621,6 +661,10 @@ export function createSceneState(limits, {
       if (definition === behaviorLiveOperations.batch) params.actions.forEach(action => validatePlayerAction(action));
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
+      if ((definition === stateLiveOperations.inspectState || definition === stateLiveOperations.inspectAllState) &&
+          invalid(reply.result, definition.response)) {
+        throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid runtime state.');
+      }
       return reply.result;
     });
   }
@@ -988,8 +1032,13 @@ export function createSceneState(limits, {
       pressables: links('pressable', ({ target }) => ({ target })),
       triggers: links('trigger', ({ source: { target, ...source }, actions }) => ({
         source: { ...source, ...(target ? { anchor: target.anchor } : {}) },
-        actions: actions.map(({ type, target, scope }) => ({ type, ...(target ? { target } : {}), ...(scope ? { scope } : {}) })),
+        actions: actions.map(action => {
+          const { type, target, scope } = action;
+          return { type, ...(target ? { target } : {}), ...(scope ? { scope } : {}),
+            ...(isStateAction(type) ? { stateKeys: [...new Set(stateActionKeys(action))] } : {}) };
+        }),
       })),
+      state: [...behaviors.state.values()].map(({ id, definition }) => ({ key: id, type: typeof definition.initial })),
       timers: links('timer', ({ autoStart = false, interval }) => ({ autoStart, repeating: interval !== undefined })),
       controls: links('control', ({ inputs, tracks, playerPosition }) => ({
         pressables: inputs.map(({ pressable }) => pressable), tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
@@ -1097,6 +1146,16 @@ export function createSceneState(limits, {
     return { terrain };
   });
 
+  registry.registerDefinition(definitions.getLocomotion, () => locomotion);
+  mutate(definitions.setLocomotion, async ({ locomotion: patch }, signal) => {
+    const next = patch === null ? defaultLocomotion : {
+      walking: { ...locomotion.walking, ...patch.walking },
+      turning: { ...locomotion.turning, ...patch.turning },
+    };
+    await commit(objects, nextId, { type: 'scene.locomotion', locomotion: next }, signal);
+    return next;
+  });
+
   mutate(definitions.clear, async (_, signal) => {
     const removed = objects.size;
     await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map(), undefined, new Map(), new Map());
@@ -1108,7 +1167,7 @@ export function createSceneState(limits, {
     mutate(validateBatchOperation, ({ operations }, signal) => {
       const { tracks: draftTracks, ...draftInitial } = structuredClone({
         objects: [...objects.values()], nextId, collections, paths: savePaths(paths), tracks,
-        behaviors: serializeBehaviors(), floor, floorVisible, sky, terrain,
+        behaviors: serializeBehaviors(), floor, floorVisible, sky, terrain, locomotion,
       });
       const draft = createSceneState(limits, {
         initial: draftInitial, validationTracks: draftTracks, terrainAsset, meshMetadata, meshBounds, textureMetadata,
@@ -1131,7 +1190,7 @@ export function createSceneState(limits, {
       for (const [id, collection] of collections) {
         if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
       }
-      yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset,
+      yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size ? animationPayload([...tracks.values()]) : {}) }];

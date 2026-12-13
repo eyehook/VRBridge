@@ -28,13 +28,13 @@ const idCreators = new Set([
 ]);
 const authoringOperations = new Set([
   ...idCreators,
-  'scene.update', 'scene.delete', 'scene.clear', 'scene.setFloor', 'scene.setFloorVisibility', 'scene.setSky',
+  'scene.update', 'scene.delete', 'scene.clear', 'scene.setFloor', 'scene.setFloorVisibility', 'scene.setSky', 'scene.setLocomotion',
   'light.update', 'light.delete',
   'group.ungroup', 'group.delete', 'parent.add', 'parent.remove', 'parent.update',
   'instances.add', 'instances.update', 'instances.remove', 'scatter.update', 'terrain.set',
   'path.delete', 'animation.follow', 'animation.update', 'animation.delete',
   'volume.update', 'volume.delete', 'trigger.update', 'trigger.delete', 'pressable.update', 'pressable.delete', 'control.update', 'control.delete',
-  'timer.update', 'timer.delete',
+  'timer.update', 'timer.delete', 'state.create', 'state.update', 'state.delete',
 ]);
 
 function resolveAliases(value, aliases, depth = 0) {

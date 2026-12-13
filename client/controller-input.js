@@ -1,15 +1,41 @@
-import { inputModeOperations } from './api-schema.js';
+import { inputModeOperations, stickDirections, thumbsticksOperation } from './api-schema.js';
+
+const unavailable = Object.freeze({ available: false });
+const noSticks = Object.freeze({ left: unavailable, right: unavailable });
+const engage = 0.65;
+const release = 0.45;
+const axis = value => Math.max(-1, Math.min(1, value));
 
 export function createControllerInput(registry, leaveAdmin, dispatch = () => {}) {
   let adminEntries = 0;
   let mode = 'default';
   let previous = new Map();
+  let previousSticks = new Map();
+  let thumbsticks = noSticks;
+
+  function stickExits(current, events) {
+    for (const [source, directions] of previousSticks) {
+      if (current?.has(source)) continue;
+      directions.forEach((state, index) => {
+        if (state === 'held') {
+          events.push({ hand: source.handedness, direction: stickDirections[index], event: 'exit' });
+        }
+      });
+    }
+  }
+
+  function releaseInputs() {
+    const events = releases(previous);
+    stickExits(null, events);
+    dispatch(events);
+  }
 
   function setMode(nextMode) {
     if (mode !== nextMode) {
-      if (mode === 'default') dispatch(releases(previous));
+      if (mode === 'default') releaseInputs();
       mode = nextMode;
       previous = new Map();
+      previousSticks = new Map();
       if (mode === 'default') leaveAdmin();
       else adminEntries++;
     }
@@ -19,6 +45,7 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
   const [getModeOperation, setModeOperation] = inputModeOperations;
   registry.registerDefinition(getModeOperation, () => ({ mode }));
   registry.registerDefinition(setModeOperation, ({ mode }) => setMode(mode));
+  registry.registerDefinition(thumbsticksOperation, () => thumbsticks);
 
   function releases(states, current = new Map()) {
     const events = [];
@@ -31,8 +58,10 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
     return events;
   }
 
-  function sample(inputSources) {
+  function sample(inputSources, tracked = () => true) {
     const current = new Map();
+    const currentSticks = new Map();
+    const stickReadings = { ...noSticks };
     const presses = [];
     const edges = [];
     let left;
@@ -55,15 +84,43 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
         return last === 'released' || last === 'held' ? 'held' : 'blocked';
       });
       current.set(source, buttons);
+
+      const hand = source.handedness;
+      const { axes } = source.gamepad;
+      if (!Object.hasOwn(stickReadings, hand) || stickReadings[hand].available ||
+          !Number.isFinite(axes?.[2]) || !Number.isFinite(axes[3]) || !tracked(source)) continue;
+      const x = axis(axes[2]);
+      const y = axis(axes[3]);
+      stickReadings[hand] = { available: true, x, y, pressed: Boolean(source.gamepad.buttons[3]?.pressed) };
+      if (mode !== 'default') continue;
+      const priorDirections = previousSticks.get(source);
+      const directions = [-x, x, -y, y].map((value, index) => {
+        const prior = priorDirections?.[index];
+        const direction = stickDirections[index];
+        if (value <= release) {
+          if (prior === 'held') edges.push({ hand, direction, event: 'exit' });
+          return 'released';
+        }
+        if (prior === 'released' && value >= engage) {
+          edges.push({ hand, direction, event: 'enter' });
+          return 'held';
+        }
+        return prior ?? 'blocked';
+      });
+      currentSticks.set(source, directions);
     }
     const events = mode === 'default' ? edges.concat(releases(previous, current)) : [];
+    if (mode === 'default') stickExits(currentSticks, events);
     previous = current;
+    previousSticks = currentSticks;
+    thumbsticks = stickReadings;
 
     const adminPressed = button => presses.some(press => press.source === right && press.button === button);
     return {
       left,
       right,
       events,
+      thumbsticks,
       admin: mode === 'admin' ? {
         mark: adminPressed(4),
         settings: adminPressed(5),
@@ -75,9 +132,11 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
   }
 
   function reset() {
-    if (mode === 'default') dispatch(releases(previous));
+    if (mode === 'default') releaseInputs();
     setMode('default');
     previous = new Map();
+    previousSticks = new Map();
+    thumbsticks = noSticks;
   }
 
   return { sample, reset, get adminEntries() { return adminEntries; } };

@@ -1,3 +1,4 @@
+import { createControllerInput } from '../client/controller-input.js';
 import { gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -317,20 +318,21 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'api.describe', 'light.create', 'light.get', 'light.list', 'light.update', 'light.delete',
     'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
     'scatter.create', 'scatter.update', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
-    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.clear',
+    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
     'terrain.get', 'terrain.set', 'terrain.getHeight',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
+    'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
     'volume.create', 'volume.update', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.update', 'trigger.get', 'trigger.list', 'trigger.delete',
     'pressable.create', 'pressable.update', 'pressable.get', 'pressable.list', 'pressable.delete',
     'control.create', 'control.update', 'control.get', 'control.list', 'control.delete',
     'timer.create', 'timer.update', 'timer.get', 'timer.list', 'timer.delete',
-    'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
+    'state.inspect', 'state.inspectAll', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
-    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
+    'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
   assert.equal((await post({ operation: 'test.echo', extra: true })).status, 400);
@@ -1369,6 +1371,173 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.equal((await call('timer.inspect', { id: 'ephemeral', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
     } finally {
       socket.terminate();
+    }
+  });
+
+  await t.test('scene state persists and runtime queries use the connected viewer', async () => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const score = { key: 'score', initial: 100 };
+    const bonus = { key: 'bonus', initial: 50 };
+    const source = { type: 'manual' };
+    const actions = [
+      { type: 'state.add', key: 'score', operand: { state: 'bonus' } },
+      { type: 'state.multiply', key: 'score', operand: { literal: 2 } },
+    ];
+    await run('state.create', score);
+    await run('state.create', bonus);
+    assert.equal((await call('state.create', score)).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('state.update', { key: 'score', initial: false })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('trigger.create', { source, actions: [
+      { type: 'state.add', key: 'score', operand: { state: 'unknown' } },
+    ] })).error.code, 'OBJECT_NOT_FOUND');
+    assert.equal((await call('trigger.create', { source, actions: [
+      { type: 'state.toggle', key: 'score' },
+    ] })).error.code, 'INVALID_PARAMETERS');
+    const trigger = await run('trigger.create', { source, actions });
+    const blocked = await call('state.delete', { key: 'bonus' });
+    assert.equal(blocked.error.code, 'INVALID_PARAMETERS');
+    assert.match(blocked.error.message, new RegExp(trigger.id));
+    const summary = await run('scene.summary');
+    assert.deepEqual(summary.state, [{ key: 'score', type: 'number' }, { key: 'bonus', type: 'number' }]);
+    assert.deepEqual(summary.triggers.find(({ id }) => id === trigger.id).actions[0].stateKeys, ['score', 'bonus']);
+    const dryRun = await run('scene.validateBatch', { operations: [
+      { operation: 'state.create', params: { key: 'draft', initial: true } },
+      { operation: 'trigger.create', params: { source, actions: [{ type: 'state.toggle', key: 'draft' }] } },
+    ] });
+    assert.equal(dryRun.valid, true);
+    assert.deepEqual(await run('state.list'), [score, bonus]);
+
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual(await run('state.list'), [score, bonus]);
+    assert.deepEqual(await run('trigger.get', { id: trigger.id }), trigger);
+    assert.equal((await call('state.inspect', { key: 'score' })).error.code, 'DISCONNECTED');
+    assert.equal((await call('state.inspectAll')).error.code, 'DISCONNECTED');
+
+    async function usingViewer(check) {
+      const { token } = await (await bootstrap(version)).json();
+      const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+      try {
+        const render = createSceneRenderer(new Scene());
+        const registry = createRegistry();
+        render.registerBehaviors(registry);
+        await render(JSON.parse((await once(socket, 'message'))[0]));
+        let pending = Promise.resolve();
+        socket.on('message', data => {
+          const message = JSON.parse(data);
+          pending = pending.then(async () => {
+            if (message.requestId) socket.send(JSON.stringify(await registry.dispatch(message)));
+            else await render(message);
+          });
+        });
+        await check();
+      } finally {
+        const closed = once(socket, 'close');
+        socket.close();
+        await closed;
+      }
+    }
+
+    const inspect = () => run('state.inspect', { key: 'score' });
+    await usingViewer(async () => {
+      assert.deepEqual(await inspect(), { source: 'runtime', key: 'score', value: 100 });
+      assert.equal((await call('state.inspect', { key: 'unknown' })).error.code, 'OBJECT_NOT_FOUND');
+      assert.equal((await run('trigger.invoke', { id: trigger.id })).completed, 2);
+      assert.equal((await inspect()).value, 300);
+      assert.deepEqual(await run('state.get', { key: 'score' }), score);
+      await run('state.update', { key: 'score', initial: 75 });
+      assert.equal((await inspect()).value, 300);
+      await run('action.execute', { type: 'state.reset', key: 'score' });
+      assert.deepEqual(await run('state.inspectAll'), {
+        source: 'runtime', entries: [{ key: 'score', value: 75 }, { key: 'bonus', value: 50 }],
+      });
+      await run('trigger.invoke', { id: trigger.id });
+      assert.equal((await inspect()).value, 250);
+    });
+    await usingViewer(async () => {
+      assert.equal((await inspect()).value, 75);
+      await run('trigger.delete', { id: trigger.id });
+      await run('state.delete', { key: 'bonus' });
+      assert.equal((await call('state.inspect', { key: 'bonus' })).error.code, 'OBJECT_NOT_FOUND');
+      await run('scene.clear');
+      assert.deepEqual(await run('state.list'), []);
+      assert.deepEqual(await run('state.inspectAll'), { source: 'runtime', entries: [] });
+    });
+  });
+
+  await t.test('scene locomotion persists and the viewer routes thumbstick input independently', async () => {
+    const run = async (operation, params) => {
+      const reply = await call(operation, params);
+      assert.equal(reply.success, true, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    const defaults = { walking: { enabled: true, speed: 5 }, turning: { enabled: true, speed: 90 } };
+    assert.deepEqual(await run('scene.getLocomotion'), defaults);
+    assert.equal((await call('input.getThumbsticks')).error.code, 'DISCONNECTED');
+    const locomotion = { walking: { enabled: false, speed: 5 }, turning: { enabled: true, speed: 60 } };
+    assert.deepEqual(await run('scene.setLocomotion', {
+      locomotion: { walking: { enabled: false }, turning: { speed: 60 } },
+    }), locomotion);
+    assert.equal((await call('scene.setLocomotion', { locomotion: { walking: { speed: 0 } } })).error.code,
+      'INVALID_PARAMETERS');
+    const box = await run('scene.create', { type: 'box', name: 'Stick target' });
+    for (const event of ['enter', 'exit']) {
+      await run('trigger.create', {
+        source: { type: 'thumbstick', hand: 'left', direction: 'right', event },
+        actions: [{ type: 'entity.setVisible', target: box.id, value: event === 'exit' }],
+      });
+    }
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual(await run('scene.getLocomotion'), locomotion);
+    const { token } = await (await bootstrap(version)).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    try {
+      const scene = new Scene();
+      const registry = createRegistry();
+      let applied;
+      const render = createSceneRenderer(scene, undefined, { setLocomotion(value) { applied = value; } });
+      render.registerBehaviors(registry);
+      const input = createControllerInput(registry, () => {}, render.controllerEvents);
+      await render(JSON.parse((await once(socket, 'message'))[0]));
+      assert.deepEqual(applied, locomotion);
+      let pending = Promise.resolve();
+      socket.on('message', data => {
+        const message = JSON.parse(data);
+        pending = pending.then(async () => {
+          if (message.requestId) socket.send(JSON.stringify(await registry.dispatch(message)));
+          else await render(message);
+        });
+      });
+      const mesh = scene.getObjectByName('Stick target');
+      const source = { handedness: 'left', gamepad: { mapping: 'xr-standard', axes: [0, 0, 0, 0], buttons: [] } };
+      const sample = () => render.tick(undefined, input.sample([source]).events);
+      sample();
+      source.gamepad.axes[2] = 1;
+      sample();
+      assert.equal(mesh.visible, false);
+      assert.deepEqual(await run('input.getThumbsticks'), {
+        left: { available: true, x: 1, y: 0, pressed: false }, right: { available: false },
+      });
+      await run('input.setMode', { mode: 'admin' });
+      assert.equal(mesh.visible, true);
+      const restored = new Promise(resolve => {
+        socket.on('message', data => {
+          if (JSON.parse(data).type === 'scene.locomotion') resolve(pending);
+        });
+      });
+      await run('scene.setLocomotion', { locomotion: null });
+      await restored;
+      assert.deepEqual(applied, defaults);
+      await run('scene.clear');
+    } finally {
+      const closed = once(socket, 'close');
+      socket.close();
+      await closed;
     }
   });
 

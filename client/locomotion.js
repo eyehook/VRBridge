@@ -1,9 +1,9 @@
+import { defaultLocomotion } from './api-schema.js';
 import { Quaternion, Vector3 } from 'three';
 
 const up = new Vector3(0, 1, 0);
 const deadZone = 0.18;
-const walkingSpeed = 5;
-const turnSpeed = Math.PI / 2;
+const radiansPerDegree = Math.PI / 180;
 
 function stick(x, y = 0) {
   const magnitude = Math.hypot(x, y);
@@ -20,8 +20,8 @@ export function createLocomotion(rig) {
   const headRotation = new Quaternion();
   const turn = new Quaternion();
 
-  return function move(head, x, y, turnAxis, dt) {
-    const turnAngle = -turnAxis * stick(turnAxis) * turnSpeed * dt;
+  return function move(head, x, y, turnAxis, dt, { walking, turning } = defaultLocomotion) {
+    const turnAngle = turning.enabled ? -turnAxis * stick(turnAxis) * turning.speed * radiansPerDegree * dt : 0;
     if (turnAngle !== 0) {
       turn.setFromAxisAngle(up, turnAngle);
       // Rotate around the physical headset, including its room-scale offset.
@@ -30,7 +30,7 @@ export function createLocomotion(rig) {
       rig.position.add(pivot).sub(rotated);
       rig.quaternion.premultiply(turn).normalize();
     }
-    const speed = stick(x, y) * walkingSpeed * dt;
+    const speed = walking.enabled ? stick(x, y) * walking.speed * dt : 0;
     if (speed !== 0) {
       headRotation.copy(head.orientation).premultiply(rig.quaternion);
       forward.set(0, 0, -1).applyQuaternion(headRotation);

@@ -1,6 +1,7 @@
 import { createSpatialTest, volumeOutline } from './detection.js';
 import { behaviorLiveOperations, isTimerAction } from './behavior-schema.js';
 import { OperationError } from './operations.js';
+import { createSceneStateStore, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
 
 const pressableEvents = ['cancel', 'release', 'contact', 'press'];
@@ -13,10 +14,12 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   let volumes = new Map();
   const pending = [];
   const pendingPressable = Object.fromEntries(pressableEvents.map(event => [event, []]));
+  const state = createSceneStateStore();
   const timers = createTimers(now);
   const timerTriggers = new Map();
 
   function sync(definitions = {}, reset = false, edited = {}) {
+    state.sync(definitions.state, reset);
     timers.sync(definitions.timer, reset, edited.timer);
     const nextVolumes = new Map();
     for (const { id, definition } of definitions.volume ?? []) {
@@ -70,6 +73,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   }
 
   function execute(action, batchTime, time) {
+    if (isStateAction(action.type)) {
+      state.execute(action);
+      return;
+    }
     if (isTimerAction(action.type)) {
       timers.execute(action, time);
       return;
@@ -127,6 +134,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
         event.hand === source.hand && event.event === source.event && buttons[event.button] === source.button)) {
         pending.push(trigger);
       }
+      if (source.type === 'thumbstick' && events.some(event =>
+        event.hand === source.hand && event.event === source.event && event.direction === source.direction)) {
+        pending.push(trigger);
+      }
       if (source.type === 'pressable' && pressables?.hasEvent(source.pressable, source.event)) {
         pendingPressable[source.event].push(trigger);
       }
@@ -164,6 +175,8 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
     registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => executeBatch(actions));
+    registry.registerDefinition(behaviorLiveOperations.inspectState, state.inspect);
+    registry.registerDefinition(behaviorLiveOperations.inspectAllState, state.inspectAll);
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => fire(get(id), now()));
     registry.registerDefinition(rearm, ({ id }) => {

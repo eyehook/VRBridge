@@ -1,19 +1,23 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.54`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.57`.
 
 ## Changes in this push
 
-- Added saved scene timers and action-created temporary timers. Saved timers can start automatically or through actions, and expiration events can drive ordered trigger actions. Temporary one-shots remove themselves on expiration. Timers support restart, stop, runtime inspection, and deletion appropriate to their scope.
-- Added the descent bubble emitter and its five-second cutoff to the Git-ignored local Bathysphere scene through the public API. A fresh press starts emission and the timer. Release and cancellation stop both.
+- Added persistent typed scene state, browser-local state actions, on-demand inspection, and saved trigger reference validation. Ordered actions use current runtime operands. Reload initializes state from saved values.
+- Added independent scene settings for thumbstick walking and smooth turning, live thumbstick inspection, and declarative directional triggers with cleanup on tracking loss and Admin entry.
+- Updated the API reference and made the initial constitution read conversation-scoped in `AGENTS.md`.
 
 ## Verification
 
-- All 66 automated tests passed, including timer ordering, repeat behavior after frame gaps, temporary cleanup, and saved timer persistence.
-- A viewer integration check verified bubble births, the five-second cutoff while held, a fresh countdown after another press, and immediate cleanup on release or cancellation. Git whitespace checks passed.
+- The 73-test suite covers persistence across restart, offline state actions, ordered execution and resets, viewer inspection, movement speeds, and thumbstick entry and exit. Git whitespace checks passed.
+- On an Apple M2 with Node.js 24.22.3, 256 declared keys and 16 triggers running eight state-reference additions each measured 14.29–15.00 µs median and 16.04–16.13 µs p95 per tick over three 10,000-tick runs. With the triggering timer stopped, the same setup measured 0.21–0.29 µs median and 0.25–1.88 µs p95. Timings include timer and trigger dispatch.
+- On the same machine, two simulated XR controllers alternating neutral and 0.8 deflection measured 0.88–1.04 µs median and 1.00–1.50 µs p95 per input sample over three 20,000-sample runs. Button-only controllers measured 0.71–0.75 µs median and 0.75–1.25 µs p95. This workload used a simulated tracking callback.
 
 ## Remaining work
 
+- On Quest 3, compare immersive frame timings and missed frames with bursts of state actions and with idle declarations.
+- On Quest 3, verify thumbstick mapping and tracking interruption, and measure WebXR pose sampling cost and immersive frame timing.
 - On Quest 3, compare frame times and timer dispatch latency with idle saved timers, staggered repeating timers, and many expirations on the same frame. Compare against the same scene with timers stopped.
 - Visually verify the Bathysphere bubble plume from the porthole on Quest 3.
 

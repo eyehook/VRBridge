@@ -41,3 +41,51 @@ test('controller modes route fresh presses and block held buttons across transit
   assert.equal(exits, 2);
   assert.deepEqual((await call('input.getMode')).result, { mode: 'default' });
 });
+
+test('thumbsticks use hysteresis, release on tracking loss and rearm after Admin', async () => {
+  const registry = createRegistry();
+  const dispatched = [];
+  const input = createControllerInput(registry, () => {}, events => dispatched.push(...events));
+  const call = (operation, params = {}) => registry.dispatch({ requestId: 'input', operation, params });
+  const gamepad = {
+    mapping: 'xr-standard',
+    axes: [0, 0, 0, 0],
+    buttons: Array.from({ length: 6 }, () => ({ pressed: false })),
+  };
+  const source = { handedness: 'left', gamepad };
+  const sample = (x, y, tracked = true) => {
+    gamepad.axes[2] = x;
+    gamepad.axes[3] = y;
+    return input.sample([source], () => tracked).events;
+  };
+  const event = (direction, event) => ({ hand: 'left', direction, event });
+  const inspect = async () => (await call('input.getThumbsticks')).result;
+
+  assert.deepEqual(await inspect(), { left: { available: false }, right: { available: false } });
+  assert.deepEqual(sample(0.8, 0), []);
+  assert.deepEqual(sample(0, 0), []);
+  assert.deepEqual(sample(0.64, -0.7), [event('up', 'enter')]);
+  assert.deepEqual(sample(0.65, -0.5), [event('right', 'enter')]);
+  assert.deepEqual(sample(0.46, -0.45), [event('up', 'exit')]);
+  gamepad.buttons[3].pressed = true;
+  assert.deepEqual(sample(0.5, 0), [{ hand: 'left', button: 3, event: 'press' }]);
+  assert.deepEqual(await inspect(), {
+    left: { available: true, x: 0.5, y: 0, pressed: true }, right: { available: false },
+  });
+
+  await call('input.setMode', { mode: 'admin' });
+  assert.deepEqual(dispatched, [{ hand: 'left', button: 3, event: 'release' }, event('right', 'exit')]);
+  assert.deepEqual(sample(-1, 0), []);
+  await call('input.setMode', { mode: 'default' });
+  assert.deepEqual(sample(-1, 0), []);
+  assert.deepEqual(sample(0, 0), []);
+  assert.deepEqual(sample(-1, 0), [event('left', 'enter')]);
+  assert.deepEqual(sample(-1, 0, false), [event('left', 'exit')]);
+  assert.deepEqual((await inspect()).left, { available: false });
+  assert.deepEqual(sample(-1, 0), []);
+  assert.deepEqual(sample(0, 0), []);
+  assert.deepEqual(sample(0, 1), [event('down', 'enter')]);
+  assert.deepEqual(input.sample([]).events, [event('down', 'exit')]);
+  input.reset();
+  assert.deepEqual((await inspect()).left, { available: false });
+});

@@ -3,7 +3,7 @@ import { listTerrain, uploadTerrain } from './terrain.js';
 import { OperationError } from '../client/operations.js';
 import { randomUUID } from 'node:crypto';
 import { describeOperation, invalid } from '../client/operations.js';
-import { captureOperation, inputModeOperations, markOperation, parentSnapshotOperation, poseOperation, sceneLoadOperation } from '../client/api-schema.js';
+import { captureOperation, inputModeOperations, markOperation, parentSnapshotOperation, poseOperation, sceneLoadOperation, thumbsticksOperation } from '../client/api-schema.js';
 import { profileOperation } from '../client/frame-profiler.js';
 import { failure } from '../client/protocol.js';
 import { meshListOperation, listMeshes } from './meshes.js';
@@ -13,7 +13,7 @@ import { listOperation, listTextures, uploadOperation, uploadTexture } from './t
 export function createApi(scene, screenshots, queryViewer) {
   const operations = [
     describeOperation, ...scene.operations, poseOperation, markOperation, parentSnapshotOperation, sceneLoadOperation,
-    ...inputModeOperations, captureOperation, statusOperation, profileOperation, uploadOperation, listOperation, meshListOperation, terrainOperations.upload, terrainOperations.list,
+    ...inputModeOperations, thumbsticksOperation, captureOperation, statusOperation, profileOperation, uploadOperation, listOperation, meshListOperation, terrainOperations.upload, terrainOperations.list,
   ];
   const sceneNames = new Set(scene.operations.map(({ name }) => name));
   const definitions = new Map(operations.map(definition => [definition.name, definition]));
@@ -41,10 +41,10 @@ export function createApi(scene, screenshots, queryViewer) {
         return failure(randomUUID(), error.code, error.message);
       }
     }
-    if (definition === sceneLoadOperation) {
+    if (definition === sceneLoadOperation || definition === thumbsticksOperation) {
       const reply = await queryViewer(operation, params, signal);
       if (reply.success && invalid(reply.result, definition.response, 'result')) {
-        return failure(reply.requestId, 'INVALID_RESPONSE', 'The viewer returned an invalid scene load report.');
+        return failure(reply.requestId, 'INVALID_RESPONSE', `The viewer returned invalid data for ${operation}.`);
       }
       return reply;
     }

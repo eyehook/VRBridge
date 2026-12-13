@@ -219,6 +219,28 @@ For a star field or cloud panorama, upload a seamless 360° equirectangular imag
 
 Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes Admin Settings and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
 
+## Thumbstick movement and input
+
+`scene.getLocomotion` reads the saved walking and smooth turning settings. Each has an independent `enabled` flag and `speed`. Walking uses the left stick and measures speed in meters per second (greater than 0, up to 20). Smooth turning uses horizontal deflection on the right stick and measures speed in degrees per second (greater than 0, up to 360). Scenes without saved settings use enabled walking at 5 m/s and enabled turning at 90°/s.
+
+`scene.setLocomotion` takes a partial configuration in `locomotion`. Include only the fields you want to edit. Changes save with the scene and apply to the connected viewer. Pass `{"locomotion":null}` to restore defaults. `scene.clear` preserves these settings. They govern thumbstick movement only. Room-scale motion, teleporting, and scripted rides work independently.
+
+This `scene.setLocomotion` payload disables walking while retaining smooth turning.
+
+```json
+{ "locomotion": { "walking": { "enabled": false } } }
+```
+
+`input.getThumbsticks` reads the latest sample from the connected viewer. Each hand, `left` and `right`, returns `{"available":true,"x":0,"y":0,"pressed":false}` for a tracked stick or `{"available":false}` when unavailable. Axes range from −1 to 1, with right and down positive. The sample includes the physical click and is available in either input mode. Without a connected viewer, the operation returns `DISCONNECTED`.
+
+This `trigger.create` source runs the trigger's actions locally when the left stick enters the right direction in Default mode.
+
+```json
+{ "type": "thumbstick", "hand": "left", "direction": "right", "event": "enter" }
+```
+
+Directions are `left`, `right`, `up`, and `down`. Each direction independently enters at 0.65 and exits at 0.45 of deflection along its axis, so a diagonal can enter two directions. Use an `exit` trigger to clean up a held effect. Tracking loss, session end, and entering Admin emit exits for active directions. A direction must return to or below its release threshold before a held stick can enter again after tracking resumes or Default mode returns. Thumbstick triggers work independently of the saved walking and turning flags. For physical stick clicks, use the existing controller button source with `"button":"thumbstick"`.
+
 ## Scene triggers and actions
 
 The bridge saves volume and trigger definitions with the rest of the scene. An ordered action list belongs to its trigger. The viewer evaluates triggers and executes actions locally. Action effects, cooldown progress, overlap history, and one-shot consumption exist only in the running viewer. Reloading the viewer restores authored defaults. `scene.clear` clears saved behaviors along with scene objects.
@@ -251,6 +273,7 @@ Use the returned volume ID in a spatial trigger.
 - Spatial sources support `enter` and `exit`. The target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
 - The first valid sample establishes overlap. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make a pair inactive until it is valid again.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin or losing an input source sends releases for outstanding Default-mode presses. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
+- Use a [thumbstick direction source](#thumbstick-movement-and-input) for stick enter and exit events.
 - Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Any trigger can be invoked manually, subject to enablement, one-shot consumption, and cooldown.
 - Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
@@ -265,6 +288,7 @@ Use the returned volume ID in a spatial trigger.
 | `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
 | `player.followPath` | Inline 3D world `path` and its `motion` profile. Starts a new ride. |
 | `player.stop` | Ends the ride at its current position. |
+| `state.*` | A declared key and any operands required by the action. See [scene state](#scene-state). |
 
 An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
 
@@ -329,6 +353,57 @@ A ride starts immediately at the first position sampled by the motion profile, m
 ```
 
 One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. With terrain loaded, thumbstick walking resumes terrain following once the player is within bounds. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
+
+## Scene state
+
+Declare scene-wide keys with a finite JSON number (integer or fractional), boolean, or string. A key is a case-sensitive string of 1–128 characters. A scene can have up to 256 keys. The initial value sets the key's type for the life of its declaration.
+
+| Operation | Parameters | Result |
+| --- | --- | --- |
+| `state.create` | `{ "key": "score", "initial": 0 }` | Saved definition `{ "key": "score", "initial": 0 }` |
+| `state.update` | `{ "key": "score", "initial": 10 }` | Updated saved definition of the same type |
+| `state.get` | `{ "key": "score" }` | Saved definition |
+| `state.list` | `{}` | Saved definitions in declaration order |
+| `state.delete` | `{ "key": "score" }` | Removed key as `{ "key": "score" }` |
+| `state.inspect` | `{ "key": "score" }` | Live value as `{ "source": "runtime", "key": "score", "value": 100 }` |
+| `state.inspectAll` | `{}` | Live store as `{ "source": "runtime", "entries": [{ "key": "score", "value": 100 }] }` |
+
+Initial definitions save immediately with the scene. In the scene file they appear under `behaviors.state` as rows with the key in `id`, the initial value in `definition.initial`, and a declaration identity in `generation`. Use the public operations to edit those definitions. `scene.summary` includes key names, types, and the keys referenced by each state action. `scene.validateBatch` can dry-run state edits alongside trigger authoring. To delete a key referenced by a saved trigger, first edit or remove that trigger. `scene.clear` removes all state declarations with the scene's behaviors.
+
+A new viewer initializes its live store from the saved values before startup timers and behavior evaluation. Reloading the scene initializes a fresh store. An existing viewer reconnecting to the same bridge keeps live values for declarations that survived the disconnect. Adding a key initializes its live value, updating an initial value changes the next reset without replacing the current live value, and removing a declaration drops its live value. A deleted and redeclared key initializes from the new declaration, including after reconnect. Runtime actions execute locally and never write to the saved definition. The two inspect operations sample the connected viewer on demand and return `DISCONNECTED` when no viewer is available. A missing key returns `OBJECT_NOT_FOUND`.
+
+### State actions
+
+Use any state action in a trigger's ordered `actions` list or invoke one through `action.execute`. Use `action.executeBatch` to execute an ordered list immediately. Each action sees the live results of preceding actions. Use `{"literal": value}` for a literal operand or `{"state": "otherKey"}` to read a declared key at execution time. For example, the string literal `{"literal":"bonus"}` is the text “bonus”.
+
+| Action type | Allowed target value | Fields besides `type` | Effect |
+| --- | --- | --- | --- |
+| `state.set` | Any | `key`, `operand` | Replace with a value of the declared type |
+| `state.reset` | Any | `key` | Restore the saved initial value |
+| `state.resetAll` | All keys | None | Restore every saved initial value |
+| `state.add`, `state.subtract`, `state.multiply`, `state.divide` | Number | `key`, `operand` | Apply the indicated arithmetic |
+| `state.modulo` | Number | `key`, `operand` | Take the remainder, with the sign of the dividend for a nonzero result |
+| `state.min`, `state.max` | Number | `key`, `operand` | Keep the smaller or larger value |
+| `state.clamp` | Number | `key`, `min`, `max` | Constrain the value to the inclusive range. Both bounds use operand syntax |
+| `state.toggle` | Boolean | `key` | Invert the value |
+| `state.and`, `state.or` | Boolean | `key`, `operand` | Apply logical AND or OR |
+| `state.append` | String | `key`, `operand` | Concatenate the operand after the current value |
+
+Reset actions affect only state entries. State actions emit no events. Values and operands must match the declared types exactly. VRBridge rejects undeclared keys, duplicate declarations, incompatible type changes, division or remainder by zero, reversed clamp bounds, and non-finite numbers or results. Saved triggers are checked when authored and loaded. Live operands may still make an action fail at execution time. The failed action leaves its target unchanged. An ordered sequence stops at the failing action and keeps earlier effects. Check the error from `action.execute`, the batch result's `error`, or `trigger.inspect` under `last.error`.
+
+For example, with `score` initially 100 and `bonus` initially 50, the following `trigger.create` parameters set `score` to 300 when the right trigger is pressed in Default mode.
+
+```json
+{
+  "source": { "type": "controller", "hand": "right", "button": "trigger", "event": "press" },
+  "actions": [
+    { "type": "state.add", "key": "score", "operand": { "state": "bonus" } },
+    { "type": "state.multiply", "key": "score", "operand": { "literal": 2 } }
+  ]
+}
+```
+
+Bind an existing timer expiration or pressable event the same way. To restore the initial values from a reset button, use `[{ "type": "state.resetAll" }]` as that trigger's action list.
 
 ## Bounded controls and reversible playback
 

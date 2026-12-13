@@ -3,11 +3,12 @@ import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
 import { lightNeedsDirection, maxLights } from '../client/lighting-schema.js';
+import { isStateAction, stateDefinitions, validateStateAction } from '../client/scene-state.js';
 import { behaviorCollections } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { floorSchema, geometryIssue, sceneOperations, skySchema, tuple } from '../client/api-schema.js';
+import { floorSchema, geometryIssue, locomotionSchema, sceneOperations, skySchema, tuple } from '../client/api-schema.js';
 import { instanceBytes, maxInstanceCount, packInstances, unpackInstances } from '../client/instance-format.js';
 import { invalid } from '../client/operations.js';
 
@@ -49,7 +50,7 @@ export async function openSceneStorage() {
       throw error;
     }
     try {
-      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], paths = [], behaviors = {}, floor = null, floorVisible = true, sky = null, terrain = null } = JSON.parse(bytes);
+      const { format, nextId, objects, instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], paths = [], behaviors = {}, floor = null, floorVisible = true, sky = null, terrain = null, locomotion } = JSON.parse(bytes);
       if ((format !== 5 && format !== 6) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, definitions.list.response) || invalid(floor, floorSchema) || typeof floorVisible !== 'boolean' || invalid(sky, skySchema) || invalid(terrain, terrainSelection) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
@@ -57,6 +58,9 @@ export async function openSceneStorage() {
           new Set(objects.map(object => object.id)).size !== objects.length ||
           objects.some(({ id }) => !/^object-[1-9]\d*$/.test(id) || Number(id.slice(7)) > nextId)) {
         throw new Error('Invalid saved scene contents.');
+      }
+      if (locomotion !== undefined && invalid(locomotion, locomotionSchema)) {
+        throw new Error('Invalid saved locomotion settings.');
       }
       const lights = objects.filter(object => object.type === 'light');
       if (lights.length > maxLights || (format === 5 && lights.length) || lights.some(({ light }) => lightNeedsDirection(light))) {
@@ -126,10 +130,16 @@ export async function openSceneStorage() {
         collections.set(id, collection);
         assets.set(id, { ...asset, collection });
       }
-      for (const [kind, { list }] of Object.entries(behaviorCollections)) {
+      for (const [kind, { list }] of Object.entries({ ...behaviorCollections, state: stateDefinitions })) {
         const rows = behaviors[kind] ?? [];
         if (invalid(rows, list) || new Set(rows.map(({ id }) => id)).size !== rows.length) {
-          throw new Error('Invalid saved behavior definitions.');
+          throw new Error(`Invalid saved ${kind} definitions or duplicate IDs.`);
+        }
+      }
+      const state = new Map((behaviors.state ?? []).map(row => [row.id, row]));
+      for (const { definition } of behaviors.trigger ?? []) {
+        for (const action of definition.actions) {
+          if (isStateAction(action.type)) validateStateAction(action, state);
         }
       }
       const controls = behaviors.control ?? [];
@@ -139,14 +149,14 @@ export async function openSceneStorage() {
       }
       return {
         nextId: format === 5 ? nextId + 2 : nextId, objects: format === 5 ? withDefaultLights(objects, nextId) : objects,
-        collections, animations, paths, behaviors, floor, floorVisible, sky, terrain,
+        collections, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion,
       };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
   }
 
-  async function save({ objects, nextId, collections, animations, paths, behaviors, floor, floorVisible, sky, terrain }, signal) {
+  async function save({ objects, nextId, collections, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion }, signal) {
     const temporary = join(sceneDirectory, `scene-${randomUUID()}.tmp`);
     const nextAssets = new Map();
     const staged = [];
@@ -174,7 +184,7 @@ export async function openSceneStorage() {
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 6, objects, nextId, instanceAssets, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      await writeFile(temporary, JSON.stringify({ format: 6, objects, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

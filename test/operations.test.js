@@ -624,3 +624,20 @@ test('selective inheritance preserves an animated group pivot and uniform scale'
   assert.equal(world.evaluated.matrix[10], 6);
   assert.deepEqual(scene.getObjectByName('Upright').position.toArray(), [0, 2, 0]);
 });
+
+test('walking and turning can be disabled independently and use authored speeds', () => {
+  const rig = new Object3D();
+  const move = createLocomotion(rig);
+  const head = { orientation: new Quaternion(), position: new Vector3() };
+  move(head, 0, -1, -1, 1, {
+    walking: { enabled: false, speed: 5 }, turning: { enabled: true, speed: 45 },
+  });
+  assert.deepEqual(rig.position.toArray(), [0, 0, 0]);
+  const rotation = rig.quaternion.clone();
+  assert.ok(Math.abs(rotation.angleTo(new Quaternion()) - Math.PI / 4) < 1e-12);
+  move(head, 0, -1, -1, 0.5, {
+    walking: { enabled: true, speed: 2 }, turning: { enabled: false, speed: 90 },
+  });
+  assert.ok(Math.abs(rig.position.length() - 1) < 1e-12);
+  assert.ok(rotation.equals(rig.quaternion));
+});

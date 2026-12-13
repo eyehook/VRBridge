@@ -1,5 +1,6 @@
+import { stateActions, stateLiveOperations } from './scene-state.js';
 import { object } from './operations.js';
-import { pathMotion, tuple, worldPath, worldPosition } from './api-schema.js';
+import { pathMotion, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
 import { parentReferences } from './parenting.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
@@ -28,6 +29,9 @@ const source = choices(
     hand: { enum: ['left', 'right'] }, event: { enum: ['press', 'release'] },
     button: { enum: ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'] },
   }),
+  tagged('type', 'thumbstick', {
+    hand: { enum: ['left', 'right'] }, direction: { enum: stickDirections }, event: { enum: ['enter', 'exit'] },
+  }),
   tagged('type', 'pressable', { pressable: id, event: { enum: ['contact', 'press', 'release', 'cancel'] } }),
   tagged('type', 'timer', { timer: id, scope: timerScope }, ['scope']),
   tagged('type', 'manual'),
@@ -39,6 +43,7 @@ export const targetsSavedTimer = ({ type, scope }) =>
   (type === 'timer.start' || type === 'timer.stop') && scope !== 'temporary';
 
 export const actionSchema = choices(
+  ...stateActions,
   { ...tagged('type', 'player.teleport', { position: worldPosition }),
     description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
   { ...tagged('type', 'player.followPath', { path: worldPath, motion: pathMotion }),
@@ -114,6 +119,7 @@ const batchResult = object({
   error: object({ index: { type: 'integer', minimum: 0 }, message: { type: 'string' } }, ['index', 'message']),
 }, ['completed', 'actionMs']);
 export const behaviorLiveOperations = {
+  ...stateLiveOperations,
   inspectTimer: operation('timer.inspect', 'Read a viewer timer’s countdown and expiration count. Scope defaults to saved.',
     object({ id, scope: timerScope }, ['id']),
     object({
