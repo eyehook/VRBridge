@@ -1,3 +1,4 @@
+import { audio } from './audio-fixture.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -15,16 +16,35 @@ test('the restored gallery transfers hands, hits moving ducks and refills off to
   t.mock.method(performance, 'now', () => clock);
   const initial = JSON.parse(await readFile(gallery, 'utf8'));
   const findTrigger = name => initial.behaviors.trigger.find(row => row.definition.name === name).id;
+  const filters = initial.behaviors.trigger.filter(row => row.definition.source.cast);
+  const sparks = initial.objects.filter(o => o.particles);
+  assert.equal(sparks.length, 1);
+  const emitter = sparks[0].id;
+  const { soundId } = filters[0].definition.actions[2];
+  for (const { definition } of filters) {
+    assert.deepEqual(definition.actions.map(a => a.type), ['animation.play', 'particles.burst', 'sound.play']);
+    assert.equal(definition.actions[1].target, emitter);
+  }
+  const path = new URL('sounds/' + soundId + '/', gallery);
+  const clip = JSON.parse(await readFile(new URL('sound.json', path)));
+  const context = audio();
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/sounds/' + soundId);
+    return new Response(await readFile(new URL('audio', path)));
+  });
   const state = createSceneState(limits, {
-    initial, save: () => assert.fail('Runtime actions must not write to disk.'), publish() {},
+    initial, sounds: new Map([[soundId, clip]]), save: () => assert.fail('Runtime actions must not write to disk.'), publish() {},
   });
   const scene = new Scene();
   const left = { status: 'current', matrix: new Matrix4() };
   const right = { status: 'current', matrix: new Matrix4() };
-  const render = createSceneRenderer(scene, new Map([['leftController', left], ['rightController', right]]));
+  const headset = { status: 'current', matrix: new Matrix4() };
+  const render = createSceneRenderer(scene, new Map([['leftController', left], ['rightController', right], ['headset', headset]]),
+    { createAudioContext: () => context });
   const registry = createRegistry();
   render.registerBehaviors(registry);
   for (const message of state.snapshot()) await render(...message);
+  render.activateAudio();
   const tick = (ms, hand) => {
     clock += ms;
     render.tick(clock, hand ? [{ hand, event: 'press', button: 0 }] : []);
@@ -62,7 +82,18 @@ test('the restored gallery transfers hands, hits moving ducks and refills off to
   tick(0, 'left');
   const hit = (await inspect('Tip duck0 from left hand')).last;
   assert.equal(hit.match.anchor.id, initial.objects.find(obj => obj.label === 'Duck 1 hitbox').id);
-  assert.equal(hit.completed, 1);
+  assert.equal(hit.completed, 3);
+  assert.equal(context.sources.length, 1);
+  const result = { position: hit.match.position, requested: 12, spawned: 12, skipped: 0 };
+  assert.deepEqual(hit.bursts, [{ index: 1, target: emitter, ...result }]);
+  assert.deepEqual(render.particleStats(emitter).lastBurst, result);
+  const { position } = scene.getObjectByProperty('isPoints', true).geometry.attributes;
+  const checkOrigins = () => {
+    for (let i = 0; i < 12; i++) {
+      assert.deepEqual(new Vector3().fromBufferAttribute(position, i).toArray(), hit.match.position.map(Math.fround));
+    }
+  };
+  checkOrigins();
   assert.ok(hit.match.distance > 3 && hit.match.distance < 4);
   assert.equal(node('left shot effects').visible, true);
   tick(40);
@@ -71,6 +102,7 @@ test('the restored gallery transfers hands, hits moving ducks and refills off to
   assert.equal(node('left shot effects').visible, false);
   assert.ok(node('Duck 1 hinge').rotation.x < -2);
   assert.ok(duck.getWorldPosition(new Vector3()).y < 1.3);
+  checkOrigins();
 
   aim(left, new Vector3(0, 2.2, -3.94));
   tick(0, 'left');
@@ -92,4 +124,5 @@ test('the restored gallery transfers hands, hits moving ducks and refills off to
   assert.equal((await inspect('Tip duck0 from left hand')).lastCast, null);
   const invoke = await registry.dispatch({ operation: 'trigger.invoke', params: { id: findTrigger('Tip duck0 from left hand') } });
   assert.equal(invoke.error.code, 'INVALID_PARAMETERS');
+  assert.equal(fetch.mock.callCount(), 1);
 });

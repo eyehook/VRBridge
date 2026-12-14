@@ -85,3 +85,92 @@ test('world births inherit spawn-point motion and suppress velocity on tracking 
   await render({ type: 'scene.delete', id: 'spray' });
   assert.equal(scene.getObjectByProperty('isPoints', true), undefined);
 });
+
+test('bursts fill expired holes beyond the continuous probe window and preserve live slots', () => {
+  const anchor = new Group();
+  anchor.scale.setScalar(4);
+  anchor.rotation.z = Math.PI;
+  anchor.position.set(8, 8, 8);
+  const renderer = createParticleRenderer(anchor);
+  const config = { ...particleDefaults, capacity: 19, simulationSpace: 'world', enabled: false,
+    lifetime: 2, speed: 1, spread: 0, size: 0.1, spawnShape: { type: 'point' } };
+  renderer.configure(config);
+  renderer.tick(0, true, true);
+  renderer.burst(12, [1, 2, 3]);
+  renderer.configure({ ...config, lifetime: 0.1 });
+  renderer.burst(1, [4, 5, 6]);
+  renderer.configure(config);
+  renderer.burst(6, [7, 8, 9]);
+  renderer.tick(0, true, true);
+  const { position, velocity, birth } = anchor.children[0].geometry.attributes;
+  assert.equal(velocity.getY(0), 1);
+  assert.equal(birth.getZ(0), Math.fround(0.1));
+  const before = birth.data.array.slice();
+  assert.equal(renderer.burst(12, [0, 0, 0]).skipped, 12);
+  assert.deepEqual(birth.data.array, before);
+  const point = [-1, -2, -3];
+  assert.deepEqual(renderer.burst(2, point, 600), { requested: 2, spawned: 1, skipped: 1, position: point });
+  renderer.tick(600, true, true);
+  assert.equal(position.getX(12), -1);
+  assert.equal(birth.getX(12), Math.fround(0.6));
+  assert.equal(renderer.stats().skippedBirths, 13);
+  assert.deepEqual(birth.data.array.slice(0, 12 * 14), before.slice(0, 12 * 14));
+  assert.deepEqual(birth.data.array.slice(13 * 14), before.slice(13 * 14));
+  renderer.control('reset');
+  assert.equal(renderer.stats().lastBurst, undefined);
+  assert.equal(renderer.burst(19, point).spawned, 19);
+});
+
+test('bursts share seeded sampling without disturbing continuous scheduling or inheriting scale', () => {
+  const anchor = new Group();
+  anchor.scale.setScalar(3);
+  const renderer = createParticleRenderer(anchor);
+  renderer.configure({ ...particleDefaults, simulationSpace: 'world', capacity: 10, seed: 77, prewarm: false,
+    size: 1, lifetime: 3, emissionRate: 10, spawnShape: { type: 'disk', radius: 0.5 } });
+  function sample() {
+    renderer.tick(0, true, true);
+    renderer.tick(150, true, true);
+    renderer.burst(2, [1, 0, 1], 200);
+    renderer.tick(200, true, true);
+    const { birth, position } = anchor.children[0].geometry.attributes;
+    assert.equal(renderer.stats().submittedSlots, 4);
+    assert.deepEqual([0, 1, 2, 3].map(i => birth.getZ(i)), [3, 1, 1, 3]);
+    for (const i of [1, 2]) assert.ok(Math.hypot(position.getX(i) - 1, position.getZ(i) - 1) <= 0.5);
+    return birth.data.array.slice();
+  }
+  const first = sample();
+  renderer.control('reset');
+  assert.deepEqual(sample(), first);
+});
+
+test('simultaneous casts at opposite edges share a burst pool in saved trigger order', async () => {
+  const scene = new Scene();
+  const render = createSceneRenderer(scene);
+  const anchor = id => ({ kind: 'entity', id });
+  const object = (id, position) => ({ id, position, type: 'group', scale: 1, visible: true, rotation: [0, 0, 0, 1] });
+  const panel = object('panel', [0, 0, -2]);
+  const objects = [panel, { ...object('pool', [5, 6, 7]), scale: [2, 2, 2], type: 'particleEmitter',
+    particles: { ...particleDefaults, enabled: false, simulationSpace: 'world', capacity: 3 } }];
+  const trigger = ['left', 'right'].map((hand, i) => {
+    const x = i ? 0.99 : -0.99;
+    objects.push(object(hand, [x, 0, 0]), object(hand + 'End', [x, 0, -4]));
+    return { id: hand, definition: {
+      source: { type: 'controller', hand, button: 'primary', event: 'press',
+        cast: { from: anchor(hand), to: anchor(hand + 'End'), set: 'panels', volume: 'v' } },
+      actions: [{ type: 'particles.burst', target: 'pool', count: 2, position: { ref: 'contactPosition' } }],
+    } };
+  });
+  await render({ type: 'scene.snapshot', objects, behaviors: { trigger, volume: [{ id: 'v', definition: {
+    anchor: anchor('panel'), shape: { type: 'box', dimensions: [2, 1, 0.2] }, querySets: ['panels'],
+  } }] } });
+  render.tick(0);
+  await render({ type: 'scene.upsert', object: { ...panel, position: [0, 0, -3] } });
+  render.tick(500, ['right', 'left'].map(hand => ({ hand, button: 4, event: 'press' })));
+  const { position } = scene.getObjectByProperty('isPoints', true).geometry.attributes;
+  assert.deepEqual([0, 1, 2].map(i => position.getX(i)), [-0.99, -0.99, 0.99].map(Math.fround));
+  assert.equal(position.getZ(2), Math.fround(-2.9));
+  const last = render.particleStats('pool').lastBurst;
+  assert.equal(last.requested, 2);
+  assert.equal(last.spawned, 1);
+  assert.equal(last.skipped, 1);
+});

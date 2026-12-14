@@ -2,7 +2,7 @@ import { createSpatialQueries } from './spatial-query.js';
 import { createRandomAction, validateRandomAction } from './random-expression.js';
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
 import { createMotions } from './motion.js';
-import { contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesMatchedTarget } from './behavior-schema.js';
+import { contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
 import { OperationError, wasEdited } from './operations.js';
 import { createSceneStateStore, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
@@ -122,7 +122,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       return;
     }
-    apply(action, batchTime);
+    return apply(usesContactPosition(action) ? { ...action, position: match.position } : action, batchTime);
   }
 
   function executeBatch(actions, match, streams) {
@@ -132,7 +132,8 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       try {
         const action = streams[index]?.resolve() ?? definition;
         const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
-        execute(resolved, last.actionMs, time, match);
+        const result = execute(resolved, last.actionMs, time, match);
+        if (resolved.type === 'particles.burst') (last.bursts ??= []).push({ index, target: resolved.target, ...result });
         last.completed++;
       } catch (error) {
         last.error = { index, code: error instanceof OperationError ? error.code : 'EXECUTION_FAILED', message: error.message };
@@ -261,6 +262,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       if (single && batch.error) throw new OperationError(batch.error.code, batch.error.message);
       const random = inspectRandom(streams);
       const result = single ? { applied: true } : batch;
+      if (single && batch.bursts) {
+        const { position, requested, spawned, skipped } = batch.bursts[0];
+        result.burst = { position, requested, spawned, skipped };
+      }
       return random.length ? { ...result, random } : result;
     }
     registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => run(actions));
@@ -270,7 +275,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => {
       const trigger = get(id);
-      if (trigger.definition.source.cast || trigger.definition.actions.some(action => usesMatchedTarget(action) || needsContact(action))) {
+      if (trigger.definition.source.cast || trigger.definition.actions.some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires an evaluated spatial, cast, or collision match.');
       }
       return fire(trigger, now());

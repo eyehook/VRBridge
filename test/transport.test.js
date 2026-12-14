@@ -969,6 +969,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await render(snapshot);
     render.tick(0);
     const registry = createRegistry();
+    render.registerBehaviors(registry);
     registry.registerDefinition(particleStatsOperation, ({ id }) => render.particleStats(id));
     let sceneQueue = Promise.resolve();
     socket.on('message', data => {
@@ -981,6 +982,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const { result: stats } = await call('particles.stats', { id: emitter.id });
     assert.equal(stats.paused, false);
     assert.equal(stats.submittedSlots, 30);
+    const burst = { type: 'particles.burst', target: emitter.id, position: [1, 2, 3], count: 12 };
+    const preview = await call('action.execute', burst);
+    assert.deepEqual(preview.result.burst, { requested: 12, spawned: 12, skipped: 0, position: burst.position });
+    assert.deepEqual((await call('particles.stats', { id: emitter.id })).result.lastBurst, preview.result.burst);
     assert.equal(stats.simulationSpace, 'world');
     assert.equal((await call('particles.stats', { id: disabled.id })).result.submittedSlots, 0);
     await call('particles.pause', { id: emitter.id });

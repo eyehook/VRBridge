@@ -1,3 +1,4 @@
+import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
 import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
 import { object } from './operations.js';
@@ -77,6 +78,7 @@ export const actionSchema = choices(
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [false] } }, ['anchor', 'volume', 'channel', 'loop']),
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [true] } }, ['anchor', 'volume']),
   tagged('type', 'sound.stop', { channel: id }),
+  tagged('type', 'particles.burst', { target: id, count: burstCount, position: worldPosition }),
   ...stateActions,
   tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
@@ -127,7 +129,10 @@ export const usesMatchedTarget = action => action.target?.ref === 'matchedTarget
 export const needsContact = action => ['motion.reflect', 'motion.slide'].includes(action.type) ||
   action.velocity?.ref === 'relativeVelocity' || action.type === 'motion.setDirection' ||
   action.factor?.ref === 'normalizedContact' || action.operand?.ref === 'normalizedContact';
+export const usesContactPosition = action => action.position?.ref === 'contactPosition';
 export const matchedTargetIssue = ({ source, actions }) =>
+  actions.some(usesContactPosition) && source.type !== 'collision' && !source.cast
+    ? 'contactPosition requires a collision or cast-filtered controller source.' :
   actions.some(a => a.type === 'motion.setDirection' &&
     (Math.hypot(...a.direction) < 1e-12 || Math.hypot(...a.axis) < 1e-12)) ? 'Direction and rotation axis must each have length at least 1e-12.' :
   source.type !== 'collision' && actions.some(needsContact) ? 'This action requires a collision source.' :
@@ -136,6 +141,7 @@ export const matchedTargetIssue = ({ source, actions }) =>
     ? 'A matchedTarget action requires a spatial or collision source with managed entity targets.' : null;
 
 const triggerAction = choices(...actionSchema.oneOf,
+  tagged('type', 'particles.burst', { target: id, count: burstCount, position: tagged('ref', 'contactPosition') }),
   tagged('type', 'motion.setDirection', {
     target: id, direction: tuple(3, factor), axis: tuple(3, factor),
     angleDegrees: contactMap({ type: 'number', minimum: -360, maximum: 360 }),
@@ -211,6 +217,8 @@ const randomSamples = { type: 'array', items: object({
   draws: { type: 'integer', minimum: 0 }, last: choices({ type: 'number' }, { type: 'null' }),
 }, ['index', 'path', 'seed', 'draws', 'last']) };
 const batchResult = object({
+  bursts: list(object({ ...burstResult.properties, index: { type: 'integer', minimum: 0 }, target: id },
+    [...burstResult.required, 'index', 'target']), 32),
   random: randomSamples,
   completed: { type: 'integer', minimum: 0 }, actionMs: time,
   remaining: { type: 'integer', minimum: 0 },
@@ -291,5 +299,5 @@ export const behaviorLiveOperations = {
     object({ id, timing: object(contactTiming, ['contactMs', 'activationMs']), enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
       lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },
     ['id', 'enabled', 'contact', 'activated', 'depression', 'lastCancellation'])),
-  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, object({ applied: boolean, random: randomSamples }, ['applied'])),
+  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, object({ applied: boolean, burst: burstResult, random: randomSamples }, ['applied'])),
 };

@@ -1,31 +1,37 @@
-# Duck gallery | VRBridge 0.2.94
+# Proposal for particle bursts at contact points
 
-[Saved gallery](examples/duck-gallery/scene-data/scene.json) · December 14, 2026
+December 14, 2026 · VRBridge 0.2.96 · Proposed API
 
-## Play
+The duck gallery currently emits sparks from an authored point on the front of each duck. A controller cast already reports the exact world-space intersection in `last.match.position`. A saved trigger needs a way to pass that position to a particle action during the same event.
 
-The local startup scene is ready. Run `./start.sh`, open the printed URL on Quest and enter VR in Default mode. On a fresh checkout, copy `examples/duck-gallery/scene-data` to the repository root as `scene-data` before starting. Back up any existing startup scene before replacing it.
+## Proposed action
 
-The toy starts in your right hand. Both toy assemblies pitch 45 degrees down from the controller grip. The muzzle, tracer and collision segment inherit the same tilt. Pull the trigger on the other hand to take it, then pull again to fire. Five ducks cross the back of the booth. A hit tips a duck down while its carriage keeps moving. Each duck returns upright behind the left housing and re-enters on its next lap.
+Add `particles.burst`. It takes the ID of an authored world-space particle emitter, a particle count, and either a literal world position or a reference to the current trigger match's position. A single emitter can supply the effect for every target.
 
-The conveyor and knockdown arrangement draw on [Ohio Art's mechanical duck gallery](https://toytales.ca/carnival-shooting-gallery-from-ohio-art-co-1960s/) and this [motorized carnival gallery with targets that reset every revolution](https://www.1stdibs.com/furniture/folk-art/carnival-art/motorized-carnival-shooting-gallery/id-f_3042312/).
+```json
+{
+  "type": "particles.burst",
+  "target": "object-impact-sparks",
+  "count": 12,
+  "position": { "ref": "contactPosition" }
+}
+```
 
-## API changes
+- Resolve `contactPosition` from the current match on a controller cast-filter or motion collision trigger. Use the sampled world coordinates even if an earlier action has already moved the target. Reject the reference on other trigger sources and in manual invocation or standalone action batches. A literal `position: [x, y, z]` also works with `action.execute` for previewing the effect.
+- Spawn the requested particles once, using the emitter's existing shape, direction, speed, lifetime, and appearance. The supplied point is the spawn origin. Shape and direction use world axes and unit scale for this action. For a point emitter, all particles begin at the contact coordinate. They then simulate independently of the target and emitter transform.
+- Keep continuous emission independent. A burst can run with continuous emission disabled, and it does not restart the emitter clock, clear living particles, or change saved settings. Reject playback while the emitter is paused and report the reason.
+- Start with a count limit of 256 per action, subject to the emitter's capacity. Reject invalid counts and non-world-space emitter targets during authoring and load. At runtime, use available slots without evicting live particles. Report the requested, spawned, and skipped counts, including when the buffer is full.
 
-- **Controller cast filters.** A saved controller trigger can now specify `source.cast` with `from`, `to`, `set`, and `volume`. It fires only when that volume is the nearest available hit on the segment. The gallery shares a cast across the active hand's five filters. The side housings and lower shield are occluders in the same query set. See [segment casts](API.md#segment-casts-and-line-of-sight).
-- **Cast diagnostics and relationships.** `trigger.inspect.lastCast` records the latest evaluated cast, including a miss or unavailable endpoint. Successful hits also appear in `last.match`. `scene.summary` and `scene.dependencies` expose the saved links. Editing a referenced volume to remove its required set is rejected. Deleting the referenced volume or an endpoint removes dependent filters.
-- **Four-sided cones.** `cone.geometry.radialSegments` accepts 3–96. The default remains 24, including for old scenes. The gallery uses 4 to draw a very thin square-pyramid tracer. Collision uses its centerline against authored query volumes.
+## Gallery binding
 
-## Authoring feedback
+Use one shared, continuously disabled world-space emitter for the sparks. On each confirmed duck hit, play the fall animation, run the burst at the sampled contact point, and play the existing positional ping. This replaces the five pulse emitters and their timers. The invisible cast still selects the nearest duck, and the existing booth volumes can still occlude it.
 
-A saved one-shot carriage track can restart itself on completion and reset its hinge in the same action list. Staggered startup timers establish the spacing. Trigger visibility and enablement let two grip-mounted copies act as one transferable toy. Both techniques run entirely in the viewer and the saved scene has no external asset dependencies.
+## Architectural review and verification
 
-A viewer-local pose snapshot action would let short-lived effects stay exactly on their sampled firing line. The 80 ms tracer currently follows the grip while visible. The hit test samples the barrel pose at the trigger event. A generic nearest-hit dispatch with a result binding could also replace one filter per target and drive visuals such as a tracer that ends at the contact point.
+- **Offline and portable.** Save the ordinary emitter and trigger action together. Resolve the match and spawn particles in the viewer. A fresh viewer restores the authored configuration without restoring live particles.
+- **Declarative and reusable.** Use the same action for a cast against a duck, a collision with a ball, or a scripted effect at a supplied world point. A source must provide a contact position before it can use the reference. Execute bursts in existing trigger and action order and use the emitter's seeded random sequence for reproducibility.
+- **Inspectable and validated.** Show the emitter link in `scene.summary` and `scene.dependencies`. Remove dependent burst actions when their emitter is deleted. Expose the latest burst position and counts in `particles.stats`, and report action failures in `trigger.inspect`.
+- **Runtime cost.** Reuse existing particle slots and the collision or cast result. The action adds work proportional to the particles spawned and requires no extra spatial query. On Quest 3, measure frame time, missed frames, skipped births, and trigger-to-visible latency for 12 sparks per hit and for repeated bursts that fill the buffer. These measurements remain outstanding.
+- **Acceptance tests.** Aim at different edges of a moving target and verify that particles originate at the reported intersection even as the target falls. Cover simultaneous hits, full capacity, offline replay, save and reload, invalid source references, and the literal-position preview.
 
-Keep future extensions declarative, optional and validated. Preserve saved ordering for ties and expose configured links through scene queries and evaluated results through runtime diagnostics.
-
-## Verification
-
-The gallery was validated and saved in one public API batch. A headless viewer restored the saved scene and simulated transfer, a hit, a miss, flash timing, hinged knockdown, recycling, another hit and unavailable tracking without a bridge connection. The enabled filters share one segment query per press against nine volumes. The author tested the gallery on Quest and reported satisfactory results. No numerical Quest frame times or input-to-flash latency figures were recorded here.
-
-On December 14, 2026, the [controller cast benchmark](benchmarks/controller-casts.js) measured 0.0045 ms median and 0.0070 ms p95 CPU time per synthetic release on Apple M2 with Node 24.22.3. After 300 warmups, 1,000 releases each evaluated five filters against nine spheres, five moving. The benchmark verified one shared cast and one action per release. It excludes rendering, tracking and display latency. Run `node benchmarks/controller-casts.js` to repeat it.
+See [segment casts](API.md#segment-casts-and-line-of-sight), [kinematic collision events](API.md#kinematic-motion-and-collision-events), and [particle emitters](API.md#particle-emitters).

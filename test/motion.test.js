@@ -270,3 +270,67 @@ test('runtime sample includes a moving parent, local playback and a scaled off-c
   assert.deepEqual((await run('scene.getTransform', { id: child.id })).world.evaluated.position, [4,0,0]);
   assert.deepEqual(saved(), before);
 });
+
+test('collision bursts use the original contact after reset and reject manual invocation', async () => {
+  const { run, tick, make, scene } = await fixture();
+  const ball = await make(0), wall = await make(1.11);
+  const { id: motion } = await run('motion.create', { target: ball, velocity: [100, 0, 0], radius: .1 });
+  const { id: target } = await run('scene.create', { type: 'particleEmitter',
+    particles: { simulationSpace: 'world', enabled: false, spawnShape: { type: 'point' } } });
+  const burst = { type: 'particles.burst', target, count: 2, position: { ref: 'contactPosition' } };
+  const source = { type: 'collision', motion, target: box(wall) };
+  const { id } = await run('trigger.create', { source, actions: [{ type: 'motion.reset', target: motion }, burst] });
+  const only = await run('trigger.create', { source, actions: [burst], enabled: false });
+  await assert.rejects(run('trigger.invoke', { id: only.id }), /match/);
+  tick(0);
+  tick(.02);
+  const { last } = await run('trigger.inspect', { id });
+  assert.equal(last.completed, 2);
+  near(last.match.position[0], 1.1);
+  assert.deepEqual(last.bursts[0].position, last.match.position);
+  const points = scene.getObjectByProperty('isPoints', true);
+  near(points.geometry.attributes.position.getX(0), 1.1);
+});
+
+test('burst preview, ordered saturation, paused failure, saved validation and cleanup', async () => {
+  const { run, tick, saved } = await fixture();
+  const { id: target } = await run('scene.create', { type: 'particleEmitter',
+    particles: { simulationSpace: 'world', enabled: false, capacity: 3 } });
+  const source = { type: 'manual' };
+  const position = [1, 2, 3];
+  const burst = { type: 'particles.burst', target, count: 2, position };
+  const contact = { ...burst, position: { ref: 'contactPosition' } };
+  for (const count of [0, 1.5, 4, 257]) {
+    await assert.rejects(run('trigger.create', { source, actions: [{ ...burst, count }] }));
+    await assert.rejects(run('action.execute', { ...burst, count }));
+  }
+  await assert.rejects(run('trigger.create', { source, actions: [contact] }), /contactPosition/);
+  await assert.rejects(run('action.execute', contact));
+  await assert.rejects(run('action.executeBatch', { actions: [burst, contact] }));
+  const local = await run('scene.create', { type: 'particleEmitter' });
+  await assert.rejects(run('trigger.create', { source, actions: [{ ...burst, target: local.id }] }), /world/);
+  await assert.rejects(run('action.execute', { ...burst, target: local.id }), /world/);
+  const { id } = await run('trigger.create', { source, actions: [burst] });
+  const preview = await run('action.execute', burst);
+  assert.deepEqual(preview.burst, { requested: 2, spawned: 2, skipped: 0, position });
+  const batch = await run('action.executeBatch', { actions: [burst, burst] });
+  assert.deepEqual(batch.bursts.map(b => [b.index, b.spawned, b.skipped]), [[0, 1, 1], [1, 0, 2]]);
+  tick(0);
+  await run('action.execute', { type: 'particles.pause', target });
+  await run('trigger.invoke', { id });
+  assert.equal((await run('trigger.inspect', { id })).last.error.code, 'EMITTER_PAUSED');
+  await assert.rejects(run('action.execute', burst), /Resume/);
+  for (const particles of [{ capacity: 1 }, { simulationSpace: 'local' }]) {
+    await assert.rejects(run('scene.update', { id: target, particles }));
+    const bad = structuredClone(saved());
+    Object.assign(bad.objects.find(o => o.id === target).particles, particles);
+    await assert.rejects(fixture(bad), /Invalid saved trigger/);
+  }
+  const restart = await fixture(saved());
+  const fresh = await restart.run('action.execute', burst);
+  assert.equal(fresh.burst.spawned, 2);
+  assert.equal((await run('scene.summary')).triggers[0].actions[0].target, target);
+  assert.equal((await run('scene.dependencies', { id: target })).inbound[0].from.id, id);
+  await run('scene.delete', { id: target });
+  assert.deepEqual(await run('trigger.list'), []);
+});

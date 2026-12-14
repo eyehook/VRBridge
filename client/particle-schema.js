@@ -59,6 +59,19 @@ export function particleIssue(config) {
   return null;
 }
 
+export const burstCount = { ...integer(256), minimum: 1 };
+export const burstResult = object({
+  position: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'number' } },
+  requested: burstCount, spawned: integer(256), skipped: integer(256),
+}, ['position', 'requested', 'spawned', 'skipped']);
+
+export function burstIssue(config, count) {
+  if (!Number.isInteger(count) || count < 1 || count > burstCount.maximum) return 'Burst count must be an integer from 1 to 256.';
+  if (config.simulationSpace !== 'world') return 'Particle bursts require a world-space emitter.';
+  if (count > config.capacity) return 'Burst count exceeds emitter capacity.';
+  return null;
+}
+
 export const particleStatsOperation = {
   name: 'particles.stats',
   description: 'Read compact particle statistics from the connected viewer. Submitted slots include expired particles until recycled.',
@@ -67,6 +80,7 @@ export const particleStatsOperation = {
     id: { type: 'string' }, enabled: boolean, paused: boolean, simulationSpace: fields.simulationSpace,
     capacity: fields.capacity, emissionRate: fields.emissionRate, submittedSlots: integer(maxParticleCapacity),
     skippedBirths: integer(Number.MAX_SAFE_INTEGER), attributeBytes: integer(Number.MAX_SAFE_INTEGER),
+    lastBurst: burstResult,
     pointSizeRange: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } },
   }, ['id', 'enabled', 'paused', 'simulationSpace', 'capacity', 'emissionRate', 'submittedSlots', 'skippedBirths', 'attributeBytes']),
 };

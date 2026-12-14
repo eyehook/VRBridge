@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { maxLifetimeKeys } from './particle-schema.js';
+import { OperationError } from './operations.js';
+import { burstIssue, maxLifetimeKeys } from './particle-schema.js';
 
 const stride = 14;
 const maxBirthGap = 0.25;
@@ -149,6 +150,7 @@ export function createParticleRenderer(anchor) {
 
   let config, buffer, capacity, paused = false, revision = 0;
   let clock, carry, cursor, used, skipped, lastFrame, lastDeath, warming, history, wasEmitting, randomState;
+  let expiry, lastBurst;
   let dirtyStart = Infinity;
   let dirtyEnd = 0;
   let wrote = false;
@@ -169,6 +171,8 @@ export function createParticleRenderer(anchor) {
     history = wasEmitting = false;
     warming = prewarm;
     randomState = config.seed;
+    lastBurst = undefined;
+    expiry?.fill(-Infinity);
     buffer.array.fill(0);
     dirtyStart = 0;
     dirtyEnd = buffer.array.length;
@@ -184,6 +188,9 @@ export function createParticleRenderer(anchor) {
     points.geometry.dispose();
     points.geometry = new THREE.BufferGeometry();
     capacity = config.capacity;
+    // World slots are leaves of a compact minimum-expiry tree. A full pool
+    // costs one comparison, and a fragmented pool needs at most 16 levels.
+    expiry = config.simulationSpace === 'world' ? new Float64Array(2 * capacity) : null;
     buffer = new THREE.InterleavedBuffer(new Float32Array(capacity * stride), stride)
       .setUsage(THREE.DynamicDrawUsage);
     points.geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
@@ -252,7 +259,18 @@ export function createParticleRenderer(anchor) {
     }
   }
 
-  function birth(time, lifetime, matrix, inverseDelta) {
+  function recordExpiry(slot, death) {
+    let i = capacity + slot;
+    expiry[i] = death;
+    while (i > 1) {
+      i >>= 1;
+      const next = Math.min(expiry[2 * i], expiry[2 * i + 1]);
+      if (expiry[i] === next) break;
+      expiry[i] = next;
+    }
+  }
+
+  function birth(time, lifetime, matrix, inverseDelta, origin) {
     const records = buffer.array;
     let offset;
     // Bound CPU work per birth. Expired holes outside this probe window can be reused by later births.
@@ -263,6 +281,14 @@ export function createParticleRenderer(anchor) {
         offset = candidate;
         break;
       }
+    }
+    if (offset === undefined && origin && expiry[1] <= time) {
+      let i = 1;
+      while (i < capacity) {
+        i *= 2;
+        if (expiry[i] > time) i++;
+      }
+      offset = (i - capacity) * stride;
     }
     if (offset === undefined) {
       skipped = Math.min(Number.MAX_SAFE_INTEGER, skipped + 1);
@@ -276,7 +302,8 @@ export function createParticleRenderer(anchor) {
     velocity.copy(axis).multiplyScalar(cosine).addScaledVector(tangent, sine * Math.cos(angle))
       .addScaledVector(bitangent, sine * Math.sin(angle)).multiplyScalar(sample(config.speed));
     let size = sample(config.size);
-    if (uniforms.worldSpace.value) {
+    if (origin) position.add(origin);
+    else if (uniforms.worldSpace.value) {
       position.applyMatrix4(matrix);
       velocity.applyMatrix3(linear);
       size *= uniforms.localScale.value;
@@ -296,15 +323,41 @@ export function createParticleRenderer(anchor) {
     records[offset + 11] = lerp(colorLow.g, colorHigh.g, tone);
     records[offset + 12] = lerp(colorLow.b, colorHigh.b, tone);
     records[offset + 13] = sample(config.opacity);
-    lastDeath = Math.max(lastDeath, records[offset + 6] + records[offset + 7]);
+    const death = records[offset + 6] + records[offset + 7];
+    if (expiry) recordExpiry(offset / stride, death);
+    lastDeath = Math.max(lastDeath, death);
     used = Math.max(used, offset / stride + 1);
     dirtyStart = Math.min(dirtyStart, offset);
     dirtyEnd = Math.max(dirtyEnd, offset + stride);
     wrote = true;
   }
 
+  const burstOrigin = new THREE.Vector3();
+
+  function burst(count, point, frameTime) {
+    const issue = burstIssue(config, count);
+    if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
+    if (paused) throw new OperationError('EMITTER_PAUSED', 'Resume the particle emitter before requesting a burst.');
+    // Trigger evaluation precedes tick. Sample this frame's age without
+    // advancing the continuous emission schedule or its transform history.
+    const time = clock + elapsed(frameTime);
+    burstOrigin.fromArray(point);
+    let spawned = 0;
+    while (spawned < count && expiry[1] <= time) {
+      birth(time, sample(config.lifetime), null, 0, burstOrigin);
+      spawned++;
+    }
+    skipped = Math.min(Number.MAX_SAFE_INTEGER, skipped + count - spawned);
+    lastBurst = { position: [...point], requested: count, spawned, skipped: count - spawned };
+    return lastBurst;
+  }
+
+  function elapsed(now) {
+    return lastFrame === undefined || now === undefined ? 0 : Math.max(0, (now - lastFrame) / 1000);
+  }
+
   function tick(now, available, continuousPose) {
-    const dt = lastFrame === undefined ? 0 : Math.max(0, (now - lastFrame) / 1000);
+    const dt = elapsed(now);
     lastFrame = now;
     if (!paused) clock += dt;
     uniforms.clock.value = clock;
@@ -360,7 +413,7 @@ export function createParticleRenderer(anchor) {
   }
 
   return {
-    configure, tick,
+    configure, tick, burst,
     control(action) {
       if (action === 'reset') clear(false);
       else {
@@ -384,6 +437,7 @@ export function createParticleRenderer(anchor) {
         enabled: config.enabled, paused, simulationSpace: config.simulationSpace, capacity,
         emissionRate: config.emissionRate, submittedSlots: points.visible ? used : 0,
         skippedBirths: skipped, attributeBytes: buffer.array.byteLength,
+        ...(lastBurst ? { lastBurst } : {}),
         ...(pointRange ? { pointSizeRange: Array.from(pointRange) } : {}),
       };
     },

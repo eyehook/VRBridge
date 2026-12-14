@@ -460,6 +460,7 @@ Use the returned volume ID in a spatial trigger.
 | `animation.play`, `animation.pause`, `animation.resume`, `animation.seek` | Animation ID. Seek takes `time` in seconds. |
 | `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
 | [`sound.play`, `sound.stop`](#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
+| [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count` and literal or matched `position`. |
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
@@ -956,7 +957,7 @@ Birth settings apply to new particles. Motion fields, lifetime tracks, and rende
 
 | Operation | Behavior |
 | --- | --- |
-| `scene.update` with `{"particles":{"enabled":false}}` | Stop births and let existing particles expire while unpaused. Re-enable to resume births. |
+| `scene.update` with `{"particles":{"enabled":false}}` | Stop continuous births and let existing particles expire while unpaused. Re-enable to resume births. |
 | `particles.pause` with `{"id":"object-1"}` | Freeze particle age and births. Local particles continue following the emitter transform. |
 | `particles.play` or `particles.resume` with an ID | Continue the clock independently of enablement. |
 | `particles.reset` with an ID | Clear particles, clock, schedule, random sequence, and skipped count. Preserve pause and enabled state. Continuous emission restarts without prewarm. |
@@ -964,9 +965,37 @@ Birth settings apply to new particles. Motion fields, lifetime tracks, and rende
 
 The saved scene contains emitter definitions and ordinary animation tracks. The bridge restores emitters unpaused on startup. A viewer reload starts a fresh particle population, and a socket reconnect in the same viewer can retain the population and bridge playback state. Ordinary animation loading remains unchanged.
 
-The viewer submits an emitter’s occupied buffer extent. The shader discards expired slots, so `submittedSlots` can exceed the living count. CPU scheduling probes up to eight slots for each birth and skips the birth if none is available. This can skip births while other slots are free. It limits continuous emission to 2,048 births per render frame and discards missed demand after gaps over 250 ms. The clock advances across those gaps while unpaused, so old particles can still expire. Each slot uses 56 bytes of vertex attributes in CPU storage and the matching GPU buffer. Draws cease once the last possible particle has expired.
+The viewer submits an emitter’s occupied buffer extent. The shader discards expired slots, so `submittedSlots` can exceed the living count. Continuous emission probes up to eight slots for each birth and skips the birth if none is available. This can skip births while other slots are free. It limits continuous emission to 2,048 births per render frame and discards missed demand after gaps over 250 ms. The clock advances across those gaps while unpaused, so old particles can still expire. Each slot uses 56 bytes of vertex attributes in CPU storage and the matching GPU buffer. Draws cease once the last possible particle has expired.
 
 Points are sized independently for each XR eye and clamped to the WebGL context’s point-size range. Large or close particles can appear smaller than their authored meter size. Transparent points use emitter-level sorting, so overlapping alpha-blended points can show ordering artifacts. Soft circles and large projected points are particularly sensitive to fragment overdraw. Measure practical budgets on the target headset.
+
+### Particle bursts
+
+Use a `particles.burst` action to spawn particles once at a world position. Create a reusable world-space emitter with continuous emission disabled, then substitute its returned ID in the preview.
+
+```json
+{"operation":"scene.create","params":{"type":"particleEmitter","name":"Contact sparks","particles":{"simulationSpace":"world","enabled":false,"capacity":64,"spawnShape":{"type":"point"},"speed":{"min":0.45,"max":1.65},"spread":70,"lifetime":0.25,"seed":207}}}
+```
+
+```json
+{"operation":"action.execute","params":{"type":"particles.burst","target":"<emitter ID>","count":12,"position":[0,1.5,-2]}}
+```
+
+In the ordered actions of a [cast-filtered controller trigger](#segment-casts-and-line-of-sight) or a [motion collision trigger](#kinematic-motion-and-collision-events), use the sampled contact instead.
+
+```json
+{"type":"particles.burst","target":"<emitter ID>","count":12,"position":{"ref":"contactPosition"}}
+```
+
+The reference uses the current event's `match.position` in world meters. Earlier actions can move a participant without changing that point. The viewer performs no additional cast. Other sources, `trigger.invoke`, `action.execute` and `action.executeBatch` cannot supply a contact. A literal world position works in any action list.
+
+- Set `count` to an integer from 1 through 256 within the target's capacity. Saved actions require a world-space emitter. The server rejects incompatible capacity and space edits until those bindings are changed. Deleting the emitter removes its dependent actions.
+- The point is the origin of the configured spawn shape. Offsets and direction use world axes and unit scale. A point shape starts every particle at the provided coordinate. Bursts ignore emitter motion and velocity inheritance. They use the same seeded sequence, lifetime, speed, size, appearance and forces as continuous births.
+- Bursts preserve the clock, continuous schedule and living particles. Paused emitters return `EMITTER_PAUSED`. Enablement only gates continuous emission. Bursts share capacity in action order and skip excess births without failing, even when no slots remain. Skipped particles consume no burst random draws.
+- `action.execute` returns `applied:true` and a `burst` object with `position`, `requested`, `spawned` and `skipped`. Batch results and `trigger.inspect.last` include a `bursts` array for completed bursts, each with its zero-based action `index` and emitter `target`. Failures use the ordinary action error and stop the list.
+- `particles.stats.lastBurst` reports the most recent successful burst, including a fully skipped one. `skippedBirths` includes burst and continuous skips. Reset, buffer replacement and a fresh viewer clear the population and omit `lastBurst`. Saved scenes contain only the definitions.
+
+See the [gallery example](examples/duck-gallery/scene-data/scene.json) and [measurements](benchmarks/particle-bursts.md).
 
 ### Example emitters
 

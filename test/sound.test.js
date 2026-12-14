@@ -5,28 +5,7 @@ import { createRegistry, invalid } from '../client/operations.js';
 import { createSceneRenderer } from '../client/scene.js';
 import { createSceneState } from '../server/scene.js';
 
-function audio() {
-  const xyz = () => ({ positionX: {}, positionY: {}, positionZ: {} });
-  const node = () => ({ connect() {}, disconnect() {} });
-  const sources = [], panners = [];
-  return {
-    state: 'suspended', sources, panners, destination: {},
-    listener: { ...xyz(), forwardX: {}, forwardY: {}, forwardZ: {}, upX: {}, upY: {}, upZ: {} },
-    async resume() { this.state = 'running'; },
-    async decodeAudioData() { return {}; },
-    createGain: () => ({ ...node(), gain: {} }),
-    createPanner() {
-      const panner = { ...node(), ...xyz() };
-      panners.push(panner);
-      return panner;
-    },
-    createBufferSource() {
-      const source = { ...node(), start() { this.started = true; }, stop() { this.stopped = true; } };
-      sources.push(source);
-      return source;
-    },
-  };
-}
+import { audio } from './audio-fixture.js';
 
 const soundId = 'sound-00000000-0000-0000-0000-000000000000';
 const play = { type: 'sound.play', soundId };

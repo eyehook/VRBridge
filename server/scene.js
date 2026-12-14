@@ -11,7 +11,7 @@ import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.j
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
 import { uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
-import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
+import { burstIssue, maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
 import { createTransformEvaluator } from '../client/animation.js';
@@ -769,7 +769,10 @@ export function createSceneState(limits, {
               (action.time?.ref === 'random' ? (action.time.range?.[1] ?? 1) : action.time) > (track.duration ?? Infinity)) {
             throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
           }
-        } else if (action.type.startsWith('particles.')) emitter(action.target, entities);
+        } else if (action.type.startsWith('particles.')) {
+          const config = emitter(action.target, entities);
+          if (action.type === 'particles.burst') checkBurst(config, action.count);
+        }
         else if (action.type === 'trigger.setEnabled') {
           if (action.target !== id && !definitions.trigger.has(action.target)) {
             throw new OperationError('OBJECT_NOT_FOUND', 'Unknown trigger ID.');
@@ -941,7 +944,14 @@ export function createSceneState(limits, {
   }
 
   function emitter(id, entities = objects) {
-    if (lookup(id, entities).type !== 'particleEmitter') throw new OperationError('INVALID_PARAMETERS', 'The object must be a particle emitter.');
+    const object = lookup(id, entities);
+    if (object.type !== 'particleEmitter') throw new OperationError('INVALID_PARAMETERS', 'The object must be a particle emitter.');
+    return object.particles;
+  }
+
+  function checkBurst(config, count) {
+    const issue = burstIssue(config, count);
+    if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
   }
 
   for (const [action, definition] of Object.entries(particleControls)) {
@@ -1152,6 +1162,13 @@ export function createSceneState(limits, {
     if (particles) {
       data.particles = { ...previous.particles, ...particles };
       checkParticles(data);
+      if ('capacity' in particles || 'simulationSpace' in particles) {
+        for (const { definition } of behaviors.trigger.values()) {
+          for (const action of definition.actions) {
+            if (action.type === 'particles.burst' && action.target === data.id) checkBurst(data.particles, action.count);
+          }
+        }
+      }
     }
     if (geometry) {
       if (!previous.geometry || !Object.keys(geometry).length) {

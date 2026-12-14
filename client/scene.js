@@ -58,6 +58,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
   let pressableFrame;
+  let particleFrameTime;
   let lastInteractionTime;
   let lastCompletionTime;
 
@@ -178,6 +179,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (kind === 'entity') {
       visibility.set(target, value);
       entry.mesh.visible = value;
+    } else if (operation === 'burst') {
+      return entry.particles.burst(action.count, action.position, particleFrameTime);
     } else if (operation === 'setEnabled') {
       emission.set(target, value);
       entry.particles.configure({ ...entry.data.particles, enabled: value });
@@ -295,12 +298,14 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     pressableFrame = interactionFrame;
     const now = tickSceneOnly(frameTime);
     pressableFrame = undefined;
+    particleFrameTime = frameTime;
     if (behavior.motions.size && behavior.advanceMotions(interactionFrame.dt)) tickSceneOnly(frameTime);
     const previous = lastCompletionTime ?? now;
     lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.
     if (behavior.evaluate(controllerEvents, true, pressables,
       id => !controls.owns(id) && completedBetween(animations.get(id), previous, now))) tickSceneOnly(frameTime);
+    particleFrameTime = undefined;
     pressables.finishFrame();
     sound.tick();
     for (const [id, entry] of emitters) {
