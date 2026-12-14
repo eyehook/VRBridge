@@ -20,6 +20,7 @@ export function createTimers(now) {
 
   function start(timer, time) {
     timer.generation++;
+    timer.previousTime = time;
     timer.deadline = time + timer.definition.delay;
     active.set(timer.key, timer);
   }
@@ -100,6 +101,8 @@ export function createTimers(now) {
     for (const { timer, deadline, generation } of due) {
       if (timer.generation !== generation) continue;
       timer.expirations++;
+      const deltaTime = Math.max(0, time - timer.previousTime);
+      timer.previousTime = time;
       timer.lastExpiredAt = time;
       const { interval } = timer.definition;
       if (interval !== undefined) {
@@ -111,7 +114,7 @@ export function createTimers(now) {
         remove(timer);
         temporaryCount--;
       } else stop(timer);
-      if (emit(timer.key, time)) fired = true;
+      if (emit(timer.key, time, deltaTime)) fired = true;
     }
     due.length = 0;
     return fired;

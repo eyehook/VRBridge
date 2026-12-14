@@ -768,7 +768,7 @@ export function createSceneState(limits, {
         }
       }
       validateStateThreshold(source, definitions.state);
-      validateFlow(actions, definition.condition, triggerAction, key => initialStateValue(definitions.state, key));
+      validateFlow(actions, definition.condition, triggerAction, key => initialStateValue(definitions.state, key), source);
       const issue = matchedTargetIssue({ source, actions: leaves(actions) });
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
       if (source.type === 'spatial' || source.type === 'collision') {
@@ -803,7 +803,7 @@ export function createSceneState(limits, {
     }
     async function write(id, definition, signal) {
       if (definition && kind === 'trigger') {
-        validateFlow(definition.actions, definition.condition, triggerAction, key => initialStateValue(behaviors.state, key));
+        validateFlow(definition.actions, definition.condition, triggerAction, key => initialStateValue(behaviors.state, key), definition.source);
         definition = { ...definition, actions: definition.actions.map(resolveSeat) };
       }
       if (definition) definition = validateBehavior(kind, id, definition);

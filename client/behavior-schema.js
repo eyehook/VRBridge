@@ -55,6 +55,7 @@ const source = choices(
   tagged('type', 'stateThreshold', {
     key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling', 'either'] },
   }),
+  { ...tagged('type', 'update'), description: 'Once per viewer frame after timers and before thresholds. deltaTime is capped at 0.1 seconds.' },
   tagged('type', 'manual'),
 );
 
@@ -243,9 +244,11 @@ const match = choices(
   object({ key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling'] }, previous: { type: 'number' }, value: { type: 'number' } },
     ['key', 'threshold', 'direction', 'previous', 'value']),
 );
-const fired = object({ ...batchResult.properties, fired: { enum: [true] }, match }, ['fired', ...batchResult.required]);
+const fired = object({ ...batchResult.properties, deltaTime: time, fired: { enum: [true] }, match }, ['fired', ...batchResult.required]);
 const invocation = choices(fired, object({ fired: { enum: [false] } }, ['fired']));
 const triggerStatus = object({
+  update: object({ evaluations: count, executions: count, clampedUpdates: count, lastDeltaTime: nullableTime },
+    ['evaluations', 'executions', 'clampedUpdates', 'lastDeltaTime']),
   lastCondition: choices({ type: 'null' }, object({ result: boolean, actionMs: time }, ['result', 'actionMs'])),
   id, enabled: boolean, consumed: boolean, overlap: choices(boolean, { type: 'null' }),
   lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
@@ -298,7 +301,7 @@ export const behaviorLiveOperations = {
     object({ id, value: scalar }, ['id', 'value']), controlState),
   batch: operation('action.executeBatch', 'Run ordered temporary actions together. Stop at the first failure.',
     object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
-  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Controller cast filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
+  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Updates, triggers using deltaTime, controller cast filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, object({ id, consumed: { enum: [false] } }, ['id', 'consumed'])),
   inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, triggerStatus),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,

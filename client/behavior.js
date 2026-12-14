@@ -1,4 +1,4 @@
-import { evaluateCondition, leaves, validateFlow } from './conditions.js';
+import { evaluateCondition, leaves, usesDeltaTime, validateFlow } from './conditions.js';
 import { createSpatialQueries } from './spatial-query.js';
 import { createRandomAction, validateRandomAction } from './random-expression.js';
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
@@ -40,6 +40,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   const timers = createTimers(now);
   const timerTriggers = new Map();
   const thresholdTriggers = [];
+  const updateTriggers = [];
   let thresholdsDirty = false;
   const resetThreshold = trigger => {
     const { source } = trigger.definition;
@@ -89,6 +90,11 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
           consumed: !reset && previous?.consumed ? true : false, overlap: null,
           spatial: definition.source.type === 'spatial' ? createSpatialTargets(spatialTargets(definition.source)) : null,
           nextTime: reset ? 0 : previous?.nextTime ?? 0, last: reset ? null : previous?.last ?? null };
+        if (definition.source.type === 'update') {
+          trigger.update = { evaluations: 0, executions: 0, clampedUpdates: 0, lastDeltaTime: null };
+          // State-only updates need no extra transform pass across the whole scene.
+          trigger.refreshScene = leaves(definition.actions).some(a => !isStateAction(a.type));
+        }
         resetThreshold(trigger);
         nextTriggers.set(id, trigger);
       }
@@ -97,8 +103,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     motions.sync(definitions.motion, triggers, reset, edited.motion);
     timerTriggers.clear();
     thresholdTriggers.length = 0;
+    updateTriggers.length = 0;
     for (const trigger of triggers.values()) {
       const { source } = trigger.definition;
+      if (source.type === 'update') updateTriggers.push(trigger);
       if (source.type === 'stateThreshold') thresholdTriggers.push(trigger);
       if (source.type !== 'timer') continue;
       const key = timers.sourceKey(source);
@@ -113,12 +121,12 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return trigger;
   }
 
-  function execute(action, batchTime, time, match) {
+  function execute(action, batchTime, time, match, deltaTime) {
     if (action.type.startsWith('motion.')) return motions.execute(action, match);
     if (isStateAction(action.type)) {
       state.execute(action.operand?.ref === 'normalizedContact'
         ? { ...action, operand: { literal: contactValue(action.operand, match) } }
-        : action);
+        : action, deltaTime);
       thresholdsDirty = thresholdTriggers.length > 0;
       return;
     }
@@ -130,6 +138,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       const trigger = get(action.target);
       if (trigger.enabled !== action.value) {
         trigger.enabled = action.value;
+        trigger.previousFrame = undefined;
         resetOverlap(trigger);
         resetThreshold(trigger);
       }
@@ -138,14 +147,14 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return apply(usesContactPosition(action) ? { ...action, position: match.position } : action, batchTime);
   }
 
-  function executeBatch(actions, match, streams) {
+  function executeBatch(actions, match, streams, deltaTime) {
     const last = { completed: 0, remaining: 0, actionMs: performance.now() };
     const time = now();
     let currentPath;
     function step(definition, stream, index, path) {
       currentPath = path;
       if (definition.type === 'flow.if') {
-        const result = evaluateCondition(definition.condition, state.read);
+        const result = evaluateCondition(definition.condition, state.read, deltaTime);
         const selected = result ? 'then' : definition.else ? 'else' : 'none';
         (last.branches ??= []).push({ path, result, selected });
         definition[selected]?.forEach((child, i) => step(child, stream[selected][i], index, path + '/' + selected + '/' + i));
@@ -153,7 +162,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       const action = stream?.resolve() ?? definition;
       const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
-      const result = execute(resolved, last.actionMs, time, match);
+      const result = execute(resolved, last.actionMs, time, match, deltaTime);
       if (resolved.type === 'particles.burst') (last.bursts ??= []).push({ index, ...(path && { path }), target: resolved.target, ...result });
     }
     for (const [index, definition] of actions.entries()) {
@@ -169,25 +178,26 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return last;
   }
 
-  function fire(trigger, time, match) {
+  function fire(trigger, time, match, deltaTime) {
     if (!trigger.enabled || trigger.consumed || time < trigger.nextTime) return { fired: false };
     if (trigger.definition.condition) {
-      const result = evaluateCondition(trigger.definition.condition, state.read);
+      const result = evaluateCondition(trigger.definition.condition, state.read, deltaTime);
       trigger.lastCondition = { result, actionMs: performance.now() };
       if (!result) return { fired: false };
     }
     trigger.nextTime = time + (trigger.definition.cooldown ?? 0);
     trigger.consumed = trigger.definition.once ?? false;
-    const last = { fired: true, ...executeBatch(trigger.definition.actions, match, trigger.random) };
+    const last = { fired: true, ...executeBatch(trigger.definition.actions, match, trigger.random, deltaTime) };
+    if (deltaTime !== undefined) last.deltaTime = deltaTime;
     if (match) last.match = match;
     trigger.last = last;
     return last;
   }
 
-  function fireTimer(key, time) {
+  function fireTimer(key, time, deltaTime) {
     let fired = false;
     for (const trigger of timerTriggers.get(key) ?? []) {
-      if (fire(trigger, time).fired) fired = true;
+      if (fire(trigger, time, undefined, deltaTime).fired) fired = true;
     }
     return fired;
   }
@@ -197,6 +207,27 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     for (const { trigger, match } of pending) if (fire(trigger, time, match).fired) fired = true;
     pending.length = 0;
     return fired;
+  }
+
+  function evaluateUpdates(time, frameTime) {
+    let refresh = false;
+    for (const trigger of updateTriggers) {
+      if (!trigger.enabled || trigger.consumed) continue;
+      const previous = trigger.previousFrame;
+      trigger.previousFrame = frameTime;
+      if (previous === undefined || frameTime <= previous || time < trigger.nextTime) continue;
+      const elapsed = frameTime - previous;
+      const delta = Math.min(elapsed, 0.1);
+      const stats = trigger.update;
+      stats.evaluations++;
+      stats.lastDeltaTime = delta;
+      if (elapsed > delta) stats.clampedUpdates++;
+      if (fire(trigger, time, undefined, delta).fired) {
+        stats.executions++;
+        if (trigger.refreshScene) refresh = true;
+      }
+    }
+    return refresh;
   }
 
   function evaluateThresholds(time) {
@@ -217,7 +248,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return firePending(time);
   }
 
-  function evaluate(events, spatial, pressables, animationCompleted) {
+  function evaluate(events, spatial, pressables, animationCompleted, frameTime) {
     const time = now();
     const controllerCasts = events.length ? new Map() : null;
     if (spatial) timers.collect(time);
@@ -267,6 +298,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       batch.length = 0;
     }
     if (timers.expire(time, fireTimer)) fired = true;
+    if (evaluateUpdates(time, frameTime ?? time)) fired = true;
     if (evaluateThresholds(time)) fired = true;
     for (const { definition, outline } of volumes.values()) {
       if (!outline) continue;
@@ -312,6 +344,9 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => {
       const trigger = get(id);
+      if (trigger.update || usesDeltaTime(trigger.definition.actions, trigger.definition.condition)) {
+        throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a viewer frame or timer expiration.');
+      }
       if (trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires an evaluated spatial, cast, or collision match.');
       }
@@ -320,15 +355,17 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(rearm, ({ id }) => {
       const trigger = get(id);
       trigger.consumed = false;
+      trigger.previousFrame = undefined;
       trigger.nextTime = 0;
       resetOverlap(trigger);
       resetThreshold(trigger);
       return { id, consumed: false };
     });
     registry.registerDefinition(inspect, ({ id }) => {
-      const { definition, lastCondition, enabled, consumed, overlap, last, lastCast, nextTime, random: streams } = get(id);
+      const { definition, update, lastCondition, enabled, consumed, overlap, last, lastCast, nextTime, random: streams } = get(id);
       const random = inspectRandom(streams);
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
+        ...(update && { update: { ...update } }),
         ...(definition.condition && { lastCondition: lastCondition ?? null }),
         ...(lastCast !== undefined ? { lastCast } : {}), ...(random.length ? { random } : {}) };
     });

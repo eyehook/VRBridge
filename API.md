@@ -538,6 +538,34 @@ Use `scene.dependencies` with `{"kind":"sound","id":"<soundId>"}` to find saved 
 
 If playback returns `AUDIO_BLOCKED`, interact with the viewer and retry. A blocked action is never queued for later replay. An unavailable clip returns `SOUND_UNAVAILABLE`. As with other actions, the first failure stops the ordered list. Put optional audio last when other actions must run even if playback fails. Check `trigger.inspect.last.error` for the affected step.
 
+### Frame updates
+
+Use `{"type":"update"}` as a trigger source for continuous behavior. For lower frequencies use a [repeating timer](#timers). Both run in the viewer after disconnect. The read-only numeric operand `{"ref":"deltaTime"}` supplies seconds to existing numeric state actions, clamp bounds, trigger conditions and nested `flow.if` comparisons. Every action in a firing sees the same sample.
+
+For example, accumulate active simulation seconds using these two requests.
+
+```json
+{"operation":"state.create","params":{"key":"seconds","initial":0}}
+```
+
+```json
+{
+  "operation": "trigger.create",
+  "params": {
+    "name": "Count simulation seconds",
+    "source": { "type": "update" },
+    "actions": [
+      { "type": "state.add", "key": "seconds", "operand": { "ref": "deltaTime" } }
+    ]
+  }
+}
+```
+
+- **Frame timing.** The first enabled frame establishes a baseline. On each subsequent advancing frame, updates run in saved creation order after timers and before state thresholds. Earlier effects are visible to later triggers. Motion changes affect the next motion step. Extra transform passes and input-only dispatches never produce updates.
+- **Gaps.** Frame delta is capped at 0.1 seconds. Excess time is discarded. There is no catch-up loop. The usual `once`, `condition`, `enabled` and `cooldown` rules apply. Rejected frames contribute no time to later updates. Re-enabling, rearming, replacing or loading a trigger establishes a fresh baseline. Unchanged triggers retain timing through reconnect.
+- **Inspection.** For update triggers, `trigger.inspect.update` reports `evaluations` (eligible frames including false conditions), `executions` (firings including failed action lists), `clampedUpdates` and `lastDeltaTime` (null before evaluation). Counters restart with a new trigger instance. Inspect `last.deltaTime` for the last firing and `last.error` for action failures.
+- **Context.** Only update and timer triggers supply `deltaTime`. Immediate action requests and other sources reject it even in unselected branches. Manual invocation rejects update triggers and any trigger requiring `deltaTime`.
+
 ### Timers
 
 Use `timer.create`, `timer.get`, `timer.list`, `timer.replace`, and `timer.delete` to author saved timers. A definition takes `delay` in seconds, optional `name`, optional `interval` in seconds for repeats, and optional `autoStart:true`. With no interval the countdown fires once per start. A saved one-shot remains available to start again. Auto-start timers begin when the viewer applies the saved definition. Removing a saved timer also removes its expiration triggers and actions that refer to it.
@@ -547,6 +575,8 @@ Use `timer.create`, `timer.get`, `timer.list`, `timer.replace`, and `timer.delet
 ```
 
 Subscribe with a trigger source `{"type":"timer","timer":"<saved timer ID>"}`. Multiple triggers can subscribe to the same timer, in trigger creation order. Timers run locally in the viewer after controller, spatial, and pressable events. Due timers run in deadline order, with registration order breaking ties. A zero delay fires on the next timer evaluation. After a frame gap, a repeating timer fires at most once per evaluation and skips missed intervals while retaining its cadence.
+
+On a timer expiration, [`deltaTime`](#frame-updates) measures actual seconds since start or restart for the first expiration, then since the previous expiration. This applies to saved and temporary timers. A zero-delay start can yield zero. Repeating timers include missed intervals in a single uncapped sample. Each expiration advances the baseline even if a subscriber is disabled or its condition rejects the event. Use `trigger.inspect.last.deltaTime` to see the sample at the last firing.
 
 Top-level timer operations edit saved definitions. The `timer.create` and `timer.delete` **actions** are temporary only and accept explicit `scope:"temporary"`. Start, stop, inspect and timer trigger sources default to `scope:"saved"`. A saved ID and a temporary name can be identical. For example, `{"type":"timer.stop","target":"pulse","scope":"temporary"}` leaves a saved timer with ID `pulse` running.
 
@@ -754,7 +784,7 @@ Use a trigger's optional `condition` to decide whether an event fires it. Use a 
 
 With power off, the press is discarded. With power on, the example deducts the price only when credits suffice and records whether the purchase was declined.
 
-- Use `eq` or `ne` for equality or inequality between two values of the same type. Strings are case-sensitive. Use `lt`, `lte`, `gt`, or `gte` for numeric ordering. Each operand is a literal or declared state key as shown above.
+- Use `eq` or `ne` for equality or inequality between two values of the same type. Strings are case-sensitive. Use `lt`, `lte`, `gt`, or `gte` for numeric ordering. Operands can be literals, declared state keys or [`deltaTime`](#frame-updates) in update and timer triggers.
 - Combine tests with `{"op":"all","conditions":[...]}` or `{"op":"any","conditions":[...]}`. Both require a nonempty list and stop left to right when the answer is known. Invert one test with `{"op":"not","condition":{...}}`.
 - After checking enablement, consumption and cooldown, each eligible trigger reads live state immediately before firing in normal dispatch order. False skips the event without consuming `once` or starting cooldown. A later state change never replays it. The same rule applies to eligible manual invocations.
 - A `flow.if` reads live state once when reached, including earlier effects. It runs only the selected list in order with the original event context and batch clock. Skipped branches consume no random draws. Execution resumes after the conditional, including when false with no `else`. A failure stops the entire list and keeps earlier effects. A fired trigger keeps its usual consumption and cooldown.

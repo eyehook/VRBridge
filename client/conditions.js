@@ -1,11 +1,12 @@
 import { invalid, object, OperationError } from './operations.js';
-import { operandSchema } from './scene-state.js';
+import { deltaTimeOperand, operandSchema } from './scene-state.js';
 
+const comparisonOperand = { oneOf: [...operandSchema.oneOf, deltaTimeOperand] };
 const child = { type: 'object', description: 'Another condition. Maximum depth 8 and 64 total nodes per request or trigger.' };
 export const conditionSchema = {
-  description: 'Compare same-type state or literal operands. Ordering requires numbers. Logical operators short-circuit left to right.',
+  description: 'Compare same-type operands. Ordering requires numbers. Logical operators short-circuit left to right.',
   oneOf: [
-    object({ op: { enum: ['eq', 'ne', 'lt', 'lte', 'gt', 'gte'] }, left: operandSchema, right: operandSchema }, ['op', 'left', 'right']),
+    object({ op: { enum: ['eq', 'ne', 'lt', 'lte', 'gt', 'gte'] }, left: comparisonOperand, right: comparisonOperand }, ['op', 'left', 'right']),
     object({ op: { enum: ['all', 'any'] }, conditions: { type: 'array', items: child, minItems: 1, maxItems: 64 } }, ['op', 'conditions']),
     object({ op: { enum: ['not'] }, condition: child }, ['op', 'condition']),
   ],
@@ -15,14 +16,14 @@ const branch = { type: 'array', minItems: 1, maxItems: 32, items: { type: 'objec
 export const flowSchema = object({ type: { enum: ['flow.if'] }, condition: conditionSchema, then: branch, else: branch },
   ['type', 'condition', 'then']);
 
-const operand = (value, read) => value.state === undefined ? value.literal : read(value.state);
-export function evaluateCondition(c, read) {
+const operand = (value, read, deltaTime) => value.ref === 'deltaTime' ? deltaTime : value.state === undefined ? value.literal : read(value.state);
+export function evaluateCondition(c, read, deltaTime) {
   switch (c.op) {
-    case 'all': return c.conditions.every(item => evaluateCondition(item, read));
-    case 'any': return c.conditions.some(item => evaluateCondition(item, read));
-    case 'not': return !evaluateCondition(c.condition, read);
+    case 'all': return c.conditions.every(item => evaluateCondition(item, read, deltaTime));
+    case 'any': return c.conditions.some(item => evaluateCondition(item, read, deltaTime));
+    case 'not': return !evaluateCondition(c.condition, read, deltaTime);
   }
-  const a = operand(c.left, read), b = operand(c.right, read);
+  const a = operand(c.left, read, deltaTime), b = operand(c.right, read, deltaTime);
   switch (c.op) {
     case 'eq': return a === b;
     case 'ne': return a !== b;
@@ -34,8 +35,19 @@ export function evaluateCondition(c, read) {
   }
 }
 
+function timedCondition(c) {
+  return c?.left?.ref === 'deltaTime' || c?.right?.ref === 'deltaTime' ||
+    (c?.condition && timedCondition(c.condition)) || c?.conditions?.some(timedCondition);
+}
+
+export function usesDeltaTime(actions, guard) {
+  return Boolean(timedCondition(guard)) || actions.some(a => a.type === 'flow.if'
+    ? usesDeltaTime(a.then, a.condition) || (a.else && usesDeltaTime(a.else))
+    : a.operand?.ref === 'deltaTime' || a.min?.ref === 'deltaTime' || a.max?.ref === 'deltaTime');
+}
+
 // Recursive schema edges stay compact in api.describe. Check them before traversing user data.
-export function validateFlow(actions, guard, schema, read) {
+export function validateFlow(actions, guard, schema, read, source) {
   let nodes = 0, count = 0;
   function fail(message) { throw new OperationError('INVALID_PARAMETERS', message); }
   function check(c, path, depth = 1) {
@@ -45,8 +57,8 @@ export function validateFlow(actions, guard, schema, read) {
     if (c.conditions) c.conditions.forEach((item, i) => check(item, path + '/conditions/' + i, depth + 1));
     else if (c.condition) check(c.condition, path + '/condition', depth + 1);
     else {
-      const type = typeof operand(c.left, read);
-      if (type !== typeof operand(c.right, read)) fail(path + ' requires matching operand types.');
+      const type = typeof operand(c.left, read, 0);
+      if (type !== typeof operand(c.right, read, 0)) fail(path + ' requires matching operand types.');
       if (!['eq', 'ne'].includes(c.op) && type !== 'number') fail(path + ' requires numeric operands.');
     }
   }
@@ -67,6 +79,9 @@ export function validateFlow(actions, guard, schema, read) {
   }
   if (guard) check(guard, '/condition');
   visit(actions, '/actions', 0);
+  if (source?.type !== 'timer' && source?.type !== 'update' && usesDeltaTime(actions, guard)) {
+    fail('deltaTime requires an update or timer trigger.');
+  }
 }
 
 export function conditionKeys(c) {

@@ -226,3 +226,79 @@ test('flow limits and types apply before any effects, even in skipped branches',
     assert.equal(await read('active'), false);
   }
 });
+
+const dt = { ref: 'deltaTime' };
+const update = (id, actions, options = {}) => ({ id, definition: { source: { type: 'update' }, actions, ...options } });
+
+test('updates run once per full frame after timers, in saved order, before threshold sampling', async () => {
+  const { runtime, definitions, run, read, tick, call } = viewer();
+  const positive = compare('gt', dt, literal(0));
+  const scene = { state: definitions.state, timer: [{ id: 'start', definition: { delay: 0.0625, autoStart: true } }],
+    trigger: [
+      update('first', [branch(positive, action('set', 'bonus', dt))], { condition: guard }),
+      update('second', [action('add', 'score', ref('bonus'))], { condition: positive }),
+      { id: 'start', definition: { source: { type: 'timer', timer: 'start' }, actions: [action('toggle', 'active')] } },
+      { id: 'cross', definition: { source: { type: 'stateThreshold', key: 'score', threshold: 100.05, direction: 'rising' },
+        actions: [action('append', 'status', literal('!'))] } },
+    ] };
+  runtime.sync(scene, true);
+  const inspect = () => run('trigger.inspect', { id: 'first' });
+  tick(0);
+  tick(0);
+  assert.equal((await inspect()).update.lastDeltaTime, null);
+  runtime.evaluate([], false, undefined, undefined, 0.03);
+  tick(0.0625);
+  assert.equal(await read('score'), 100.0625);
+  assert.equal(await read('status'), 'Ready!');
+  assert.equal((await inspect()).last.deltaTime, 0.0625);
+  runtime.sync(structuredClone(scene));
+  tick(5);
+  assert.deepEqual((await inspect()).update, { evaluations: 2, executions: 2, clampedUpdates: 1, lastDeltaTime: 0.1 });
+  assert.equal(await read('bonus'), 0.1);
+  assert.equal((await call('trigger.invoke', { id: 'first' })).error.code, 'INVALID_PARAMETERS');
+  runtime.sync(scene, true);
+  tick(10);
+  assert.equal(await read('score'), 100);
+  assert.equal((await inspect()).update.executions, 0);
+});
+
+test('skipped updates discard time and re-enabling establishes a fresh baseline', async () => {
+  const { runtime, definitions, run, read, execute, tick } = viewer();
+  runtime.sync({ state: definitions.state, trigger: [
+    update('u', [{ ...action('clamp', 'score'), min: literal(0), max: dt }], { condition: guard, once: true }),
+  ] }, true);
+  tick(0);
+  tick(1);
+  await execute(action('toggle', 'active'));
+  tick(1.03125);
+  assert.equal(await read('score'), 0.03125);
+  assert.equal((await run('trigger.inspect', { id: 'u' })).consumed, true);
+  await run('trigger.rearm', { id: 'u' });
+  const enable = value => execute({ type: 'trigger.setEnabled', target: 'u', value });
+  await enable(false);
+  tick(5);
+  await enable(true);
+  tick(8);
+  assert.equal((await run('trigger.inspect', { id: 'u' })).consumed, false);
+  tick(8.015625);
+  assert.equal(await read('score'), 0.015625);
+});
+
+test('timer deltas measure actual expirations, include missed intervals once and restart from start', async () => {
+  const { runtime, definitions, call, execute, read, tick } = viewer();
+  runtime.sync({ state: definitions.state, timer: [{ id: 'clock', definition: { delay: 0.5, interval: 1, autoStart: true } }],
+    trigger: [{ id: 't', definition: { source: { type: 'timer', timer: 'clock' },
+      actions: [branch(compare('gte', dt, literal(0)), action('set', 'bonus', dt))] } }] }, true);
+  tick(0.5);
+  assert.equal(await read('bonus'), 0.5);
+  tick(4.75);
+  assert.equal(await read('bonus'), 4.25);
+  tick(5.5);
+  assert.equal(await read('bonus'), 0.75);
+  tick(6);
+  await execute({ type: 'timer.start', target: 'clock' });
+  tick(6.5);
+  assert.equal(await read('bonus'), 0.5);
+  assert.equal((await call('trigger.invoke', { id: 't' })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', action('set', 'bonus', dt))).error.code, 'INVALID_PARAMETERS');
+});

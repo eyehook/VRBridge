@@ -278,3 +278,29 @@ test('conditions and both branches participate in authoring, cloning and deletio
   assert.equal((await call('trigger.get', { id })).success, false);
   assert.deepEqual(await run('trigger.get', { id: copy.ids[id] }), cloned);
 });
+
+test('update and timer deltas validate in context including unselected branches and saved definitions', async () => {
+  const { run, call, saves } = fixture();
+  await run('state.create', { key: 'seconds', initial: 0 });
+  await run('state.create', { key: 'flag', initial: false });
+  const source = { type: 'update' };
+  const operand = { ref: 'deltaTime' };
+  const condition = { op: 'gt', left: operand, right: { literal: 0 } };
+  const add = { type: 'state.add', key: 'seconds', operand };
+  const flow = { type: 'flow.if', condition, then: [add] };
+  const saved = await run('trigger.create', { source, condition, actions: [flow] });
+  const timer = await run('timer.create', { delay: 0.5, interval: 0.5 });
+  await run('trigger.create', { source: { type: 'timer', timer: timer.id }, actions: [add] });
+  const restored = fixture({ initial: saves.at(-1) });
+  assert.deepEqual(await restored.run('trigger.get', { id: saved.id }), saved);
+  assert.deepEqual((await restored.run('scene.summary')).triggers[0].source, source);
+  for (const params of [
+    { source: { type: 'manual' }, actions: [add] },
+    { source: { type: 'manual' }, condition, actions: [{ type: 'state.resetAll' }] },
+    { source: { type: 'manual' }, actions: [{ ...flow, condition: { ...condition, left: { literal: -1 } } }] },
+    { source, actions: [{ ...add, type: 'state.set', key: 'flag' }] },
+    { source: { ...source, interval: 0.1 }, actions: [add] },
+  ]) assert.equal((await call('trigger.create', params)).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.executeBatch', { actions: [flow] })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', add)).error.code, 'INVALID_PARAMETERS');
+});

@@ -42,11 +42,13 @@ const binary = {
   or: ['boolean', (value, operand) => value || operand],
   append: ['string', (value, operand) => value + operand],
 };
+export const deltaTimeOperand = { ...object({ ref: { enum: ['deltaTime'] } }, ['ref']),
+  description: 'Seconds for the current update or timer expiration. Only valid in those triggers.' };
 export const operandSchema = { oneOf: [
   object({ literal: stateValue }, ['literal']),
   object({ state: stateKey }, ['state']),
 ] };
-const numericOperandSchema = { oneOf: [...operandSchema.oneOf, randomExpression()] };
+const numericOperandSchema = { oneOf: [...operandSchema.oneOf, deltaTimeOperand, randomExpression()] };
 const action = (name, fields = {}) =>
   object({ type: { enum: [`state.${name}`] }, ...fields }, ['type', ...Object.keys(fields)]);
 export const stateActions = [
@@ -79,7 +81,12 @@ function invalidAction(action, reason) {
   throw new OperationError('INVALID_PARAMETERS', `${action.type} for ${JSON.stringify(action.key)}: ${reason}`);
 }
 
-function resolveOperand(action, operand, type, read, validating) {
+function resolveOperand(action, operand, type, read, validating, deltaTime) {
+  if (operand.ref === 'deltaTime') {
+    if (type !== 'number') invalidAction(action, 'deltaTime requires a numeric target.');
+    if (!validating && deltaTime === undefined) invalidAction(action, 'deltaTime requires an update or timer expiration.');
+    return deltaTime;
+  }
   if (validating && (operand.ref === 'normalizedContact' || operand.ref === 'random')) {
     if (type !== 'number') invalidAction(action, operand.ref === 'random' ? 'random expressions require a numeric target.' : 'contact mappings require a numeric target.');
     return undefined;
@@ -89,18 +96,18 @@ function resolveOperand(action, operand, type, read, validating) {
   return validating && operand.state !== undefined ? undefined : result;
 }
 
-function evaluate(action, value, read, validating = false) {
+function evaluate(action, value, read, validating = false, deltaTime) {
   const name = action.type.slice('state.'.length);
   const type = binary[name]?.[0] ?? (name === 'clamp' ? 'number' : name === 'toggle' ? 'boolean' : typeof value);
   if (typeof value !== type) invalidAction(action, `the target must be a ${type}.`);
   if (name === 'clamp') {
-    const min = resolveOperand(action, action.min, type, read, validating);
-    const max = resolveOperand(action, action.max, type, read, validating);
+    const min = resolveOperand(action, action.min, type, read, validating, deltaTime);
+    const max = resolveOperand(action, action.max, type, read, validating, deltaTime);
     if (min > max) invalidAction(action, 'the clamp minimum exceeds its maximum.');
     return validating ? value : Math.min(Math.max(value, min), max);
   }
   if (name === 'toggle') return !value;
-  const other = resolveOperand(action, action.operand, type, read, validating);
+  const other = resolveOperand(action, action.operand, type, read, validating, deltaTime);
   if ((name === 'divide' || name === 'modulo') && other === 0) invalidAction(action, 'the divisor must be nonzero.');
   return validating ? value : binary[name][1](value, other);
 }
@@ -131,13 +138,13 @@ export function createSceneStateStore() {
     if (!values.has(key)) throw unknownKey(key);
     return values.get(key);
   }
-  function execute(action) {
+  function execute(action, deltaTime) {
     if (action.type === 'state.resetAll') {
       for (const [key, { definition }] of definitions) values.set(key, definition.initial);
       return;
     }
     const value = action.type === 'state.reset' ? initialStateValue(definitions, action.key)
-      : evaluate(action, read(action.key), read);
+      : evaluate(action, read(action.key), read, false, deltaTime);
     if (typeof value === 'number' && !Number.isFinite(value)) invalidAction(action, 'the result must be finite.');
     values.set(action.key, value);
   }

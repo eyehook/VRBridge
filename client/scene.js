@@ -304,7 +304,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.
     if (behavior.evaluate(controllerEvents, true, pressables,
-      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now))) tickSceneOnly(frameTime);
+      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now), frameTime / 1000)) tickSceneOnly(frameTime);
     particleFrameTime = undefined;
     pressables.finishFrame();
     sound.tick();
