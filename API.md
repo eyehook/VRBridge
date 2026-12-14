@@ -464,7 +464,9 @@ Use the returned volume ID in a spatial trigger.
 | [Motion actions](#motion-actions) | Set, scale, stop or reset motion. Collision triggers can also reflect or slide. |
 | `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
 | `player.followPath` | Inline 3D world `path` or saved world `pathId`, plus `motion`. Starts a new ride. |
-| `player.stop` | Ends the ride at its current position. |
+| `player.stop` | Ends the ride at its current position or releases the current attachment. |
+| `player.attach` | Group `targetId`, optional `localTransform` and `suspendWithPlayer`. See [riding a moving group](#riding-a-moving-group). |
+| `player.detach` | Releases the rig upright at its current position or an explicit world `position`. |
 | `state.*` | A declared key and any operands required by the action. See [scene state](#scene-state). |
 
 An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
@@ -508,7 +510,7 @@ Use player movement actions in a trigger’s ordered `actions` list or run one i
 
 A ride starts immediately at the first position sampled by the motion profile, moves locally in the viewer, and stays at its final position. Use a linear path for straight segments or Catmull–Rom for a smooth curve. The action accepts the same [motion profiles as object paths](#path-animation). A constant speed is in meters per second. Use spatial speed for speed changes along the route, or distance-time keyframes to set timing and station dwells. Supply exactly one of `path` and `pathId`. Saved paths are world-only. Supplying a space or an unknown ID fails validation.
 
-The [shared ride example](examples/shared-ride.json) creates a deck, a world path and a manual trigger. Invoke the returned `depart` alias with `trigger.invoke`. The actions start the deck and rider on the same route at 1 m/s. Sharing geometry gives each its own playhead. Admin or tracking loss can pause the ride while the animation continues. For coupled motion through interruptions use one control bound to both. The saved trigger keeps only the path ID. Loaded rides run offline and active rides retain their geometry even if an unreferenced path is deleted. Deleting a referenced path fails atomically. Ordered runtime actions keep completed effects if a later action fails.
+The [shared ride example](examples/shared-ride.json) creates a deck, a world path and a manual trigger. Invoke the returned `depart` alias with `trigger.invoke`. The actions start the deck and rider on the same route at 1 m/s. Sharing geometry gives each its own playhead. Admin or tracking loss can pause the ride while the animation continues. For coupled motion through interruptions use [a moving group](#riding-a-moving-group). The saved trigger keeps only the path ID. Loaded rides run offline and active rides retain their geometry even if an unreferenced path is deleted. Deleting a referenced path fails atomically. Ordered runtime actions keep completed effects if a later action fails.
 
 A closed path can travel one complete circuit and end back at its start.
 
@@ -536,6 +538,27 @@ A closed path can travel one complete circuit and end back at its start.
 ```
 
 One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets the new position, and `{"type":"player.stop"}` stops it where it is. Thumbstick locomotion waits for the ride to finish or stop. Admin and missing XR tracking pause playback. A ride or teleport can leave the terrain bounds and use its own elevation. Terrain-only scenes resume ground following within bounds. In scenes with walking geometry, end a ride at a reachable support height. Desktop preview moves the camera with the rig at a 1.55 m viewing offset. Authored trigger bindings persist. Player positions and ride progress are transient.
+
+### Riding a moving group
+
+The [banked ride example](examples/banked-ride.json) is an atomic batch. Preview its `params` with `scene.validateBatch`, apply with `scene.applyBatch`, then pass the returned `aliases.depart` as the `id` to `trigger.invoke`. The car and seat share one animated parent. A 27.7-second circuit includes a climb, banked turns and a two-second station dwell. The animation completion trigger releases the rider. Invoke departure again to repeat.
+
+Use these actions in a trigger or with `action.executeBatch`. Replace the example IDs with IDs returned by creation.
+
+```json
+{"actions":[
+  {"type":"player.attach","targetId":"Hillside seat",
+   "localTransform":{"position":[0,0,0],"rotation":[0,0,0,1]},
+   "suspendWithPlayer":{"animationId":"<drive ID>"}},
+  {"type":"animation.play","target":"<drive ID>"}
+]}
+```
+
+- **Boarding.** The rig origin snaps to the evaluated group pivot plus its optional local position and unit quaternion. Defaults are zero offset and identity rotation. Group labels resolve to IDs when authored. The physical headset and hand poses remain relative to the rig. Position the seat at the tracking origin, allowing for the rider's actual eye height. Desktop preview adds 1.55 m along local up. Stick walking and turning wait until release.
+- **Ownership.** A new attachment replaces the current ride. The seat requires unit world scale, no scale tracks on itself or its ancestors, and no player reference ancestor. A player position control conflicts with attachment. Give the moving group a single position track and use tangent orientation with [banking](#path-animation) for a coaster.
+- **Interruptions.** Optional `suspendWithPlayer.animationId` selects a position track on the group or an ancestor. Admin, settings and missing headset tracking hold that track and its synchronized followers at the last evaluated phase. Recovery resumes playback only if the automatic pause still owns it. A subsequent explicit pause keeps the drive paused. Control-bound tracks cannot be suspended. Other tracks keep their own clocks. Without this option the seat continues moving. Losing the server connection leaves playback local.
+- **Release.** `{"type":"player.detach"}` keeps the rig origin and horizontal heading, removing pitch and bank. Vertical headings use the last valid yaw, initially zero. `preserveWorld:true` is the default. Supply `position` for a world exit instead. Detaching an unattached rig has no effect. Teleport, stop and independent path movement also release the rig. Release leaves the car free to move. Use an animation pause to stop the car with the rider aboard.
+- **Inspection.** Call `player.inspectAttachment` without parameters. It returns runtime `attached`, `suspended`, `suspensionReason` and, while attached, `targetId` and rig world `position` and `rotation`. A selected drive adds `animationId` and `playback`. Path drives include sampled `distance`, profile `speed` adjusted for playback, and `rollDegrees`. Use `scene.inspectTransform` for the live car and `trigger.inspect` for action errors. Deleting the target or selected drive releases the rig and reports `releaseReason`. Saved triggers retain their bindings until a dependency is deleted. A fresh viewer starts detached.
 
 ### Spatial queries
 
@@ -1091,7 +1114,15 @@ Create a path with `animation.create`, `property: "position"`, and `path` and `m
 
 Spatial speed and distance-time profiles accept `units: "normalized"` for distances from zero to one along the full route. The default is `"meters"` in path coordinates. Authored speeds use path units per second in either case. Ping-pong mirrors travel and interior dwells. An endpoint dwell lasts once per visit across the turnaround. A repeating open path jumps back to its start.
 
-Set `orientation.mode` to `independent` for translation alone, `tangent` to pitch and turn with the path, or `upright` to keep world Y up while turning with the horizontal heading. Vertical sections use a deterministic heading in upright mode. The local `forward` axis defaults to `[0,0,-1]`. For upright following, it must lie in the object's local XZ plane. Tangent following seeds its up direction from world Y and transports it along the curve. An optional `up` vector supplies the seed in path coordinates. Rotation holds its arrival heading through a dwell and faces the direction of travel on departure. Automatic orientation reserves the target's rotation. Animate a nested child group to add banking or roll.
+Set `orientation.mode` to `independent` for translation alone, `tangent` to pitch and turn with the path, or `upright` to keep world Y up while turning with the horizontal heading. Vertical sections use a deterministic heading in upright mode. The local `forward` axis defaults to `[0,0,-1]`. For upright following, it must lie in the object's local XZ plane. Tangent following seeds its up direction from world Y and transports it along the curve. An optional `up` vector supplies the seed in path coordinates. Rotation holds its arrival heading through a dwell and faces the direction of travel on departure. Automatic orientation reserves the target's rotation. Use `orientation.roll` for distance-based banking on tangent tracks and synchronized followers.
+
+```json
+{"mode":"tangent","roll":{"interpolation":"smooth","points":[
+  {"distance":0,"degrees":0},{"distance":8,"degrees":30},{"distance":16,"degrees":0}
+]}}
+```
+
+Supply 2–256 points in strictly increasing path meters, even for normalized motion profiles. Roll follows the sampled distance including follower offset. Positive degrees follow the right-hand rule about the authored forward tangent. On reverse travel the bank stays fixed to the route. Angles interpolate numerically without wrapping, so 0 to 720 produces two turns. Linear interpolation is the default. Smooth uses cubic smoothstep with zero slope at each point. Endpoint values hold outside the profile and during dwells. Closed paths require the first and last values to agree modulo 360 degrees. For continuous heading through the seam use a smooth closed spline. Linear corners still change heading abruptly.
 
 `animation.get` and `animation.list` report the authored profile, derived `length`, and forward traversal `duration`. Use `animation.update` to replace the relevant `path`, `motion`, or `orientation` object. Supply replacement points when changing space. Updates keep the current playhead time within the new duration, so editing a route or a dwell can change the current pose immediately.
 
@@ -1140,7 +1171,7 @@ Saved paths use world coordinates and are available without a connected viewer. 
 | --- | --- |
 | `path.create` | Takes a unique `name` and a `path` with the same geometry fields as an inline path. Returns the ID, definition, and length in meters. |
 | `path.get` / `path.list` | Read a path by `id` or list all saved paths. |
-| `path.sample` | Takes an `id` and 1 to 512 `distances` in meters. Returns the path length and, in input order, the resolved distance, world position, and forward tangent for each sample. |
+| `path.sample` | Takes an `id` and 1 to 512 `distances` in meters. Returns the path length and, in input order, the resolved distance, world position, and forward tangent for each sample. Pass a tangent or upright `orientation` to include each forward-travel `rotation` quaternion, including any tangent roll. |
 | `path.delete` | Takes an `id`. Remove referencing animation tracks and ride actions first. |
 | `animation.follow` | Takes a `pathId`, a shared `motion` profile, and 1 to 256 `followers`. Accepts optional `loop`, `speed`, and `easing` for the set. Creates all tracks together, initially paused at zero, and returns `syncId` and `tracks`. |
 

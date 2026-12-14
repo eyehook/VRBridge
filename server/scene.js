@@ -13,7 +13,7 @@ import { createHeightfield } from '../client/heightfield.js';
 import { uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
 import { maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
-import { validatePlayerAction } from '../client/player-motion.js';
+import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
 import { createTransformEvaluator } from '../client/animation.js';
 import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, restorePaths, saveAnimations, savePaths } from './animation.js';
 import { randomUUID } from 'node:crypto';
@@ -116,6 +116,8 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   function hasTarget(action) {
     const { type, target } = action;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
+    if (type === 'player.attach') return objects.has(action.targetId) &&
+      (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
     if (type.startsWith('motion.')) return motion.has(target);
     if (type.startsWith('animation.')) return tracks.has(target);
@@ -512,6 +514,12 @@ export function createSceneState(limits, {
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
       : hasDeletion && !options.behaviors ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
+    // Reparenting, scale edits and control bindings can invalidate existing seats.
+    for (const { definition } of nextBehaviors.trigger.values()) {
+      for (const action of definition.actions) {
+        if (action.type === 'player.attach') checkSeat(action, nextObjects, nextTracks, nextBehaviors);
+      }
+    }
     const savedBehaviors = serializeBehaviors(nextBehaviors);
     const { floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain } = settings;
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
@@ -600,6 +608,20 @@ export function createSceneState(limits, {
     ({ key: id, initial: definition.initial })));
 
   // Restoration and dry runs use the same resolved relationships as live edits.
+  function checkSeat(action, entities, animations, definitions) {
+    validateAttachment(action, id => entities.get(id), animations);
+    const drive = action.suspendWithPlayer?.animationId;
+    for (const { definition } of definitions.control.values()) {
+      if (definition.playerPosition || definition.tracks.includes(drive)) {
+        throw new OperationError('INVALID_PARAMETERS', 'Remove the control binding on the player or suspended animation first.');
+      }
+    }
+  }
+
+  function resolveSeat(action) {
+    return action.type === 'player.attach' ? { ...action, targetId: reference(action.targetId).id } : action;
+  }
+
   function validateBehavior(kind, id, definition, availableTracks = tracks, definitions = behaviors, entities = objects) {
     if (kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id, entities);
     if (kind === 'motion') {
@@ -686,7 +708,8 @@ export function createSceneState(limits, {
       for (const action of actions) {
         validateRandomAction(action);
         if (usesMatchedTarget(action)) continue;
-        if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
+        if (action.type === 'player.attach') checkSeat(action, entities, availableTracks, definitions);
+        else if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
         else if (isStateAction(action.type)) validateStateAction(action, definitions.state);
         else if (isTimerAction(action.type)) {
           if (targetsSavedTimer(action) && !definitions.timer.has(action.target)) {
@@ -722,6 +745,7 @@ export function createSceneState(limits, {
       return row;
     }
     async function write(id, definition, signal) {
+      if (definition && kind === 'trigger') definition = { ...definition, actions: definition.actions.map(resolveSeat) };
       if (definition) definition = validateBehavior(kind, id, definition);
       const row = { id, definition };
       const next = new Map(behaviors[kind]);
@@ -750,10 +774,13 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
+      if (definition === behaviorLiveOperations.execute) params = resolveSeat(params);
+      if (definition === behaviorLiveOperations.batch) params = { ...params, actions: params.actions.map(resolveSeat) };
       const actions = definition === behaviorLiveOperations.execute ? [params]
         : definition === behaviorLiveOperations.batch ? params.actions : [];
       for (const action of actions) {
         validateRandomAction(action);
+        if (action.type === 'player.attach') checkSeat(action, objects, tracks, behaviors);
         validatePlayerAction(action, paths);
       }
       const reply = await queryViewer(definition.name, params, signal);

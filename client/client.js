@@ -69,6 +69,7 @@ const terrain = createTerrain(scene, () => {
   xrCamera.updateProjectionMatrix();
   desktopCamera.updateProjectionMatrix();
   const [x, z] = pendingSpawn ?? [0, 0];
+  desktopCamera.quaternion.identity();
   desktopCamera.position.set(x, (terrain.height(x, z) ?? 0) + 1.55, z);
   if (!renderer.xr.isPresenting) {
     rig.position.set(0, 0, 0);
@@ -180,6 +181,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   onGround = true;
   supportY = 0;
   rig.position.set(0, 0, 0);
+  rig.quaternion.identity();
   pendingSpawn = terrain.spawn;
   groundY = 0;
   applyHeightOffset(rig, settings.heightOffset);
@@ -254,23 +256,25 @@ function updateXR(frame, reference, head, dt, { thumbsticks: { left, right } }, 
 }
 
 const playerDelta = new THREE.Vector3();
-const playerMotion = createPlayerMotion((position, jump, controlled) => {
+const playerMotion = createPlayerMotion((position, jump, controlled, rotation) => {
   const immersive = renderer.xr.isPresenting;
   if (jump) surfaces.reset();
   if (jump || controlled) playerDelta.subVectors(position, rig.position);
+  if (rotation) rig.quaternion.copy(rotation);
   rig.position.copy(position);
   rig.updateMatrixWorld(true);
   pendingSpawn = undefined;
   supportY = groundY = position.y - settings.heightOffset;
   if (!immersive) {
-    desktopCamera.position.copy(position);
-    desktopCamera.position.y += 1.55;
+    desktopCamera.quaternion.copy(rig.quaternion);
+    desktopCamera.position.set(0, 1.55, 0).applyQuaternion(rig.quaternion).add(position);
     desktopCamera.updateMatrixWorld(true);
   }
   const x = position.x + (immersive ? headOffset.x : 0);
   const z = position.z + (immersive ? headOffset.z : 0);
   if (!terrain.active) ground.recenter(x, z);
-  if (jump || controlled) parentTracking.translate(playerDelta, immersive);
+  if (rotation) parentTracking.rebase(immersive);
+  else if (jump || controlled) parentTracking.translate(playerDelta, immersive);
   if (jump) {
     if (terrain.active) terrain.update(x, z);
     playerJumped = true;
@@ -354,7 +358,10 @@ renderer.setAnimationLoop((time, frame) => {
   adminEntries = controllerInput.adminEntries;
   trackingInterrupted = false;
   playerJumped = false;
-  renderScene.tick(undefined, controllerEvents, suspension, thumbsticks);
+  const rideInterruption = suspension === 'admin' ? 'admin'
+    : (frame ? suspension === 'trackingLost' || !trackingAvailable : renderer.xr.isPresenting || document.hidden)
+      ? 'trackingLost' : null;
+  renderScene.tick(undefined, controllerEvents, suspension, thumbsticks, rideInterruption);
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
   if (!adminSettings.open) {
     profiler.record(time, performance.now() - started, frame?.session ?? null,

@@ -140,14 +140,23 @@ export function pathLength(path) {
   return geometry(path).length;
 }
 
-export function samplePath(path, distances) {
+export function samplePath(path, distances, orientation) {
   const definition = geometry(path);
   const position = new Vector3();
   const tangent = new Vector3();
+  const rotate = orientation && orientation.mode !== 'independent';
+  const oriented = orientation && compileOrientation(path, orientation, definition);
+  const evaluate = rotate && createFrameEvaluator();
+  const rotation = new Quaternion();
   return distances.map(requestedDistance => {
     const distance = boundDistance(path, definition.length, requestedDistance);
     definition.evaluate(distance, definition.locate(distance, 1), position, tangent);
-    return { distance, position: position.toArray(), tangent: tangent.toArray() };
+    const sample = { distance, position: position.toArray(), tangent: tangent.toArray() };
+    if (rotate) {
+      evaluate(oriented, 'world', distance, 1, false, position, rotation);
+      sample.rotation = rotation.toArray();
+    }
+    return sample;
   });
 }
 
@@ -269,6 +278,28 @@ function compileProfile(track, length) {
   return profile;
 }
 
+function compileRoll(roll, mode, closed, length) {
+  if (!roll) return;
+  if (mode !== 'tangent') throw new Error('Roll requires tangent orientation.');
+  const { points, interpolation } = roll;
+  const end = points.at(-1);
+  if (end.distance > length + Math.max(1e-8, length * 1e-9) ||
+      points.some((p, i) => i && p.distance <= points[i - 1].distance)) {
+    throw new Error('Roll distances must increase strictly within the path length.');
+  }
+  if (closed && (end.degrees - points[0].degrees) % 360 !== 0) {
+    throw new Error('Closed path roll must match at the seam modulo 360 degrees.');
+  }
+  return distance => {
+    if (distance <= points[0].distance) return points[0].degrees;
+    if (distance >= end.distance) return end.degrees;
+    const i = interval(points, distance, 'distance');
+    const a = points[i], b = points[i + 1];
+    const t = (distance - a.distance) / (b.distance - a.distance);
+    return a.degrees + (b.degrees - a.degrees) * (interpolation === 'smooth' ? easings['ease-in-out'](t) : t);
+  };
+}
+
 export function compilePath(track) {
   const { path, orientation, easing } = track;
   const cacheKey = orientation ?? track.motion;
@@ -276,6 +307,12 @@ export function compilePath(track) {
   if (previous?.path === path && previous.motion === track.motion && previous.easing === easing) return previous;
   const definition = geometry(path);
   const profile = compileProfile(track, definition.length);
+  const result = { ...compileOrientation(path, orientation, definition), ...profile, motion: track.motion };
+  compiled.set(cacheKey, result);
+  return result;
+}
+
+function compileOrientation(path, orientation, definition) {
   const mode = orientation?.mode ?? 'independent';
   const reference = orientation?.up ? new Vector3().fromArray(orientation.up).normalize() : up;
   const axis = orientation?.forward ? new Vector3().fromArray(orientation.forward).normalize() : forward;
@@ -283,22 +320,15 @@ export function compilePath(track) {
   if (mode === 'upright' && Math.abs(axis.y) > epsilon) throw new Error('Upright orientation requires a horizontal local forward axis.');
   const normals = mode === 'tangent' && definition.curve ? transportedNormals(path, definition, reference) : null;
   const axisCorrection = new Quaternion().setFromUnitVectors(axis, forward);
-  const result = { ...definition, ...profile, motion: track.motion, mode, reference, normals, axisCorrection };
-  compiled.set(cacheKey, result);
-  return result;
+  return { ...definition, mode, reference, normals, axisCorrection,
+    roll: compileRoll(orientation?.roll, mode, path.closed, definition.length) };
 }
 
 export function createPathEvaluator() {
-  const heading = new Vector3();
-  const normal = new Vector3();
-  const right = new Vector3();
-  const back = new Vector3();
-  const basis = new Matrix4();
-  const inverse = new Matrix4();
-  const parentRotation = new Quaternion();
-  return (track, state, position, rotation, parentWorld) => {
+  const evaluate = createFrameEvaluator();
+  return (track, state, position, rotation, parentWorld, details) => {
     const path = compilePath(track);
-    const { segments, mode } = path;
+    const { segments } = path;
     const { time } = state;
     let { direction } = state;
     const last = segments.at(-1);
@@ -315,16 +345,41 @@ export function createPathEvaluator() {
         : Math.max(segment.from, Math.min(segment.to, segment.from + elapsed * (segment.speed + segment.acceleration * elapsed / 2)));
     const distance = track.distanceOffset
       ? boundDistance(track.path, path.length, leadDistance + track.distanceOffset) : leadDistance;
+    evaluate(path, track.space, distance, direction, stationary, position, rotation, parentWorld);
+    if (details) {
+      details.distance = distance;
+      details.rollDegrees = path.roll?.(distance) ?? 0;
+      const t = elapsed / segment.duration;
+      const slope = segment.easing === easings['ease-in'] ? 2 * t
+        : segment.easing === easings['ease-out'] ? 2 * (1 - t)
+        : segment.easing === easings['ease-in-out'] ? 6 * t * (1 - t)
+        : segment.easing === easings.step ? 0 : 1;
+      details.speed = segment.easing ? slope * (segment.to - segment.from) / segment.duration
+        : segment.speed + segment.acceleration * elapsed;
+    }
+  };
+}
+
+function createFrameEvaluator() {
+  const heading = new Vector3();
+  const normal = new Vector3();
+  const right = new Vector3();
+  const back = new Vector3();
+  const basis = new Matrix4();
+  const inverse = new Matrix4();
+  const parentRotation = new Quaternion();
+  return (path, space, distance, direction, stationary, position, rotation, parentWorld) => {
+    const { mode } = path;
     const index = path.locate(distance, stationary ? -direction : direction);
     path.evaluate(distance, index, position, mode === 'independent' ? null : heading);
-    if (track.space === 'world' && parentWorld) position.applyMatrix4(inverse.copy(parentWorld).invert());
+    if (space === 'world' && parentWorld) position.applyMatrix4(inverse.copy(parentWorld).invert());
     if (mode === 'independent') return;
     if (mode === 'upright') {
-      if (track.space === 'parent' && parentWorld) heading.transformDirection(parentWorld);
+      if (space === 'parent' && parentWorld) heading.transformDirection(parentWorld);
       heading.y = 0;
       if (heading.lengthSq() < epsilon) {
         heading.copy(forward);
-        if (track.space === 'parent' && parentWorld) heading.transformDirection(parentWorld);
+        if (space === 'parent' && parentWorld) heading.transformDirection(parentWorld);
         heading.y = 0;
         if (heading.lengthSq() < epsilon) heading.set(1, 0, 0);
       }
@@ -337,12 +392,14 @@ export function createPathEvaluator() {
         normal.lerpVectors(path.normals[index], path.normals[index + 1], (distance - a) / (b - a));
       } else normal.copy(path.reference);
       projectedUp(normal, heading);
+      const degrees = path.roll?.(distance) ?? 0;
+      if (degrees) normal.applyAxisAngle(heading, degrees * Math.PI / 180);
     }
     back.copy(heading).multiplyScalar(-direction);
     right.crossVectors(normal, back).normalize();
     normal.crossVectors(back, right);
     rotation.setFromRotationMatrix(basis.makeBasis(right, normal, back)).multiply(path.axisCorrection);
-    if ((mode === 'upright' || track.space === 'world') && parentWorld) {
+    if ((mode === 'upright' || space === 'world') && parentWorld) {
       basis.extractRotation(parentWorld);
       rotation.premultiply(parentRotation.setFromRotationMatrix(basis).invert());
     }

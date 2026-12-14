@@ -21,7 +21,10 @@ const frame = object({ time, value: { oneOf: [vector, quaternion, angle, rgb] },
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
 const options = { name, easing, loop, speed };
 const pathSpace = { enum: ['world', 'parent'] };
-const orientation = object({ mode: { enum: ['independent', 'tangent', 'upright'] }, forward: vector, up: vector }, ['mode']);
+const roll = object({ interpolation: { enum: ['linear', 'smooth'] },
+  points: keyframes(object({ distance: { type: 'number', minimum: 0 }, degrees: angle }, ['distance', 'degrees'])),
+}, ['points']);
+const orientation = object({ mode: { enum: ['independent', 'tangent', 'upright'] }, forward: vector, up: vector, roll }, ['mode']);
 const distance = { type: 'number', minimum: 0 };
 const common = { id, targetId: id, ...options, duration: time };
 const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'duration'];
@@ -96,10 +99,10 @@ const definitions = {
     response: { type: 'array', items: pathAsset } },
   pathDelete: { name: 'path.delete', description: 'Delete an unused saved path.',
     parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
-  pathSample: { name: 'path.sample', description: 'Sample world positions and forward tangents at distances along a saved path.',
-    parameters: object({ id, distances: { type: 'array', minItems: 1, maxItems: 512, items: { type: 'number' } } }, ['id', 'distances']),
+  pathSample: { name: 'path.sample', description: 'Sample positions, tangents and optional orientation quaternions along a saved world path.',
+    parameters: object({ id, orientation, distances: { type: 'array', minItems: 1, maxItems: 512, items: { type: 'number' } } }, ['id', 'distances']),
     response: object({ length: distance, samples: { type: 'array', items:
-      object({ distance, position: tuple(3), tangent: tuple(3) }, ['distance', 'position', 'tangent']) } }, ['length', 'samples']) },
+      object({ distance, position: tuple(3), tangent: tuple(3), rotation: tuple(4) }, ['distance', 'position', 'tangent']) } }, ['length', 'samples']) },
   transform: { name: 'scene.getTransform', description: 'Read authored and server-evaluated transforms by ID or group label. Use scene.inspectTransform for viewer-local effects.',
     parameters: object({ id: reference }, ['id']), response: object({
       id, pivot: vector, authored: transformSchema, evaluated: { oneOf: [transformSchema, { type: 'null' }] },
@@ -263,6 +266,8 @@ export function convertParentPath(track, previousParent, nextParent) {
   let { orientation } = track;
   if (orientation?.mode === 'tangent') {
     orientation = { ...orientation, up: point.fromArray(orientation.up ?? [0, 1, 0]).transformDirection(matrix).toArray() };
+    if (orientation.roll) orientation.roll = { ...orientation.roll,
+      points: orientation.roll.points.map(p => ({ ...p, distance: p.distance * factor })) };
   }
   const { playback, ...definition } = track;
   const next = withPathMetrics({ ...definition, path, motion, ...(orientation ? { orientation } : {}) });
@@ -328,9 +333,13 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
   }
   registry.registerDefinition(definitions.pathGet, ({ id }) => findPath(id));
   registry.registerDefinition(definitions.pathList, () => [...getPaths().values()]);
-  registry.registerDefinition(definitions.pathSample, ({ id, distances }) => {
+  registry.registerDefinition(definitions.pathSample, ({ id, distances, orientation }) => {
     const { path, length } = findPath(id);
-    return { length, samples: samplePath(path, distances) };
+    try {
+      return { length, samples: samplePath(path, distances, orientation) };
+    } catch (error) {
+      reject(error.message);
+    }
   });
   mutate(definitions.pathCreate, async (params, signal) => {
     const paths = getPaths();

@@ -97,3 +97,23 @@ test('vertical upright heading and authored path persistence are deterministic',
   assert.ok(forward.clone().applyQuaternion(pose(1).rotation).angleTo(forward) < 1e-8);
   assert.ok(forward.clone().applyQuaternion(pose(4, -1).rotation).angleTo(forward.clone().negate()) < 1e-8);
 });
+
+test('distance roll interpolates unwrapped angles and rejects invalid banks', () => {
+  const track = { path: linear, motion: { mode: 'constant-speed', speed: 2 } };
+  const bank = (degrees, interpolation = 'linear', distance = 10) => ({
+    mode: 'tangent', roll: { interpolation, points: [{ distance: 0, degrees: 0 }, { distance, degrees }] },
+  });
+  const pose = sample({ ...track, orientation: bank(720) });
+  assert.ok(pose(1.25).rotation.angleTo(new Quaternion().setFromAxisAngle(forward, Math.PI)) < 1e-6);
+  const smooth = sample({ ...track, orientation: bank(90, 'smooth') });
+  assert.ok(smooth(1.25).rotation.angleTo(new Quaternion().setFromAxisAngle(forward, 0.15625 * Math.PI / 2)) < 1e-6);
+  for (const orientation of [bank(10, 'linear', 0), bank(10, 'linear', 11), { ...bank(10), mode: 'upright' }]) {
+    assert.throws(() => compilePath({ ...track, orientation }), /Roll/);
+  }
+  const path = { interpolation: 'catmull-rom', closed: true,
+    points: [[0, 0, 0], [0, 3, -10], [10, 0, -10], [10, 1, 0]] };
+  assert.throws(() => compilePath({ ...track, path, orientation: bank(90) }), /seam/);
+  const closed = { ...track, path, orientation: bank(360) };
+  const loop = sample(closed);
+  assert.ok(loop(0).rotation.angleTo(loop(compilePath(closed).duration).rotation) < 1e-6);
+});

@@ -1,14 +1,15 @@
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
-import { resolveRide } from './player-motion.js';
+import { createPathEvaluator } from './path-animation.js';
+import { resolveRide, validateAttachment } from './player-motion.js';
 import { inspectTransformOperation, sceneLoadOperation } from './api-schema.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
 import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
 import { createPressableRuntime } from './pressable.js';
 import { createBehaviorRuntime } from './behavior.js';
-import { completedBetween, controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
+import { completedBetween, playbackAt, controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -86,11 +87,72 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     );
   }
 
+  const entity = id => managed.get(id)?.data;
+  let held, interruption = null;
+  const driveId = () => playerMotion?.attachment?.suspendWithPlayer?.animationId;
+
+  function setPlayback(track, playback) {
+    for (const follower of synchronizedTracks([track], animations)) {
+      runtimePlayback.set(follower.id, playback);
+      const updated = { ...follower, playback };
+      const bucket = byTarget.get(follower.targetId);
+      bucket[bucket.indexOf(follower)] = updated;
+      animations.set(follower.id, updated);
+    }
+  }
+
+  // Only undo our own pause. A subsequent explicit pause, edit or seek supersedes it.
+  function syncSuspension(now, previous = now) {
+    const id = interruption && driveId();
+    if (!held && !id) return;
+    if (held) {
+      const track = animations.get(held.id);
+      if (track?.playback === held.playback) {
+        if (held.id === id) return;
+        setPlayback(track, controlPlayback(track, 'resume', now).playback);
+      }
+      held = undefined;
+    }
+    const drive = animations.get(id);
+    if (drive?.playback.status === 'playing' && !controls.owns(id)) {
+      const { playback } = controlPlayback(drive, 'pause', previous);
+      setPlayback(drive, playback);
+      if (playback.status === 'paused') held = { id, playback };
+    }
+  }
+
+  function inspectAttachment() {
+    if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
+    const seat = playerMotion.inspectSeat();
+    const track = animations.get(driveId());
+    const result = { source: 'runtime', ...seat, suspended: Boolean(track && interruption),
+      suspensionReason: track ? interruption : null };
+    if (track) {
+      const state = playbackAt(track, animationTime);
+      result.animationId = track.id;
+      result.playback = state.status;
+      if (track.path) {
+        createPathEvaluator()(track, state, new THREE.Vector3(), new THREE.Quaternion(), null, result);
+        result.speed = state.status === 'playing' ? Math.max(0, result.speed * track.speed) : 0;
+      }
+    }
+    return result;
+  }
+
   function applyAction(action, batchTime = performance.now()) {
     const { type, target, value, time } = action;
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
-      playerMotion.execute(resolveRide(action, ridePaths));
+      if (type === 'player.attach') {
+        validateAttachment(action, entity, animations);
+        if (controls.owns(action.suspendWithPlayer?.animationId)) {
+          throw new OperationError('INVALID_PARAMETERS', 'Cannot suspend a controlled animation.');
+        }
+        const frame = resolveBehaviorAnchor({ kind: 'entity', id: action.targetId });
+        if (!frame) throw new OperationError('OBJECT_NOT_FOUND', 'Seat is unavailable.');
+        playerMotion.attach(action, frame);
+      } else playerMotion.execute(resolveRide(action, ridePaths));
+      syncSuspension(batchTime + clockOffset);
       return;
     }
     const [kind, operation] = type.split('.');
@@ -102,14 +164,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
       }
       const next = controlPlayback(track, operation, batchTime + clockOffset, time);
-      for (const follower of synchronizedTracks([track], animations)) {
-        runtimePlayback.set(follower.id, next.playback);
-        // Playback changes do not change membership. Replace only the indexed slot.
-        const updated = { ...follower, playback: next.playback };
-        const bucket = byTarget.get(follower.targetId);
-        bucket[bucket.indexOf(follower)] = updated;
-        animations.set(follower.id, updated);
-      }
+      setPlayback(track, next.playback);
+      syncSuspension(batchTime + clockOffset);
       return;
     }
     const entry = managed.get(target);
@@ -189,10 +245,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
 
   function tickSceneOnly(frameTime = performance.now()) {
     const now = frameTime + clockOffset;
+    syncSuspension(now, animationTime || now);
     animationTime = now;
     sampleTime = frameTime;
     evaluated.clear();
     controls.placePlayer();
+    const seat = playerMotion?.attachment;
+    if (seat) {
+      playerMotion.sampleSeat(resolveBehaviorAnchor({ kind: 'entity', id: seat.targetId }));
+    }
     for (const id of pressables.targets()) evaluateEntry(id, now);
     if (pressableFrame) {
       const changed = controls.advance(pressableFrame.dt, pressableFrame.thumbsticks);
@@ -200,7 +261,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       // A controlled parent may already have been sampled for its pressable.
       // Re-evaluate it without sampling either hand a second time.
       pressableFrame = undefined;
-      if (changed) evaluated.clear();
+      if (changed) {
+        evaluated.clear();
+        if (seat) playerMotion.sampleSeat(resolveBehaviorAnchor({ kind: 'entity', id: seat.targetId }));
+      }
     }
     for (const id of behavior.motions.keys()) evaluateEntry(id, now);
     for (const id of framed) evaluateEntry(id, now);
@@ -219,7 +283,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   }
 
   const interactionFrame = { dt: 0, suspension: null };
-  function tick(frameTime = performance.now(), controllerEvents = [], suspension = null, thumbsticks) {
+  function tick(frameTime = performance.now(), controllerEvents = [], suspension = null, thumbsticks, rideInterruption = suspension) {
+    interruption = rideInterruption === 'repositioned' ? null : rideInterruption;
     interactionFrame.dt = Math.max(0, (frameTime - (lastInteractionTime ?? frameTime)) / 1000);
     interactionFrame.suspension = suspension;
     interactionFrame.thumbsticks = suspension ? undefined : thumbsticks;
@@ -849,6 +914,16 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         break;
     }
     if (staging) return;
+    const seat = playerMotion?.attachment;
+    if (seat) {
+      try {
+        validateAttachment(seat, entity, animations);
+        if (controls.owns(driveId())) playerMotion.detach('driveControlled');
+      } catch (error) {
+        if (!(error instanceof OperationError)) throw error;
+        playerMotion.detach(error.code);
+      }
+    }
     tickSceneOnly();
     if (message.type === 'scene.snapshot' && !signal?.aborted) {
       sceneLoaded = true;
@@ -869,6 +944,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       registry.registerDefinition(inspectTransformOperation, inspectTransform);
     },
     registerBehaviors(registry) {
+      registry.registerDefinition(behaviorLiveOperations.inspectAttachment, inspectAttachment);
       controls.register(registry);
       behavior.register(registry);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));

@@ -87,6 +87,7 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
   const orientation = new Quaternion();
   const unit = new Vector3(1, 1, 1);
   let timestamp = Date.now();
+  const deltaMatrix = new Matrix4();
 
   function record(entry, transform, tracked, emulated = false) {
     position.copy(transform.position);
@@ -119,6 +120,17 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
 
   return {
     frames,
+    rebase(immersive) {
+      const player = frames.get('player');
+      deltaMatrix.copy(player.matrix).invert().premultiply(rig.matrixWorld);
+      record(player, rig, false);
+      if (!immersive) return record(frames.get('headset'), camera, false);
+      for (const [name, entry] of frames) {
+        if (name === 'player' || entry.status !== 'current') continue;
+        entry.matrix.premultiply(deltaMatrix);
+        effectiveFrame(entry.matrix, 'yaw', entry.heading, entry.yawMatrix);
+      }
+    },
     translate(delta, immersive) {
       record(frames.get('player'), rig, false);
       if (!immersive) {

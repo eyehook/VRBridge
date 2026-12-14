@@ -76,6 +76,11 @@ export const actionSchema = choices(
   tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
   ...['motion.stop', 'motion.reset'].map(type => tagged('type', type, { target: id })),
+  tagged('type', 'player.attach', {
+    targetId: id, localTransform: object({ position: worldPosition, rotation: tuple(4) }),
+    suspendWithPlayer: object({ animationId: id }, ['animationId']),
+  }, ['localTransform', 'suspendWithPlayer']),
+  tagged('type', 'player.detach', { preserveWorld: { enum: [true] }, position: worldPosition }, ['preserveWorld', 'position']),
   { ...tagged('type', 'player.teleport', { position: { ...worldPosition, items: randomNumber(worldPosition.items) } }),
     description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
   { ...tagged('type', 'player.followPath', { pathId: id, motion: pathMotion }),
@@ -221,6 +226,13 @@ const triggerStatus = object({
 const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
 const count = { type: 'integer', minimum: 0 };
 export const behaviorLiveOperations = {
+  inspectAttachment: operation('player.inspectAttachment', 'Inspect the live rider binding and optional drive track.',
+    object(), object({
+      source: { enum: ['runtime'] }, attached: boolean, targetId: id, animationId: id,
+      suspended: boolean, suspensionReason: choices(id, { type: 'null' }), releaseReason: id,
+      distance: time, speed: time, rollDegrees: { type: 'number' }, position: tuple(3), rotation: tuple(4),
+      playback: { enum: ['playing', 'paused', 'completed'] },
+    }, ['source', 'attached', 'suspended', 'suspensionReason'])),
   inspectLocomotion: operation('player.inspectLocomotion', 'Inspect immersive walking support and the last rejected step.',
     object(), choices(
       object({ source: { enum: ['runtime'] }, available: { enum: [false] }, reason: { enum: ['trackingUnavailable'] } },

@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 import { compilePath, createPathEvaluator } from './path-animation.js';
 import { OperationError } from './operations.js';
 
@@ -18,6 +18,32 @@ export function validatePlayerAction(action, paths) {
   }
 }
 
+export function validateAttachment(action, lookup, tracks) {
+  const reject = message => { throw new OperationError('INVALID_PARAMETERS', message); };
+  const rotation = action.localTransform?.rotation;
+  if (rotation && Math.abs(Math.hypot(...rotation) - 1) > 0.001) reject('Seat offset requires a unit quaternion.');
+  const drive = action.suspendWithPlayer?.animationId;
+  const track = tracks.get(drive);
+  if (drive && !track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown attachment drive animation.');
+  const ancestors = new Set();
+  let scale = 1;
+  for (let id = action.targetId; id;) {
+    const row = lookup(id);
+    if (!row) throw new OperationError('OBJECT_NOT_FOUND', 'Attachment target is unavailable.');
+    if (row.type !== 'group') reject('Attach the player to a group.');
+    if (row.parent?.kind === 'reference') reject('A player-relative seat creates a tracking cycle.');
+    if (ancestors.has(id)) reject('Attachment hierarchy contains a cycle.');
+    ancestors.add(id);
+    scale *= row.scale;
+    id = row.parent?.id;
+  }
+  if (Math.abs(scale - 1) > 1e-6) reject('Attachment requires unit world scale.');
+  for (const animation of tracks.values()) {
+    if (animation.property === 'scale' && ancestors.has(animation.targetId)) reject('Seat ancestors cannot animate scale.');
+  }
+  if (drive && (!ancestors.has(track.targetId) || track.property !== 'position')) reject('Suspend a position track on the seat or an ancestor.');
+}
+
 export function createPlayerMotion(place) {
   const evaluate = createPathEvaluator();
   const position = new Vector3();
@@ -28,7 +54,30 @@ export function createPlayerMotion(place) {
   let controlBinding;
   let controlPositionCurrent = false;
 
+  const rotation = new Quaternion(), scale = new Vector3(), heading = new Vector3();
+  const up = new Vector3(0, 1, 0), offset = new Matrix4(), world = new Matrix4();
+  let attachment, releaseReason, yaw = 0;
+
+  function detach(reason, exit) {
+    if (!attachment) return;
+    attachment = undefined;
+    releaseReason = reason;
+    if (exit) position.fromArray(exit);
+    place(position, true, false, rotation.setFromAxisAngle(up, yaw));
+  }
+
+  function sampleSeat(matrix, jump = false) {
+    if (!attachment) return;
+    if (!matrix) return detach('targetUnavailable');
+    world.multiplyMatrices(matrix, offset).decompose(position, rotation, scale);
+    heading.set(0, 0, -1).applyQuaternion(rotation);
+    if (Math.hypot(heading.x, heading.z) > 1e-6) yaw = Math.atan2(-heading.x, -heading.z);
+    placed = true;
+    place(position, jump, false, rotation);
+  }
+
   function stop() {
+    detach('stopped');
     ride = undefined;
   }
 
@@ -36,14 +85,17 @@ export function createPlayerMotion(place) {
     if (controlBinding) {
       throw new OperationError('PLAYER_CONTROLLED', 'The player rig is bound to a control. Use control.setValue or remove the binding.');
     }
+    if (action.type === 'player.detach') return detach('detached', action.position);
     if (action.type === 'player.stop') return stop();
+    const profile = validatePlayerAction(action);
+    detach(action.type);
     if (action.type === 'player.teleport') {
       ride = undefined;
       placed = true;
       place(position.fromArray(action.position), true);
       return;
     }
-    const { duration } = validatePlayerAction(action);
+    const { duration } = profile;
     playhead.time = 0;
     evaluate(action, playhead, position);
     ride = { action, duration };
@@ -89,8 +141,23 @@ export function createPlayerMotion(place) {
   }
 
   return {
-    execute, advance, stop, reset, followControl,
-    get riding() { return Boolean(ride); },
+    execute, advance, stop, reset, followControl, sampleSeat, detach,
+    attach(action, matrix) {
+      if (controlBinding) throw new OperationError('PLAYER_CONTROLLED', 'The player rig is bound to a control.');
+      const local = action.localTransform ?? {};
+      offset.compose(position.fromArray(local.position ?? [0, 0, 0]),
+        rotation.fromArray(local.rotation ?? [0, 0, 0, 1]).normalize(), scale.setScalar(1));
+      ride = releaseReason = undefined;
+      attachment = action;
+      yaw = 0;
+      sampleSeat(matrix, true);
+    },
+    get attachment() { return attachment; },
+    inspectSeat() {
+      return attachment ? { attached: true, targetId: attachment.targetId, position: position.toArray(), rotation: rotation.toArray() }
+        : { attached: false, ...(releaseReason && { releaseReason }) };
+    },
+    get riding() { return Boolean(ride || attachment); },
     get controlled() { return Boolean(controlBinding); },
     get placed() { return placed; },
   };

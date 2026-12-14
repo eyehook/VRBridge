@@ -42,6 +42,11 @@ export function visitBehavior(kind, d, visit) {
   anchor(source.target?.anchor, 'source.target.anchor');
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
   actions.forEach((action, i) => {
+    if (action.type === 'player.attach') {
+      visit('entity', action, 'targetId', `actions[${i}].targetId`);
+      if (action.suspendWithPlayer) visit('animation', action.suspendWithPlayer, 'animationId',
+        `actions[${i}].suspendWithPlayer.animationId`);
+    }
     if (action.pathId) visit('path', action, 'pathId', `actions[${i}].pathId`);
     if (isStateAction(action.type)) {
       for (const id of stateActionKeys(action)) visit('state', { id }, 'id', `actions[${i}]`);

@@ -1,0 +1,32 @@
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      {"operation":"path.create","as":"route","params":{"name":"Hillside circuit","path":{
+        "interpolation":"catmull-rom","closed":true,
+        "points":[[0,0,0],[0,0,-5],[0,3,-12],[2,4,-18],[7,2,-20],[12,0,-16],[12,0,-7],[10,1,2],[5,0,8],[0,0,5]]
+      }}},
+      {"operation":"scene.create","as":"deck","params":{"type":"box","name":"Car floor","geometry":{"width":1.4,"height":0.1,"depth":2},"position":[0,-0.05,0],"material":{"color":"#173447"}}},
+      {"operation":"scene.create","as":"nose","params":{"type":"box","name":"Front panel","geometry":{"width":1.4,"height":0.7,"depth":0.12},"position":[0,0.35,-0.94],"material":{"color":"#e89b31"}}},
+      {"operation":"group.create","as":"car","params":{"label":"Hillside car","position":[0,0,0],"children":[{"$ref":"deck"},{"$ref":"nose"}]}},
+      {"operation":"group.create","as":"seat","params":{"label":"Hillside seat","position":[0,0,0.25]}},
+      {"operation":"group.create","as":"frame","params":{"label":"Hillside frame","position":[0,0,0],"children":[{"$ref":"car"},{"$ref":"seat"}]}},
+      {"operation":"animation.create","as":"drive","params":{
+        "targetId":{"$ref":"frame"},"property":"position","pathId":{"$ref":"route"},
+        "motion":{"mode":"spatial-speed","units":"normalized","points":[
+          {"distance":0,"speed":0},{"distance":0.22,"speed":3},{"distance":0.5,"speed":6},
+          {"distance":0.8,"speed":4},{"distance":1,"speed":0,"dwell":2}
+        ]},
+        "orientation":{"mode":"tangent","roll":{"interpolation":"smooth","points":[
+          {"distance":0,"degrees":0},{"distance":10,"degrees":0},{"distance":20,"degrees":18},
+          {"distance":27,"degrees":18},{"distance":34,"degrees":0},{"distance":47,"degrees":12},{"distance":55,"degrees":0}
+        ]}}
+      }},
+      {"operation":"trigger.create","as":"depart","params":{"name":"Board and depart","source":{"type":"manual"},"actions":[
+        {"type":"player.attach","targetId":{"$ref":"seat"},"suspendWithPlayer":{"animationId":{"$ref":"drive"}}},
+        {"type":"animation.play","target":{"$ref":"drive"}}
+      ]}},
+      {"operation":"trigger.create","as":"arrive","params":{"name":"Release at station","source":{"type":"animation","event":"complete","animation":{"$ref":"drive"}},"actions":[{"type":"player.detach"}]}}
+    ]
+  }
+}
