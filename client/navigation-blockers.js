@@ -12,6 +12,27 @@ function localIndex(entry) {
   return indices.get(geometry);
 }
 
+// For level, axis-parallel travel past an axis-aligned box, the swept
+// disk meets a single interval. Its ends round off beyond either corner.
+// Return 1 for a clear segment and undefined for the general triangle path.
+function boxFraction(matrix, { min, max }, a, b, radius, height) {
+  const m = matrix.elements;
+  if (m[1] || m[2] || m[4] || m[6] || m[8] || m[9] || a.y !== b.y ||
+      (a.x !== b.x && a.z !== b.z)) return;
+  if (a.y + height - 1e-6 < min.y || a.y + 1e-6 > max.y) return 1;
+  const axis = a.x === b.x ? 'z' : 'x';
+  const side = axis === 'x' ? 'z' : 'x';
+  const gap = Math.max(0, min[side] - a[side], a[side] - max[side]);
+  if (gap >= radius) return 1;
+  const reach = Math.sqrt(radius * radius - gap * gap);
+  const low = min[axis] - reach, high = max[axis] + reach;
+  const start = a[axis], end = b[axis];
+  if (start > low && start < high) return 0;
+  if (start <= low && end > low) return (low - start) / (end - start);
+  if (start >= high && end < high) return (high - start) / (end - start);
+  return 1;
+}
+
 export function sampleBlockers(ids, managed, missing, evaluate) {
   const samples = [];
   for (const id of ids) {
@@ -49,6 +70,13 @@ export function sampleBlockers(ids, managed, missing, evaluate) {
       if (ancestors.includes(group)) continue;
       if (!bounds) return { id, fraction: 0, reason: 'blockerUnavailable' };
       if (!bounds.intersectsBox(region)) continue;
+      if (entry.data.type === 'box') {
+        const fraction = boxFraction(matrix, bounds, start, end, radius, height);
+        if (fraction !== undefined) {
+          if (fraction < (hit?.fraction ?? 1)) hit = { id, fraction, reason: 'obstruction' };
+          continue;
+        }
+      }
       const index = localIndex(entry), inverse = matrix.clone().invert();
       const center = start.clone();
       center.y += height / 2;

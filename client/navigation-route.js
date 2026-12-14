@@ -1,6 +1,6 @@
 import { Matrix4, Vector3 } from 'three';
 import { decodeMesh } from './mesh-format.js';
-import { checkLimit } from './navigation-format.js';
+import { checkLimit, queryLimits as budgets, frameLimits } from './navigation-format.js';
 import { createNavigationGeometry } from './navigation-geometry.js';
 import { crossings } from './navigation-crossing.js';
 import { OperationError } from './operations.js';
@@ -8,11 +8,6 @@ import { OperationError } from './operations.js';
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const inside = (p, bounds) => p.every((v, i) => v >= bounds.min[i] && v <= bounds.max[i]);
 const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
-const budgets = {
-  expansions: 65536, edges: 524288, segments: 1048576, waypoints: 4096,
-  candidates: 8192, connectors: 256, columns: 1024, layers: 2048, crossings: 8192,
-};
-
 function budget(key, n) {
   if (n > budgets[key]) throw new OperationError('NAVIGATION_BUDGET',
     'Navigation ' + key + ' exceeded ' + budgets[key] + '. Reduce snap distance, query bounds or map density.');
@@ -99,9 +94,9 @@ export function createRouter(summary, graph) {
     const [left, right] = range(0, x - snap, x + snap);
     const [top, bottom] = range(2, z - snap, z + snap);
     for (let j = top; j <= bottom; j++) for (let i = left; i <= right; i++) {
-      if (++scans % 512 === 0) yield;
+      if (++scans % frameLimits.endpointScans === 0) yield;
       for (const id of columns[j * width + i] ?? []) {
-        if (++scans % 512 === 0) yield;
+        if (++scans % frameLimits.endpointScans === 0) yield;
         const p = points[id], d = distance(request, p);
         if (d > snap + 1e-7) continue;
         candidates.push({ id, d, p });
@@ -111,7 +106,7 @@ export function createRouter(summary, graph) {
     candidates.sort((a, b) => a.d - b.d || a.p[0] - b.p[0] || a.p[2] - b.p[2] || a.p[1] - b.p[1]);
     let attempts = 0;
     for (const { id, p } of candidates) {
-      if (attempts && attempts % 4 === 0) yield;
+      if (attempts && attempts % frameLimits.connectors === 0) yield;
       budget('connectors', ++attempts);
       const node = new Vector3().fromArray(p);
       if (x === p[0] && z === p[2] && Math.abs(node.y - foot.y) > 1e-6) continue;
@@ -123,20 +118,21 @@ export function createRouter(summary, graph) {
   }
 
   function* search(start, goal) {
-    const open = frontier(), cost = new Float64Array(layers.length).fill(Infinity);
-    const previous = new Array(layers.length);
+    // Concurrent short routes should allocate in proportion to their search,
+    // even when the map contains hundreds of thousands of unrelated nodes.
+    const open = frontier(), visited = new Map();
     let expanded = 0, scanned = 0, segments = 0;
-    cost[start] = 0;
+    visited.set(start, { cost: 0 });
     open.push({ id: start, g: 0, f: distance(points[start], points[goal]) });
     for (let item; (item = open.pop());) {
       const { id, g } = item;
-      if (cost[id] !== g) continue;
-      if (expanded && expanded % 64 === 0) yield;
+      if (visited.get(id).cost !== g) continue;
+      if (expanded && expanded % frameLimits.expansions === 0) yield;
       budget('expansions', ++expanded);
       if (id === goal) {
         const steps = [];
         for (let i = goal; i !== start;) {
-          const { parent, edge } = previous[i];
+          const { parent, edge } = visited.get(i);
           steps.push(points[i]);
           budget('waypoints', steps.length + edge.length - 1);
           for (let j = edge.length - 1; j > 0; j--) steps.push(edge[j]);
@@ -145,20 +141,19 @@ export function createRouter(summary, graph) {
         return steps.reverse();
       }
       for (const edge of layers[id][3]) {
-        if (scanned && scanned % 512 === 0) yield;
+        if (scanned && scanned % frameLimits.edgeVisits === 0) yield;
         budget('edges', ++scanned);
         budget('segments', segments += edge.length);
         const next = edge[0];
         let tentative = g, p = points[id];
         for (let j = 1; j < edge.length; j++) {
-          if (j % 512 === 0) yield;
+          if (j % frameLimits.bendVisits === 0) yield;
           tentative += distance(p, edge[j]);
           p = edge[j];
         }
         tentative += distance(p, points[next]);
-        if (tentative >= cost[next]) continue;
-        cost[next] = tentative;
-        previous[next] = { parent: id, edge };
+        if (tentative >= (visited.get(next)?.cost ?? Infinity)) continue;
+        visited.set(next, { cost: tentative, parent: id, edge });
         open.push({ id: next, g: tentative, f: tentative + distance(points[next], points[goal]) });
       }
     }

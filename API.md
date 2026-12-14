@@ -62,7 +62,7 @@ Changes in v0.2.75 affect API callers and dry-run payloads.
 
 `api.describe` accepts optional filters. Use `{"detail":"summary"}` for names and descriptions, `{"namespace":"scene"}` for one family or `{"operation":"scene.create"}` for one complete schema. Filters intersect. Unmatched filters give an empty list. The default detail is `full`. Validation errors identify invalid fields and numeric limits when the operation can identify a unique schema branch.
 
-`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation and apply) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
+`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `navigationMaps`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation and apply) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
 
 `diagnostics.status` returns `serverVersion`, `connected`, `viewerVersion`, `sceneLoaded`, `immersive`, `trackingAvailable` and `lastError`. A response confirms server reachability. Disconnected viewer fields are null. With a connected viewer it samples current readiness without waiting for asset loading. Tracking describes headset pose availability during XR and is null before sampling or outside XR. Scene readiness means a snapshot was applied. Inspect individual resource failures through `diagnostics.sceneLoad`. A failed status probe records its error code in `lastError`. A scene synchronization failure records its reason there. Startup failures before connection appear on the page, including an explicit reload prompt on version mismatch.
 
@@ -359,6 +359,25 @@ Use `input.getMode` without parameters to read the controller mode. Use `input.s
 
 ## Navigation maps
 
+### Try the courtyard
+
+Open [the two courtyard requests](examples/navigation-courtyard.json) in a clean project with the default ground. They are separate JSON requests. Baking runs outside batches. The [release report](benchmarks/navigation-release.md) includes the automated demo and performance measurements.
+
+1. Send the first object to `POST /execute`. Copy `result.mapId` into the second object's `<map ID>` field.
+2. Preview the second object's `params` with `scene.validateBatch`. Check `valid:true`, then send the second object unchanged. Keep `result.aliases.trip` and `result.aliases.arrival` for inspection.
+3. In a newly loaded viewer, the blue rover travels from X = −2 to X = 2 at Z = −3. After four seconds of movement it lights the green sphere. Once the map has loaded, movement and the arrival handler continue offline. Start a fresh viewer to replay from the authored start.
+4. Use `navigation.inspect` with the trip ID and `includeWaypoints:true`. Check `trigger.inspect` with the arrival ID and `state.inspect` with `{"key":"arrivals"}`. A completed trip reports `arrived` and increments the counter once. Reconnecting to the same bridge preserves the count. Restarting the server resets transient state. A retained viewer keeps an unchanged binding's progress without replaying its last event.
+
+| Symptom | What to check |
+| --- | --- |
+| No movement | Check viewer connection, binding ID, `autoStart`, `status` and `reason`. If startup was skipped, restore the map and submit `navigation.goTo`. |
+| Stale or unavailable map | Read `navigation.getMap` and `staleReason`. Verify all of `scene-data/navigation/` transferred. Restore missing inputs and rebake with the original ID. For a fresh map check the viewer download and reconnect. |
+| No route | Compare the foot and destination with `navigation.findPath`. Inspect a small diagnostic region at each end and check clearance, support, snap distance and direction of allowable drops. |
+| The route exists but movement stops | Inspect `blockerId` and the blocker's live transform. Restore tracking or clear the obstruction, then request travel again. |
+| Arrival action seems missing | Compare `lastTerminal.requestId` with `trigger.inspect.last.match`. Check enablement, condition, cooldown, one-shot consumption and `last.error`. |
+
+### Bake and manage maps
+
 Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. Use [route queries](#navigation-route-queries) to test connectivity and [viewer diagnostics](#navigation-diagnostics-and-overlay) to inspect the result. Use [group navigation](#group-navigation) to follow routes offline.
 
 ```json
@@ -386,6 +405,8 @@ Bake a saved map without a connected viewer. Use world XYZ coordinates in meters
 Each summary includes settings, `mapId`, `generation`, `sourceRevision`, `fresh`, `staleReason`, `columnCount`, `layerCount`, `edgeCount`, `regionCount` and `byteLength`. Columns start at minimum X/Z and include the maximum when aligned. Bounds limit foot positions. Each eligible height in a column contributes one layer. Edges are directed. Regions count mutually reachable layers, so a one-way drop may connect separate regions. An empty map has zero layers and regions. Use `scene.summary` for saved maps and `scene.dependencies` with `{"kind":"navigationMap","id":"<map ID>"}` for bake inputs. Stale dependencies describe the last bake.
 
 All numbers must be finite. Supply increasing bounds on all axes, positive resolution, radius and height, slope from 0 inclusive to 90 exclusive in degrees, and nonnegative step and drop in meters. Use a nonblank name up to 128 characters. Limits are 32 maps per scene and 131,072 columns, 262,144 layers, 1,600,000 edges, 300,000 input triangles and 32 MiB encoded per map. A `NAVIGATION_LIMIT` error identifies the limit. Try a smaller area, coarser resolution or simpler geometry. Only one bake runs at a time. A second returns `BUSY`. Map operations are standalone.
+
+`api.capacity` returns the map quota in `navigationMaps`, the saved binding quota in `behaviors.navigation` and the numerical limits in `navigationLimits`. Its `map` section covers bake and storage limits, `query` covers search, endpoint and diagnostic limits, and `frame` covers local scheduling. For larger regions start at 0.5 m and verify that narrow passages remain connected before choosing a finer grid.
 
 The bake uses terrain or implicit ground at Y = 0 even with a hidden grid. Visible static `walkable` primitives and meshes supply extra heights. Static `collidable` surfaces constrain an upright cylinder. Geometry near the bounds can affect clearance even when its pivot lies outside. The sampler checks the center and 16 rim probes for support, sweeps the body along slopes and steps, and requires both adjacent cardinal passages for diagonal travel. Very small footprint holes between probes can be missed. Use consistently wound closed meshes for solid interiors.
 
@@ -498,7 +519,7 @@ Acceptance acknowledges the request. Check its progress separately.
 
 Inspection returns viewer-local `status`, `requestId`, map `generation`, `destination`, world `foot` and `pivot`, and `traveled` and `remaining` in meters. Check `sampledDestination`, `resolvedStart`, `resolvedDestination`, `reason`, `resetReason` and `lastTerminal` when present. Waypoints require explicit opt-in. Request IDs are scoped to one binding in the viewer. Without a viewer inspection returns `DISCONNECTED`.
 
-Planning runs in slices across frames. Travel advances once per full frame before spatial checks, with elapsed time capped at 0.1 seconds. The group can cross several segments in one frame. Arrival uses the remaining route length and holds the pose at the arrival radius. A short route can finish on the first frame.
+Planning rotates through pending requests with at most eight slices per frame. The solver yields at intervals of 512 endpoint scans, four connector attempts, 64 search expansions, 512 edge visits or 512 bends within an edge. These are work counts. Map loading, sorting, route reconstruction, collision checks and action execution also take time. Travel advances once per full frame before spatial checks, with elapsed time capped at 0.1 seconds. The group can cross several segments in one frame. Arrival uses the remaining route length and holds the pose at the arrival radius. A short route can finish on the first frame.
 
 - `idle` covers manual startup, stop and failed startup. Check for `mapStale` or `mapUnavailable`.
 - `planning` and `moving` indicate an active request. A planning failure gives `unreachable` with a reason.

@@ -1,0 +1,873 @@
+{
+  "cpu": "Apple M2",
+  "node": "v24.24.0",
+  "hz": 90,
+  "simulatedSeconds": 60,
+  "runs": [
+    {
+      "run": 1,
+      "size": 20,
+      "spacing": 0.25,
+      "bakeMs": 97.4449,
+      "peakKiB": 135648,
+      "bytes": 436700,
+      "columns": 6561,
+      "layers": 6561,
+      "edges": 51520,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.3239,
+          "p95": 0.007,
+          "worst": 0.4366,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 22.2846,
+          "p95": 0.0087,
+          "worst": 1.5372,
+          "maxPlanningTicksMs": 2.1814,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 13.0253,
+          "p95": 0.0113,
+          "worst": 1.5453,
+          "maxPlanningTicksMs": 1.8166,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 9.7301,
+          "p95": 0.0199,
+          "worst": 4.6278,
+          "maxPlanningTicksMs": 1.6448,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 108,
+      "staticTriangles": 0
+    },
+    {
+      "run": 2,
+      "size": 20,
+      "spacing": 0.25,
+      "bakeMs": 97.3337,
+      "peakKiB": 127088,
+      "bytes": 436700,
+      "columns": 6561,
+      "layers": 6561,
+      "edges": 51520,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.1707,
+          "p95": 0.0072,
+          "worst": 0.492,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 22.5166,
+          "p95": 0.0092,
+          "worst": 0.8452,
+          "maxPlanningTicksMs": 1.4425,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 11.2715,
+          "p95": 0.0113,
+          "worst": 1.2386,
+          "maxPlanningTicksMs": 1.4204,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 6.9275,
+          "p95": 0.0101,
+          "worst": 1.564,
+          "maxPlanningTicksMs": 1.0481,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 108,
+      "staticTriangles": 0
+    },
+    {
+      "run": 3,
+      "size": 20,
+      "spacing": 0.25,
+      "bakeMs": 97.2848,
+      "peakKiB": 134000,
+      "bytes": 436700,
+      "columns": 6561,
+      "layers": 6561,
+      "edges": 51520,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.0826,
+          "p95": 0.0071,
+          "worst": 0.4178,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 21.3137,
+          "p95": 0.0084,
+          "worst": 0.8695,
+          "maxPlanningTicksMs": 1.4716,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 11.0782,
+          "p95": 0.0114,
+          "worst": 1.2309,
+          "maxPlanningTicksMs": 1.41,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 6.3401,
+          "p95": 0.0103,
+          "worst": 2.7434,
+          "maxPlanningTicksMs": 0.7915,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 108,
+      "staticTriangles": 0
+    },
+    {
+      "run": 1,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6407.7842,
+      "peakKiB": 381184,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.8943,
+          "p95": 0.0085,
+          "worst": 0.8658,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 134.2039,
+          "p95": 0.008,
+          "worst": 2.8267,
+          "maxPlanningTicksMs": 2.0906,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 116.6677,
+          "p95": 0.0117,
+          "worst": 2.1238,
+          "maxPlanningTicksMs": 1.8504,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 114.2907,
+          "p95": 0.0111,
+          "worst": 2.8181,
+          "maxPlanningTicksMs": 2.1925,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 2,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6380.8483,
+      "peakKiB": 380656,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.8881,
+          "p95": 0.0077,
+          "worst": 0.8918,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 123.9711,
+          "p95": 0.0097,
+          "worst": 13.6482,
+          "maxPlanningTicksMs": 1.4291,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 111.4977,
+          "p95": 0.0116,
+          "worst": 2.0158,
+          "maxPlanningTicksMs": 1.6347,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 114.291,
+          "p95": 0.0118,
+          "worst": 2.8126,
+          "maxPlanningTicksMs": 2.2655,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 3,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6363.9695,
+      "peakKiB": 393696,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.0099,
+          "p95": 0.0075,
+          "worst": 0.732,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 138.3026,
+          "p95": 0.0094,
+          "worst": 3.3732,
+          "maxPlanningTicksMs": 1.503,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 111.1221,
+          "p95": 0.0115,
+          "worst": 1.9807,
+          "maxPlanningTicksMs": 1.6227,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 114.4415,
+          "p95": 0.011,
+          "worst": 2.8663,
+          "maxPlanningTicksMs": 2.036,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 1,
+      "size": 80,
+      "spacing": 0.5,
+      "bakeMs": 1668.8644,
+      "peakKiB": 202624,
+      "bytes": 2037202,
+      "columns": 25921,
+      "layers": 27365,
+      "edges": 216096,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.0493,
+          "p95": 0.0071,
+          "worst": 0.501,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 54.6853,
+          "p95": 0.0092,
+          "worst": 1.2118,
+          "maxPlanningTicksMs": 1.2118,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 33.0658,
+          "p95": 0.0122,
+          "worst": 3.3013,
+          "maxPlanningTicksMs": 1.198,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 25.155,
+          "p95": 0.0108,
+          "worst": 3.8173,
+          "maxPlanningTicksMs": 0.6357,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 2,
+      "size": 80,
+      "spacing": 0.5,
+      "bakeMs": 1662.4466,
+      "peakKiB": 201136,
+      "bytes": 2037202,
+      "columns": 25921,
+      "layers": 27365,
+      "edges": 216096,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.8589,
+          "p95": 0.0071,
+          "worst": 0.4511,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 54.0545,
+          "p95": 0.0094,
+          "worst": 1.3343,
+          "maxPlanningTicksMs": 1.3343,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 32.1842,
+          "p95": 0.0159,
+          "worst": 3.5778,
+          "maxPlanningTicksMs": 1.425,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 25.0398,
+          "p95": 0.0107,
+          "worst": 3.8216,
+          "maxPlanningTicksMs": 0.5999,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 3,
+      "size": 80,
+      "spacing": 0.5,
+      "bakeMs": 1662.1395,
+      "peakKiB": 199296,
+      "bytes": 2037202,
+      "columns": 25921,
+      "layers": 27365,
+      "edges": 216096,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.8995,
+          "p95": 0.007,
+          "worst": 0.5474,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 54.95,
+          "p95": 0.0095,
+          "worst": 1.2937,
+          "maxPlanningTicksMs": 1.2937,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 31.8233,
+          "p95": 0.0173,
+          "worst": 3.3217,
+          "maxPlanningTicksMs": 1.4667,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 25.178,
+          "p95": 0.0103,
+          "worst": 3.6293,
+          "maxPlanningTicksMs": 0.6102,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    }
+  ],
+  "followUp": [
+    {
+      "run": 1,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6386.1515,
+      "peakKiB": 400592,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.9118,
+          "p95": 0.0075,
+          "worst": 0.7459,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 129.864,
+          "p95": 0.0093,
+          "worst": 14.4028,
+          "maxPlanningTicksMs": 14.9438,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 111.2612,
+          "p95": 0.0119,
+          "worst": 2.073,
+          "maxPlanningTicksMs": 1.7797,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 113.9696,
+          "p95": 0.0117,
+          "worst": 2.8684,
+          "maxPlanningTicksMs": 2.2228,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 2,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6926.175,
+      "peakKiB": 345936,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 4.5454,
+          "p95": 0.0085,
+          "worst": 1.0485,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 159.7532,
+          "p95": 0.009,
+          "worst": 1.0763,
+          "maxPlanningTicksMs": 1.5312,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 113.7097,
+          "p95": 0.0117,
+          "worst": 2.6276,
+          "maxPlanningTicksMs": 1.715,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 115.2364,
+          "p95": 0.0112,
+          "worst": 2.9547,
+          "maxPlanningTicksMs": 2.03,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 3,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6288.1129,
+      "peakKiB": 407168,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.8405,
+          "p95": 0.0069,
+          "worst": 0.7746,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 131.5603,
+          "p95": 0.0085,
+          "worst": 2.8763,
+          "maxPlanningTicksMs": 2.0156,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 108.2429,
+          "p95": 0.0112,
+          "worst": 1.8572,
+          "maxPlanningTicksMs": 1.652,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 110.221,
+          "p95": 0.011,
+          "worst": 2.5805,
+          "maxPlanningTicksMs": 2.1602,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    }
+  ],
+  "trace": [
+    {
+      "run": 1,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6374.364,
+      "peakKiB": 395776,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.2146,
+          "worstTick": {
+            "before": 6452.207625,
+            "elapsed": 0.8228330000001733,
+            "cycle": 0,
+            "frame": 31,
+            "planning": false,
+            "gcOverlapMs": 0.7843
+          },
+          "p95": 0.0079,
+          "worst": 0.8228,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 133.3955,
+          "worstTick": {
+            "before": 6628.124625,
+            "elapsed": 2.7860829999999623,
+            "cycle": 5,
+            "frame": 820,
+            "planning": false,
+            "gcOverlapMs": 2.7746
+          },
+          "p95": 0.0072,
+          "worst": 2.7861,
+          "maxPlanningTicksMs": 1.4387,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 110.7016,
+          "worstTick": {
+            "before": 6779.631792,
+            "elapsed": 2.326915999999983,
+            "cycle": 3,
+            "frame": 475,
+            "planning": false,
+            "gcOverlapMs": 2.3001
+          },
+          "p95": 0.0127,
+          "worst": 2.3269,
+          "maxPlanningTicksMs": 1.7714,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 113.8584,
+          "worstTick": {
+            "before": 6943.554417,
+            "elapsed": 2.8121659999997064,
+            "cycle": 3,
+            "frame": 106,
+            "planning": false,
+            "gcOverlapMs": 2.7755
+          },
+          "p95": 0.011,
+          "worst": 2.8122,
+          "maxPlanningTicksMs": 2.1958,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 2,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6345.2183,
+      "peakKiB": 398256,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 3.0245,
+          "worstTick": {
+            "before": 6425.959042,
+            "elapsed": 0.6878329999999551,
+            "cycle": 0,
+            "frame": 190,
+            "planning": false,
+            "gcOverlapMs": 0.6663
+          },
+          "p95": 0.0082,
+          "worst": 0.6878,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 134.8322,
+          "worstTick": {
+            "before": 6599.79,
+            "elapsed": 2.728541999999834,
+            "cycle": 5,
+            "frame": 694,
+            "planning": false,
+            "gcOverlapMs": 2.707
+          },
+          "p95": 0.0072,
+          "worst": 2.7285,
+          "maxPlanningTicksMs": 1.4636,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 111.978,
+          "worstTick": {
+            "before": 6750.528709,
+            "elapsed": 2.916500000000269,
+            "cycle": 3,
+            "frame": 407,
+            "planning": false,
+            "gcOverlapMs": 2.8819
+          },
+          "p95": 0.0123,
+          "worst": 2.9165,
+          "maxPlanningTicksMs": 1.7569,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 111.4652,
+          "worstTick": {
+            "before": 6883.380042,
+            "elapsed": 2.361499999999978,
+            "cycle": 0,
+            "frame": 1,
+            "planning": true,
+            "gcOverlapMs": 0
+          },
+          "p95": 0.0112,
+          "worst": 2.3615,
+          "maxPlanningTicksMs": 2.5045,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    },
+    {
+      "run": 3,
+      "size": 80,
+      "spacing": 0.25,
+      "bakeMs": 6356.1258,
+      "peakKiB": 395744,
+      "bytes": 8480415,
+      "columns": 103041,
+      "layers": 108517,
+      "edges": 862528,
+      "cases": [
+        {
+          "mode": "off",
+          "loadMs": 2.8375,
+          "worstTick": {
+            "before": 6441.121416,
+            "elapsed": 0.8801670000002559,
+            "cycle": 0,
+            "frame": 195,
+            "planning": false,
+            "gcOverlapMs": 0.8487
+          },
+          "p95": 0.0084,
+          "worst": 0.8802,
+          "maxPlanningTicksMs": null,
+          "blocked": 0,
+          "arrived": 0
+        },
+        {
+          "mode": "one",
+          "loadMs": 132.2405,
+          "worstTick": {
+            "before": 6611.913583,
+            "elapsed": 3.1952080000000933,
+            "cycle": 5,
+            "frame": 426,
+            "planning": false,
+            "gcOverlapMs": 3.147
+          },
+          "p95": 0.0072,
+          "worst": 3.1952,
+          "maxPlanningTicksMs": 1.4705,
+          "blocked": 0,
+          "arrived": 6
+        },
+        {
+          "mode": "eight",
+          "loadMs": 116.5752,
+          "worstTick": {
+            "before": 6771.439791,
+            "elapsed": 2.0357500000000073,
+            "cycle": 3,
+            "frame": 527,
+            "planning": false,
+            "gcOverlapMs": 2.0157
+          },
+          "p95": 0.0127,
+          "worst": 2.0358,
+          "maxPlanningTicksMs": 1.6838,
+          "blocked": 0,
+          "arrived": 48
+        },
+        {
+          "mode": "doors",
+          "loadMs": 113.746,
+          "worstTick": {
+            "before": 6935.266041,
+            "elapsed": 2.775959000000512,
+            "cycle": 3,
+            "frame": 110,
+            "planning": false,
+            "gcOverlapMs": 2.7335
+          },
+          "p95": 0.0113,
+          "worst": 2.776,
+          "maxPlanningTicksMs": 2.1778,
+          "blocked": 48,
+          "arrived": 48
+        }
+      ],
+      "triangles": 156,
+      "staticTriangles": 48
+    }
+  ]
+}

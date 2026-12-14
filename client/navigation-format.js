@@ -6,6 +6,16 @@ import { invalid, OperationError } from './operations.js';
 export const format = 2;
 export const limits = { columns: 131072, layers: 262144, edges: 1600000, bytes: 32 * 1024 * 1024, maps: 32, triangles: 300000 };
 
+export const queryLimits = {
+  expansions: 65536, edges: 524288, segments: 1048576, waypoints: 4096,
+  candidates: 8192, connectors: 256, columns: 1024, layers: 2048, crossings: 8192,
+};
+
+export const frameLimits = {
+  planningSlices: 8, expansions: 64, edgeVisits: 512, bendVisits: 512,
+  endpointScans: 512, connectors: 4, maxDeltaSeconds: 0.1,
+};
+
 export function checkLimit(key, value) {
   if (value > limits[key]) throw new OperationError('NAVIGATION_LIMIT',
     'Navigation ' + key + ' limit ' + limits[key] + ' exceeded. ' +

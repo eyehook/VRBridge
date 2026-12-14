@@ -1,6 +1,8 @@
-# Proposed navigation API
+# Group navigation API
 
-December 14, 2026 · VRBridge 0.2.107 · Live blockers and navigation events implemented
+December 14, 2026 · VRBridge 0.2.108 · Host qualification complete · Quest pending
+
+Try the [courtyard demo](API.md#try-the-courtyard) and see the [qualification report](benchmarks/navigation-release.md) for measured costs and limits.
 
 See [implementation milestones](PATHMILESTONE.md) for sequencing and acceptance tests. The [map operations](API.md#navigation-maps) ship in 0.2.104. Version 0.2.105 adds [route queries](API.md#navigation-route-queries) and [debug overlays](API.md#navigation-diagnostics-and-overlay). Version 0.2.106 adds [bindings and offline group movement](API.md#group-navigation). Version 0.2.107 adds [live blockers and navigation events](API.md#live-blockers-and-navigation-events).
 

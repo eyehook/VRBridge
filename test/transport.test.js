@@ -59,7 +59,7 @@ function archBytes(halfWidth, includeAttributes = true, includeColors = false) {
   return bytes;
 }
 
-test('local HTTP transport correlates requests, authenticates and never replays', { timeout: 12000 }, async t => {
+async function bridgeFixture(t) {
   const checkout = await mkdtemp(join(tmpdir(), 'vrbridge-test-'));
   const source = name => fileURLToPath(new URL('../' + name, import.meta.url));
   await Promise.all([
@@ -103,6 +103,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await stopBridge();
     await rm(checkout, { recursive: true, force: true });
   });
+  return { checkout, source, transcriptPath, transcriptMessage, startBridge, stopBridge };
+}
+
+test('local HTTP transport correlates requests, authenticates and never replays', { timeout: 12000 }, async t => {
+  const { checkout, source, transcriptPath, transcriptMessage, startBridge, stopBridge } = await bridgeFixture(t);
   let base = await startBridge();
   const post = body => fetch(base + '/execute', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -2251,4 +2256,140 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(await state(), { connected: false });
   });
 
+});
+
+test('portable courtyard uses published schemas and continues through an offline arrival', async t => {
+  const author = await bridgeFixture(t);
+  const version = (await readFile(author.source('VERSION'), 'utf8')).trim();
+  const [bake, batch] = JSON.parse(await readFile(author.source('examples/navigation-courtyard.json')));
+  let base = await author.startBridge(16384);
+  const call = async (operation, params = {}) => (await fetch(base + '/execute', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, params }),
+  })).json();
+  const definitions = new Map();
+  async function run(operation, params = {}) {
+    if (!definitions.has(operation)) {
+      const reply = await call('api.describe', { operation });
+      assert.ok(reply.success, JSON.stringify(reply.error));
+      const [row] = reply.result.operations;
+      assert.equal(row.name, operation);
+      definitions.set(operation, row);
+    }
+    const schema = definitions.get(operation);
+    assert.equal(invalid(params, schema.parameters), null, operation);
+    const reply = await call(operation, params);
+    assert.ok(reply.success, operation + ' ' + JSON.stringify(reply.error));
+    assert.equal(invalid(reply.result, schema.response), null, operation + ' response');
+    return reply.result;
+  }
+  const map = await run(bake.operation, bake.params);
+  const bad = { ...bake.params, resolution: 0 };
+  assert.ok(invalid(bad, definitions.get(bake.operation).parameters));
+  assert.equal((await call(bake.operation, bad)).error.code, 'INVALID_PARAMETERS');
+  const binding = batch.params.operations.find(row => row.as === 'trip').params;
+  binding.mapId = map.mapId;
+  assert.ok((await run('scene.validateBatch', batch.params)).valid);
+  assert.deepEqual(await run('navigation.list'), []);
+  const { aliases } = await run(batch.operation, batch.params);
+  const key = { id: aliases.trip };
+  const trip = await run('navigation.get', key);
+  const invalidTrip = { ...trip.definition, speed: 0 };
+  const invalidSource = { ...(await run('trigger.get', { id: aliases.arrival })).definition };
+  invalidSource.source = { ...invalidSource.source, event: 'cancelled' };
+  for (const [operation, params] of [['navigation.create', invalidTrip], ['trigger.create', invalidSource]]) {
+    const [schema] = (await call('api.describe', { operation })).result.operations;
+    assert.ok(invalid(params, schema.parameters));
+    assert.equal((await call(operation, params)).error.code, 'INVALID_PARAMETERS');
+  }
+  const capacity = await run('api.capacity');
+  assert.equal(capacity.navigationMaps.used, 1);
+  assert.equal(capacity.navigationLimits.frame.planningSlices, 8);
+  assert.equal(capacity.behaviors.navigation.used, 1);
+  const query = { mapId: map.mapId, start: [-2,0,-3], destination: binding.destination };
+  const route = await run('navigation.findPath', query);
+  assert.equal(route.length, 4);
+  await author.stopBridge();
+  base = await author.startBridge(16384);
+  assert.deepEqual(await run('navigation.listMaps'), [map]);
+  assert.deepEqual(await run('navigation.get', key), trip);
+  await author.stopBridge();
+
+  const target = await bridgeFixture(t);
+  const data = join(target.checkout, 'scene-data');
+  await cp(join(author.checkout, 'scene-data'), data, { recursive: true });
+  const manifest = await readFile(join(data, 'scene.json'));
+  const saved = JSON.parse(manifest);
+  assert.deepEqual(saved.navigationMaps[0].summary, map);
+  assert.deepEqual(saved.behaviors.navigation, [trip]);
+  base = await target.startBridge(16384);
+  assert.deepEqual(await run('navigation.findPath', query), route);
+  assert.deepEqual(await run('navigation.get', key), trip);
+  assert.deepEqual((await run('scene.summary')).navigationMaps, [map]);
+  const render = createSceneRenderer(new Scene()), registry = createRegistry();
+  render.registerBehaviors(registry);
+  render.registerDiagnostics(registry);
+  const request = globalThis.fetch;
+  let loads = 0;
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    if (url.startsWith('/navigation/assets/')) {
+      loads++;
+      return request(base + url, options);
+    }
+    return request(url, options);
+  });
+  async function connect() {
+    const { token } = await (await fetch(base + '/session', {
+      headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
+    })).json();
+    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+    t.after(() => socket.terminate());
+    const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+    assert.deepEqual(snapshot.navigationMaps, [map]);
+    await render(snapshot);
+    socket.on('message', async data => socket.send(JSON.stringify(await registry.dispatch(JSON.parse(data)))));
+    return async () => {
+      const closed = once(socket, 'close');
+      socket.close();
+      await closed;
+    };
+  }
+  const disconnect = await connect();
+  render.tick(0);
+  render.tick(100);
+  const moving = await run('navigation.inspect', { ...key, includeWaypoints: true });
+  assert.equal(moving.status, 'moving');
+  assert.deepEqual(moving.waypoints, route.waypoints);
+  const body = await run('scene.inspectTransform', { id: aliases.body });
+  assert.deepEqual(body.world.position, [moving.foot[0], 0.25, -3]);
+  await disconnect();
+  assert.equal((await call('navigation.inspect', key)).error.code, 'DISCONNECTED');
+  for (let i = 2; i <= 45; i++) render.tick(i * 100);
+  const local = await registry.dispatch({ requestId: 'offline', operation: 'navigation.inspect', params: key });
+  assert.equal(local.result.status, 'arrived');
+  assert.ok(new Vector3(...local.result.foot).distanceTo(new Vector3(...query.destination)) < 0.001);
+  const finish = await connect();
+  render.tick(4600);
+  assert.deepEqual(await run('navigation.inspect', key), local.result);
+  assert.equal((await run('state.inspect', { key: 'arrivals' })).value, 1);
+  assert.deepEqual((await run('trigger.inspect', { id: aliases.arrival })).last.match, local.result.lastTerminal);
+  assert.equal(loads, 1);
+  await run('action.execute', { type: 'navigation.goTo', target: key.id, destination: query.start });
+  await finish();
+  await target.stopBridge();
+  for (let i = 47; i <= 90; i++) render.tick(i * 100);
+  const offline = await registry.dispatch({ requestId: 'return', operation: 'navigation.inspect', params: key });
+  assert.equal(offline.result.status, 'arrived');
+  assert.equal(offline.result.requestId, 2);
+  assert.equal((await registry.dispatch({ requestId: 'count', operation: 'state.inspect',
+    params: { key: 'arrivals' } })).result.value, 2);
+  // A new server session resets transient state. A retained binding must
+  // neither teleport to its authored position nor replay a completed event.
+  base = await target.startBridge(16384);
+  const close = await connect();
+  render.tick(9100);
+  assert.deepEqual(await run('navigation.inspect', key), offline.result);
+  assert.equal((await run('state.inspect', { key: 'arrivals' })).value, 0);
+  assert.equal((await run('trigger.inspect', { id: aliases.arrival })).last, null);
+  await close();
+  assert.deepEqual(await readFile(join(data, 'scene.json')), manifest);
 });

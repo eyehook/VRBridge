@@ -1,0 +1,27 @@
+[
+  {
+    "operation": "navigation.bake",
+    "params": {
+      "name": "Courtyard",
+      "bounds": {"min":[-10,-1,-10],"max":[10,7,10]},
+      "resolution": 0.25,
+      "profile": {"radius":0.3,"height":1.2,"maxSlopeDegrees":30,"maxStep":0.2,"maxDrop":0.3}
+    }
+  },
+  {
+    "operation": "scene.applyBatch",
+    "params": {
+      "operations": [
+        {"operation":"group.create","as":"rover","params":{"label":"Courtyard rover","position":[-2,0,-3]}},
+        {"operation":"scene.create","as":"body","params":{"name":"Rover body","type":"box","parent":{"kind":"group","id":{"$ref":"rover"}},"position":[0,0.25,0],"geometry":{"width":0.4,"height":0.5,"depth":0.4},"material":{"color":"#2784e8"}}},
+        {"operation":"scene.create","as":"lamp","params":{"name":"Arrival lamp","type":"sphere","position":[2,0.9,-3],"visible":false,"material":{"color":"#22cc66"}}},
+        {"operation":"state.create","params":{"key":"arrivals","initial":0}},
+        {"operation":"navigation.create","as":"trip","params":{"groupId":{"$ref":"rover"},"mapId":"<map ID>","destination":[2,0,-3],"speed":1,"arrivalRadius":0,"autoStart":true}},
+        {"operation":"trigger.create","as":"arrival","params":{"source":{"type":"navigation","navigation":{"$ref":"trip"},"event":"arrived"},"actions":[
+          {"type":"entity.setVisible","target":{"$ref":"lamp"},"value":true},
+          {"type":"state.add","key":"arrivals","operand":{"literal":1}}
+        ]}}
+      ]
+    }
+  }
+]

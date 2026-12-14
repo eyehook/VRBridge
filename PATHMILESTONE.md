@@ -1,8 +1,8 @@
 # Group navigation implementation milestones
 
-December 14, 2026 · Milestones 1–5 complete · VRBridge 0.2.107
+December 14, 2026 · Milestones 1–6 implemented · Quest qualification pending · VRBridge 0.2.108
 
-[PATHAPI.md](PATHAPI.md) defines the proposed public contract. See the [map API](API.md#navigation-maps) for available operations. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
+[PATHAPI.md](PATHAPI.md) defines the navigation contract. See the [map API](API.md#navigation-maps) for available operations. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
 
 ## Review and scope
 
@@ -130,6 +130,10 @@ Run `node benchmarks/navigation-motion.js` for the Milestone 4 workload with eig
 - Use the measurements to set public limits and per-frame work budgets. At 90 Hz the entire frame has 11.1 ms. Investigate any repeatable increase in missed frames or input latency before release. Mark Quest qualification pending if hardware is unavailable. No figures above are measured results.
 
 **Exit test** — Archive results, limits and known failure cases with the benchmark. Confirm the [architectural checklist](CONSTITUTION.md#architectural-review-checklist) against the offline demo, public operations, portable scene, compact summaries, reusable fixtures, diagnostics and hardware results.
+
+### Milestone 6 verification
+
+See the [release report and architectural review](benchmarks/navigation-release.md), [demo](API.md#try-the-courtyard) and [portable bridge test](test/transport.test.js). The host run covers all twelve cases three times each, with 60 seconds of simulated movement per case. The report separates host measurements from the outstanding headset runs. Use `api.capacity` to read map, query and viewer work limits. Quest qualification remains pending because ADB reported no attached device.
 
 ## Deferred work
 

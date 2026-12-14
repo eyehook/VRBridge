@@ -1,3 +1,4 @@
+import { limits as mapLimits, queryLimits, frameLimits } from '../client/navigation-format.js';
 import { navigationReferences, protectReferences, validateBindings, validateNavigationAction } from './navigation-bindings.js';
 import { createRouter } from '../client/navigation-route.js';
 import { verifyPayload } from './navigation-storage.js';
@@ -1677,6 +1678,8 @@ export function createSceneState(limits, {
       const count = (used, limit) => ({ used, limit, remaining: Math.max(0, limit - used) });
       return {
         objects: count(objects.size, limits.maxObjects),
+        navigationMaps: count(navigationMaps.length, mapLimits.maps),
+        navigationLimits: { map: mapLimits, query: queryLimits, frame: frameLimits },
         instances: count(rows.reduce((n, o) => n + (o.instanceCount ?? 0), 0), limits.maxInstances ?? 100000),
         lights: count(rows.filter(o => o.light).length, maxLights),
         particles: count(rows.reduce((n, o) => n + (o.particles?.capacity ?? 0), 0), maxSceneParticleCapacity),

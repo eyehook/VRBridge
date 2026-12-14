@@ -1,3 +1,4 @@
+import { frameLimits } from './navigation-format.js';
 import { Quaternion, Vector3 } from 'three';
 import { OperationError } from './operations.js';
 
@@ -167,7 +168,7 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
     }
     pending.length = 0;
     for (const b of bindings.values()) if (b.status === 'planning') pending.push(b);
-    const count = Math.min(8, pending.length);
+    const count = Math.min(frameLimits.planningSlices, pending.length);
     for (let i = 0; i < count; i++) plan(pending[(cursor + i) % pending.length]);
     cursor = pending.length ? (cursor + count) % pending.length : 0;
     pending.length = 0;
@@ -176,7 +177,7 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
       if (b.status !== 'moving') continue;
       if (!moving) sweep = sampleBlockers?.();
       moving = true;
-      move(b, Math.min(dt, 0.1), sweep);
+      move(b, Math.min(dt, frameLimits.maxDeltaSeconds), sweep);
     }
     return moving;
   }
