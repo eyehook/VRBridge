@@ -1,19 +1,19 @@
 # VRBridge handoff
 
-Last updated December 14, 2026. Branch `main`. Version `0.2.108`.
+December 14, 2026 · `main` · `0.2.109`
 
-## Group navigation
+## Next step — Quest testing
 
-This push includes [milestones 1–6](PATHMILESTONE.md) of [group navigation](PATHAPI.md). The bridge samples geometry, bakes and saves layered maps, detects stale inputs and answers deterministic route queries. The viewer loads verified maps, displays optional overlays and moves bound groups offline. Live blockers stop travel. Arrival, blockage and unreachable events run after timers and before update triggers.
+All six group navigation milestones are implemented. **Quest qualification is pending.** This documentation update retires the planning files. The [API guide](API.md#group-navigation) and [qualification report](benchmarks/navigation-release.md) cover shipped behavior and measured limits.
 
-Start with the [courtyard demo and troubleshooting guide](API.md#try-the-courtyard). Check `api.capacity` for map, query and frame limits. The final milestone reduces allocations for short searches and speeds up axis-aligned box contact checks.
+1. Run `./start.sh` with the Quest connected over USB. Start with the [courtyard demo](API.md#try-the-courtyard) in a clean project. After the map loads, disconnect the bridge. The rover should finish the trip and light the green sphere exactly once.
+2. Test a closing door. Expect one `blocked` event, then one `arrived` event on a new request after reopening. Compare `navigation.inspect.lastTerminal` with `trigger.inspect.last.match`. Reconnecting must not replay either event.
+3. Follow the [Quest procedure](benchmarks/navigation-release.md#quest-procedure-and-release-gate). Compare navigation disabled, one traveler, eight simultaneous requests and repeated door closures. Record three 60-second runs per case. Investigate missed frames or input latency increases before release.
 
-## Verification
+## Verified on the host
 
-All 187 tests passed with `node --test`. The real bridge test covers discovery, validation, restart, transfer to a clean installation, offline arrival and reconnection without replay. Headless Chrome matched eight offline routes and expected movement at 60, 72 and 90 simulated Hz.
+Version `0.2.108` passed 187 Node tests, including scene transfer, restart and offline travel. Chrome matched eight offline routes and expected movement at 60, 72 and 90 simulated Hz. On the 80 m map at 0.25 m spacing, occasional single-agent ticks exceeded the 11.1 ms frame budget at 90 Hz. The cause remains open. Compare with 0.5 m spacing on Quest.
 
-The [Apple M2 qualification report](benchmarks/navigation-release.md) archives three 60-second simulations per case across 12 cases, follow-up traces and the [architectural review](CONSTITUTION.md#architectural-review-checklist). The worst door-case tick fell from 14.36 ms to 4.63 ms across the primary runs.
+## Scope
 
-## Remaining work
-
-Quest qualification is pending. ADB listed no attached device. Follow the report's headset procedure to measure load time, memory, route latency, frame timing, missed frames and input latency against disabled controls. Investigate occasional single-agent host ticks above 11.1 ms on the 80 m map at 0.25 m spacing. Traced runs showed garbage collection overlap but did not reproduce the longest spikes.
+The viewer samples destinations once per request. A live obstruction stops travel until a new request. Continuous pursuit, automatic replanning, agent avoidance, moving support, elevators, traversal costs and authored links remain deferred. Use authored paths for scripted motion and player rides.
