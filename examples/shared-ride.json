@@ -1,0 +1,15 @@
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      {"operation":"path.create","as":"route","params":{"name":"Shuttle route","path":{"interpolation":"linear","closed":false,"points":[[0,0,0],[0,0,-6]]}}},
+      {"operation":"scene.create","as":"deck","params":{"type":"box","name":"Shuttle deck","geometry":{"width":2,"height":0.1,"depth":2},"position":[0,-0.05,0]}},
+      {"operation":"group.create","as":"shuttle","params":{"label":"Shuttle","position":[0,0,0],"children":[{"$ref":"deck"}]}},
+      {"operation":"animation.create","as":"drive","params":{"targetId":{"$ref":"shuttle"},"property":"position","pathId":{"$ref":"route"},"motion":{"mode":"constant-speed","speed":1}}},
+      {"operation":"trigger.create","as":"depart","params":{"name":"Depart","source":{"type":"manual"},"actions":[
+        {"type":"animation.play","target":{"$ref":"drive"}},
+        {"type":"player.followPath","pathId":{"$ref":"route"},"motion":{"mode":"constant-speed","speed":1}}
+      ]}}
+    ]
+  }
+}

@@ -36,9 +36,13 @@ export function visitBehavior(kind, d, visit) {
     if (source[key] && source.scope !== 'temporary') visit(key, source, key, 'source.' + key);
   }
   if (source.key) visit('state', source, 'key', 'source.key');
+  anchor(source.from, 'source.from');
+  anchor(source.to, 'source.to');
+  source.exclude?.forEach((_, i) => visit('volume', source.exclude, i, `source.exclude[${i}]`));
   anchor(source.target?.anchor, 'source.target.anchor');
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
   actions.forEach((action, i) => {
+    if (action.pathId) visit('path', action, 'pathId', `actions[${i}].pathId`);
     if (isStateAction(action.type)) {
       for (const id of stateActionKeys(action)) visit('state', { id }, 'id', `actions[${i}]`);
     }

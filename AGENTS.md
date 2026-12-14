@@ -55,7 +55,9 @@ Use `volume.create` for a detection volume and `trigger.create` to bind an event
 
 Trigger definitions and authored initial settings save automatically. Use `trigger.inspect` for viewer state and `action.execute` to test an action. Action effects are temporary. Use ordinary authored operations when a change should survive reload. See [scene triggers and actions](API.md#scene-triggers-and-actions).
 
-Use `player.teleport` in an action list for an absolute world rig position. Use `player.followPath` with inline world geometry and a path motion profile for a ride. Use `player.stop` to hold the current position. Run a single movement action with `action.execute`. See [moving the player](API.md#moving-the-player).
+Use `player.teleport` in an action list for an absolute world rig position. Use `player.followPath` with a saved world `pathId` or inline world `path` and a motion profile for a ride. Use `player.stop` to hold the current position. Run a single movement action with `action.execute`. See [moving the player](API.md#moving-the-player).
+
+Use `spatial.cast` with world `from`, `to` and a volume query `set`. Check `unavailable` before assuming a clear segment. Use a `lineOfSight` trigger for local clear or blocked transitions. Use `player.inspectLocomotion` for live support, slope and the last blocked step.
 
 ## Physical pressables
 

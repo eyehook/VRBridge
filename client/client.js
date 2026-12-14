@@ -1,3 +1,4 @@
+import { behaviorLiveOperations } from './behavior-schema.js';
 import { defaultLocomotion, viewerStatus } from './api-schema.js';
 import { createSurfaces, smoothElevation } from './surfaces.js';
 import { createTerrain } from './terrain.js';
@@ -55,6 +56,7 @@ let onGround = true;
 const terrain = createTerrain(scene, () => {
   const bounds = terrain.bounds;
   playerMotion.reset();
+  surfaces.reset();
   onGround = true;
   supportY = 0;
   pendingSpawn = terrain.spawn;
@@ -174,6 +176,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
   playerMotion.reset();
+  surfaces.reset();
   onGround = true;
   supportY = 0;
   rig.position.set(0, 0, 0);
@@ -185,6 +188,7 @@ renderer.xr.addEventListener('sessionend', () => {
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
   playerMotion.reset();
+  surfaces.reset();
   onGround = true;
   supportY = 0;
   updateHandMarkers();
@@ -252,6 +256,7 @@ function updateXR(frame, reference, head, dt, { thumbsticks: { left, right } }, 
 const playerDelta = new THREE.Vector3();
 const playerMotion = createPlayerMotion((position, jump, controlled) => {
   const immersive = renderer.xr.isPresenting;
+  if (jump) surfaces.reset();
   if (jump || controlled) playerDelta.subVectors(position, rig.position);
   rig.position.copy(position);
   rig.updateMatrixWorld(true);
@@ -359,6 +364,10 @@ renderer.setAnimationLoop((time, frame) => {
 
 createTracking(registry, renderer.xr, rig);
 registerScreenshot(registry, { renderer, rig, xrCamera, desktopCamera, getScene: () => adminSettings.open ? adminSettings.scene : scene });
+registry.registerDefinition(behaviorLiveOperations.inspectLocomotion, () => {
+  const head = renderer.xr.isPresenting && trackingAvailable && !trackingInterrupted && parentTracking.frames.get('headset');
+  return surfaces.inspectPlayer(head, supportY, groundY, playerMotion.placed);
+});
 registry.registerDefinition(viewerStatus, () => ({
   viewerVersion: version, immersive: renderer.xr.isPresenting,
   trackingAvailable: renderer.xr.isPresenting ? trackingAvailable : null, ...renderScene.readiness(),

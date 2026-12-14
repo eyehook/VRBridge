@@ -204,6 +204,12 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
         pendingPressable[source.event].push(trigger);
       }
       if (source.type === 'animation' && animationCompleted?.(source.animation)) pending.push({ trigger });
+      if (spatial && source.type === 'lineOfSight') {
+        const clear = queries.sight(source);
+        if (clear !== null && trigger.overlap !== null && clear !== trigger.overlap &&
+            source.event === (clear ? 'clear' : 'blocked')) pending.push({ trigger });
+        trigger.overlap = clear;
+      }
       if (!spatial || source.type !== 'spatial') continue;
       const volume = volumes.get(source.volume);
       const frame = volume && resolve(volume.definition.anchor);
@@ -237,6 +243,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
     motions.register(registry);
+    registry.registerDefinition(behaviorLiveOperations.cast, queries.cast);
     registry.registerDefinition(behaviorLiveOperations.spatialQuery, queries.query);
     function run(actions, single = false) {
       actions.forEach(validateRandomAction);

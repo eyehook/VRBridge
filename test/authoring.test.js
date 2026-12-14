@@ -225,3 +225,31 @@ test('viewer keeps the old scene while a batch texture loads', async () => {
   assert.ok(viewer.getObjectByName('first'));
   assert.ok(viewer.getObjectByName('second'));
 });
+
+test('shared ride example validates and publishes the ride geometry with its trigger', async () => {
+  const { run, changes } = fixture();
+  const { operation, params } = JSON.parse(await readFile(new URL('../examples/shared-ride.json', import.meta.url)));
+  assert.equal((await run('scene.validateBatch', params)).valid, true);
+  const { aliases } = await run(operation, params);
+  assert.equal(changes.length, 1);
+  const update = changes[0][0].changes.find(change => change.type === 'scene.path');
+  assert.equal(update.added.id, aliases.route);
+  assert.equal((await run('trigger.get', { id: aliases.depart })).definition.actions[1].pathId, aliases.route);
+});
+
+test('sight dependencies follow endpoint deletion and exclusion removal', async () => {
+  const { run } = fixture();
+  const create = async () => ({ kind: 'entity', id: (await run('scene.create', { type: 'box' })).id });
+  const from = await create(), to = await create();
+  const { id: excluded } = await run('volume.create', { anchor: from, shape: { type: 'sphere', radius: 1 }, querySets: ['wall'] });
+  const { id } = await run('trigger.create', {
+    source: { type: 'lineOfSight', from, to, event: 'blocked', set: 'wall', exclude: [excluded] },
+    actions: [{ type: 'entity.setVisible', target: to.id, value: false }],
+  });
+  assert.equal((await run('scene.summary')).triggers[0].source.from.id, from.id);
+  assert.equal((await run('scene.dependencies', { kind: 'volume', id: excluded })).inbound[0].from.id, id);
+  await run('volume.delete', { id: excluded });
+  assert.deepEqual((await run('trigger.get', { id })).definition.source.exclude, []);
+  await run('scene.delete', { id: from.id });
+  assert.deepEqual(await run('trigger.list'), []);
+});

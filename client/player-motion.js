@@ -2,10 +2,17 @@ import { Vector3 } from 'three';
 import { compilePath, createPathEvaluator } from './path-animation.js';
 import { OperationError } from './operations.js';
 
-export function validatePlayerAction(action) {
+export function resolveRide(action, paths) {
+  if (!action.pathId) return action;
+  const path = paths?.get(action.pathId)?.path;
+  if (!path) throw new OperationError('PATH_NOT_FOUND', 'Unknown saved ride path.');
+  return { type: action.type, motion: action.motion, path };
+}
+
+export function validatePlayerAction(action, paths) {
   if (action.type !== 'player.followPath') return;
   try {
-    return compilePath(action);
+    return compilePath(resolveRide(action, paths));
   } catch (error) {
     throw new OperationError('INVALID_PARAMETERS', error.message);
   }

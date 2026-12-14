@@ -164,6 +164,7 @@ export function createTerrain(scene, onChange, load = fetchHeightfield) {
     get active() { return !!active; },
     get bounds() { return active?.field.bounds; },
     get spawn() { return selection?.spawn; },
+    slopeDegrees(x, z) { return active?.field.slopeDegrees(x, z) ?? null; },
     height(x, z, maxGrade) { return active?.field.height(x, z, maxGrade) ?? null; },
     intersect(origin, direction, target) { return active.field.intersect(origin, direction, target); },
     setMaterial(source) {

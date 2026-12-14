@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BoxGeometry, Group, Mesh, PlaneGeometry, Scene } from 'three';
+import { behaviorLiveOperations } from '../client/behavior-schema.js';
+import { invalid } from '../client/operations.js';
+import { createHeightfield } from '../client/heightfield.js';
+import { BoxGeometry, Matrix4, Group, Mesh, PlaneGeometry, Scene } from 'three';
 import { createSurfaces, smoothElevation } from '../client/surfaces.js';
 import { createSceneRenderer } from '../client/scene.js';
 import { createSceneState } from '../server/scene.js';
@@ -68,8 +71,10 @@ test('nested scaled ramp supports actual incline up to 45 degrees and respects v
   surfaces.set({ id: 1, walkable: true, collidable: true }, ramp);
   near(travel(0, 2, 1).y, 3);
   near(travel(1, 3, -1).y, 2);
+  near(surfaces.inspect(0, 2, 0, 2).slopeDegrees, 45);
   parent.rotation.z += 0.01;
   near(travel(0, 2, 1).x, 0);
+  assert.equal(surfaces.inspect(0, 2, 0, 2).lastBlocked, 'steep');
   parent.rotation.z = 0;
   root.visible = false;
   near(travel(0, 2, 1).x, 0);
@@ -79,12 +84,13 @@ test('nested scaled ramp supports actual incline up to 45 degrees and respects v
 
 test('high riser, thin wall and low ceiling block walking', () => {
   for (const obstacle of ['riser', 'wall', 'ceiling']) {
-    const { box, travel } = fixture();
+    const { surfaces, box, travel } = fixture();
     box(0.5, 0.18, 1);
     if (obstacle === 'riser') box(0.5, 0.26, 1, 0.26);
     if (obstacle === 'wall') box(0.001, 2, 0.001, 2, false);
     if (obstacle === 'ceiling') box(0.5, 1.9, 1, 0.1, false);
     assert.ok(travel(-1, 0, 2).x < 0.001, obstacle);
+    assert.equal(surfaces.inspect(-1, 0, 0, 0).lastBlocked, obstacle === 'riser' ? 'step' : obstacle);
   }
 });
 
@@ -139,4 +145,57 @@ test('downward winding cannot support feet even on a double-sided plane', () => 
   near(travel(0, 2, 1).x, 0);
   mesh.rotation.x *= -1;
   near(travel(0, 2, 1).x, 1);
+});
+
+test('dense support follows reparenting, visibility, replacement and removal', () => {
+  const { surfaces, travel } = fixture();
+  const mesh = new Mesh(new PlaneGeometry(2, 2, 32, 32));
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 3;
+  const bind = () => surfaces.set({ id: 'deck', walkable: true }, mesh);
+  bind();
+  const read = (x = 0) => surfaces.inspect(x, 3, 0, 2.95);
+  assert.equal(read().entityId, 'deck');
+  assert.equal(read().displayY, 2.95);
+  const edge = travel(0, 3, 2).x;
+  assert.ok(edge >= 0.975 && edge <= 1);
+  assert.equal(read().lastBlocked, 'edge');
+  const group = new Group();
+  group.position.x = 2;
+  group.add(mesh);
+  assert.equal(read().support, 'unsupported');
+  assert.equal(read(2).support, 'entity');
+  group.visible = false;
+  assert.equal(read(2).support, 'unsupported');
+  group.visible = true;
+  mesh.geometry = new PlaneGeometry(6, 6, 32, 32);
+  bind();
+  assert.equal(read().entityId, 'deck');
+  surfaces.remove('deck');
+  assert.equal(read().support, 'unsupported');
+});
+
+test('locomotion reports terrain slope, stacked floors, missing tracking and unsupported feet', () => {
+  const field = createHeightfield({ columns: 2, rows: 2, spacingMeters: 1, elevationOffsetMeters: 0,
+    elevationScaleMeters: 0.1 }, [0,0,0], new Uint16Array([0,5,0,5]));
+  const { surfaces, box } = fixture({ active: true, ...field });
+  const head = { status: 'current', matrix: new Matrix4().makeTranslation(0.5, 1.7, 0.5) };
+  function inspect(y, placed = false) {
+    const result = surfaces.inspectPlayer(head, y, y - 0.02, placed);
+    assert.equal(invalid(result, behaviorLiveOperations.inspectLocomotion.response), null);
+    return result;
+  }
+  assert.equal(inspect(0.25).support, 'terrain');
+  near(inspect(0.25).slopeDegrees, Math.atan(0.5) * 180 / Math.PI);
+  for (const y of [2, 5]) {
+    const mesh = box(0.5, y, 2);
+    surfaces.remove(mesh.id);
+    surfaces.set({ id: String(y), walkable: true }, mesh);
+  }
+  assert.equal(inspect(2).entityId, '2');
+  assert.equal(inspect(5).entityId, '5');
+  assert.equal(inspect(4).support, 'unsupported');
+  assert.equal(inspect(4, true).support, 'placed');
+  head.status = 'lastKnown';
+  assert.equal(inspect(2).reason, 'trackingUnavailable');
 });

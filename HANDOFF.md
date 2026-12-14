@@ -1,28 +1,26 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.82`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.83`.
 
-## Changes in this push
+## Changes
 
-- Completed all nine [Milestone 2 tasks](MILESTONES.md#2-efficient-scene-authoring) in four batches. Atomic editing, consolidated entity and environment operations, material resources, selective reads, dependency previews and assembly cloning are documented in [API.md](API.md#assembly-authoring).
-- Use `scene.create`, `scene.update`, `scene.list`, `scene.get` and `scene.delete` for lights. Use `environment.get/update/reset`, `parent.set` and `instances.create/replace/get`. Removed the redundant operations and migrated tests, examples and project instructions.
-- Saves now write manifest format 7. The loader accepts formats 5 and 6. The default JSON request limit is 256 KiB. Atomic batches accept up to 256 authoring operations. See the [floor example](examples/floors.json).
+- M3.01 documents transform ownership, visibility and frame ordering. Runtime inspection tests compare the final pivot under controls, motion, pressables and path playback.
+- M3.02 adds saved world paths to player rides. See [shared ride](examples/shared-ride.json). Triggers preserve path IDs, block referenced deletion and operate offline.
+- M3.03 shares candidate selection between overlap and cast queries and reuses the detection tree for dense walking geometry.
+- M3.04 adds `spatial.cast` and `lineOfSight` triggers. M3.05 adds `player.inspectLocomotion`. See [API.md](API.md#segment-casts-and-line-of-sight).
 
 ## Verification
 
-- All 121 Node tests passed with isolated fixtures. Git whitespace checks passed. The live scene was untouched.
-- The v0.2.82 handoff records a separate disk check. An unrelated create and a collection move preserved both instance files, including names, inodes and modification times. Appending a placement replaced only the edited collection’s file.
-- On Apple M2 with Node 24.22.3 the 101-edit building fixture took 5.61 ms median and 6.06 ms p95 over 20 runs after five warmups. Each run saved once and serialized one viewer transaction. Network and headset rendering were excluded.
+All 128 Node tests passed, including loopback transport, restart, offline playback and occlusion, tracking availability, support and invalidation tests. Git whitespace checks passed. The live scene was untouched. See [desktop resolver measurements](benchmarks/spatial.md) for baseline and current timings.
 
 ## Remaining work
 
-- Next is M3.01, transform ownership and ordering. Measure live diagnostic costs and verify tracking transitions on Quest 3.
+- M3.06 requires a Quest 3. ADB found no connected device. Follow the [measurement plan](benchmarks/spatial.md#m306-remains-open) with the bridge connected and disconnected.
 - On Quest 3, measure frame times, missed frames and peak memory for large batches, material fan-out and cloned collections. Check direct controller reparenting and disconnected cloned panel behavior.
 
 - On Quest 3, verify walking comfort, head clearance, seated offsets, turning and disconnected operation on the two-level example. Measure frame times and missed frames with dense meshes and many surfaces.
 
 - On Quest 3, measure frame timings and missed frames for bursts of random actions and queries. Include large query sets with animated parents. Use those measurements to decide whether to add spatial indexing for large sets.
-- Add segment casts and line-of-sight triggers as a follow-up to object queries.
 
 - On Quest 3, verify Prism with real thumbstick input and the bridge disconnected. Measure missed frames, frame times and input latency during play. Compare the default board with denser collision workloads.
 

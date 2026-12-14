@@ -203,6 +203,21 @@ By default no tracks or behaviors copy. `animations:true` starts copied tracks f
 | `scene.delete` | Takes `id`, removes a managed entity from the saved scene, and returns `{id, deleted: true}`. |
 | `scene.clear` | Saves an empty scene, including removal of lights and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
 
+### Transform ownership and frame order
+
+| Driver | Properties and lifetime |
+| --- | --- |
+| Authored entity and parent | Supply the resting pivot, position, rotation and scale. Parent frames compose before child transforms. |
+| Animation | One track per property. Keyframes own their property, translation owns position, and a path owns position plus rotation for tangent or upright orientation. Conflicting tracks fail validation. Pausing holds the sampled value. Deleting the track exposes the authored property. |
+| Control | One control per bound finite, independent, once-only track. Its fraction selects the playhead. Temporary playback commands fail while bound. Removing the binding exposes underlying playback. |
+| Reactive motion | One per entity. Adds a world-space displacement to the sampled pivot through the inverse parent transform. Stopping preserves displacement. Reset clears it and restores initial velocity. |
+| Pressable | One per target. Adds depression in world meters along the transformed local axis after motion. Its contact box uses the resting pose. Interrupted contact cancels and the stroke returns. |
+| Player | A position control takes priority, ends a ride and rejects player actions while bound. Otherwise a ride owns rig translation and suspends stick movement and turning. On release or completion the rig holds its position until movement resumes. Walking resolves foot height and smooths the displayed elevation. Physical tracking remains additive. |
+
+On an immersive frame the viewer updates the ride or walking and tracked references first. Walking uses the most recently applied surface transforms. It then samples pressables, advances controls and reevaluates affected transforms without resampling hands. It integrates reactive motion, evaluates triggers and reapplies changed transforms before drawing. A tracked parent can retain its last known display pose while spatial tests require current tracking.
+
+Effective visibility gates walking surfaces and their collision checks. Hiding a mesh does not disable volume membership, sight blocking, reactive collision targets, pressables or animation. Remove the corresponding relationship or disable the behavior to stop interaction. Floor visibility affects appearance only.
+
 ### Comparing saved and live placement
 
 Use `scene.get` for the saved parent-local transform. Use `scene.getTransform` for authored and server-evaluated poses. Server evaluation can include sampled parent frames and pressable offsets. It cannot reproduce viewer-only movement, local playback overrides or control-driven playheads. To inspect those effects on an object or an ancestor, request the viewer's most recent evaluation.
@@ -368,7 +383,11 @@ Send these `scene.create` parameters individually in order. Start at the origin 
 
 To remove foot support while keeping a solid obstruction, send `scene.update` with `{"id":"<platform ID>","walkable":false}`.
 
-Use static geometry. Moving surfaces do not carry players. This check has no shoulder radius and does not constrain physical room-scale movement, teleportation or scripted rides. Features narrower than a sampling increment can be missed by foot sampling. Walls use a continuous sweep within each increment. Prefer simple surfaces or split large, dense meshes into spatially separate parts to limit triangle checks.
+Use static geometry. Moving surfaces do not carry players. This check has no shoulder radius and does not constrain physical room-scale movement, teleportation or scripted rides. Features narrower than a sampling increment can be missed by foot sampling. Walls use a continuous sweep within each increment. Dense meshes use a local triangle index. Simple surfaces still cost less to load and test.
+
+Use `{"operation":"player.inspectLocomotion"}` for a read-only viewer sample. Desktop or unavailable headset tracking returns `available:false` with `reason:"trackingUnavailable"`. With tracking, `footY` is the resolved world foot height and `displayY` the smoothed ground height before the seated offset. The viewer probes the current headset X/Z at that foot height without moving the rig. `support` is `terrain`, `floor`, `entity` (with `entityId`), `unsupported` or `placed` for a scripted placement. `slopeDegrees` is null without support. `candidates` counts nearby surface meshes in that probe.
+
+`lastBlocked` starts null and retains the last rejected substep, including before sliding. It resets on a position jump, terrain reset or XR session change. `edge` means no reachable support, `steep` an excessive grade, and `step` an excessive rise. For a swept collision the resolver classifies elevated bounds as `ceiling`, a walkable obstacle extending above the step limit as `step`, and other obstructions as `wall`. These are geometric classifications. A single combined mesh can give less specific results. A disconnected bridge cannot request diagnostics. Walking continues locally.
 
 ## Thumbstick movement and input
 
@@ -444,7 +463,7 @@ Use the returned volume ID in a spatial trigger.
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
 | [Motion actions](#motion-actions) | Set, scale, stop or reset motion. Collision triggers can also reflect or slide. |
 | `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
-| `player.followPath` | Inline 3D world `path` and its `motion` profile. Starts a new ride. |
+| `player.followPath` | Inline 3D world `path` or saved world `pathId`, plus `motion`. Starts a new ride. |
 | `player.stop` | Ends the ride at its current position. |
 | `state.*` | A declared key and any operands required by the action. See [scene state](#scene-state). |
 
@@ -487,7 +506,11 @@ Use player movement actions in a trigger’s ordered `actions` list or run one i
 {"operation":"action.execute","params":{"type":"player.teleport","position":[0,2,-6]}}
 ```
 
-A ride starts immediately at the first position sampled by the motion profile, moves locally in the viewer, and stays at its final position. Use a linear path for straight segments or Catmull–Rom for a smooth curve. The action accepts the same [motion profiles as object paths](#path-animation). A constant speed is in meters per second. Use spatial speed for speed changes along the route, or distance-time keyframes to set timing and station dwells. Supply the path geometry inline. A closed path can travel one complete circuit and end back at its start.
+A ride starts immediately at the first position sampled by the motion profile, moves locally in the viewer, and stays at its final position. Use a linear path for straight segments or Catmull–Rom for a smooth curve. The action accepts the same [motion profiles as object paths](#path-animation). A constant speed is in meters per second. Use spatial speed for speed changes along the route, or distance-time keyframes to set timing and station dwells. Supply exactly one of `path` and `pathId`. Saved paths are world-only. Supplying a space or an unknown ID fails validation.
+
+The [shared ride example](examples/shared-ride.json) creates a deck, a world path and a manual trigger. Invoke the returned `depart` alias with `trigger.invoke`. The actions start the deck and rider on the same route at 1 m/s. Sharing geometry gives each its own playhead. Admin or tracking loss can pause the ride while the animation continues. For coupled motion through interruptions use one control bound to both. The saved trigger keeps only the path ID. Loaded rides run offline and active rides retain their geometry even if an unreferenced path is deleted. Deleting a referenced path fails atomically. Ordered runtime actions keep completed effects if a later action fails.
+
+A closed path can travel one complete circuit and end back at its start.
 
 ```json
 {
@@ -535,6 +558,22 @@ The viewer checks registered volumes at their current evaluated world transforms
 - `members` is the number of volumes in the set. `boundsUpdated` counts bounds refreshed during the call, and `tested` counts candidates tested against the query shape.
 
 `scene.summary` reports saved membership on volume entries. `spatial.query` reports runtime results and requires a connected viewer when called through the bridge. The query runs entirely in the viewer and uses the same local definitions and transforms after a bridge disconnect.
+
+### Segment casts and line of sight
+
+```json
+{"operation":"spatial.cast","params":{"set":"occluders","from":[0,1,0],"to":[0,1,-8],"exclude":["volume-self"]}}
+```
+
+The closed segment uses world meters and the same box and sphere membership, cached bounds and counters as `spatial.query`. Only declared volumes participate. Optional `exclude` lists volume IDs. Unknown exclusions have no effect on a live cast. The first available hit reports `id`, `anchor`, world `position` and `distance` from the start. Starting inside counts at zero, including a zero-length segment. Saved volume order breaks equal-distance ties. A miss returns `hit:null`. Check `unavailable` for missing or singular transforms before treating a miss as clear or a hit as nearest overall.
+
+```json
+{"operation":"trigger.create","params":{"source":{"type":"lineOfSight","from":{"kind":"reference","reference":"headset"},"to":{"kind":"entity","id":"beacon"},"set":"occluders","event":"clear"},"actions":[{"type":"entity.setVisible","target":"indicator","value":true}]}}
+```
+
+Use managed IDs for the beacon and indicator. The viewer casts between the current anchor origins each frame, automatically excluding volumes on either endpoint. Optional additional `exclude` IDs must exist when saved. Deleting an excluded volume removes its exclusion. Deleting an endpoint removes the trigger. `scene.dependencies` exposes these links.
+
+`trigger.inspect.overlap` is true for clear, false for blocked, and null for unavailable endpoints or an inconclusive miss. Any known hit establishes blocking. The first known sample after startup or lost information establishes a baseline. Only transitions fire the specified `clear` or `blocked` event. Trigger creation is atomic. Saved definitions survive restart, while samples and action effects are temporary and continue locally after disconnect.
 
 ### Random numeric expressions
 
@@ -1102,7 +1141,7 @@ Saved paths use world coordinates and are available without a connected viewer. 
 | `path.create` | Takes a unique `name` and a `path` with the same geometry fields as an inline path. Returns the ID, definition, and length in meters. |
 | `path.get` / `path.list` | Read a path by `id` or list all saved paths. |
 | `path.sample` | Takes an `id` and 1 to 512 `distances` in meters. Returns the path length and, in input order, the resolved distance, world position, and forward tangent for each sample. |
-| `path.delete` | Takes an `id`. Delete its referencing tracks first. |
+| `path.delete` | Takes an `id`. Remove referencing animation tracks and ride actions first. |
 | `animation.follow` | Takes a `pathId`, a shared `motion` profile, and 1 to 256 `followers`. Accepts optional `loop`, `speed`, and `easing` for the set. Creates all tracks together, initially paused at zero, and returns `syncId` and `tracks`. |
 
 Create a route and keep the returned ID.

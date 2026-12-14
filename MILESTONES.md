@@ -2,7 +2,7 @@
 
 Review baseline · December 13, 2026 · v0.2.72
 
-**Milestones 1 and 2 are complete. Next up is M3.01.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
+**Milestones 1 and 2 are complete. M3.01–M3.05 are implemented. Quest 3 measurements remain open.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
 
 The five highest-value outcomes from the review are actionable errors (M1.01), accurate live transforms (M1.05), atomic authoring (M2.01), assembly duplication (M2.04) and filtered inspection (M2.05).
 
@@ -54,15 +54,17 @@ Quest 3 checks remain open for transaction frame time, missed frames, peak memor
 
 ## 3. Spatial infrastructure and movement
 
-- [ ] **M3.01 — Define transform ownership and ordering.** Map animation, path playback, controls, motion, pressable offsets, rides and walking to the properties they drive. Document additive offsets, incompatible combinations, interruption and resumption. Verify runtime inspection agrees with the final displayed pose.
+Version 0.2.83 passed 128 isolated tests. See the [verification and remaining hardware checks](benchmarks/spatial.md), [transform order](API.md#transform-ownership-and-frame-order) and [ride example](examples/shared-ride.json).
 
-- [ ] **M3.02 — Reuse saved paths for player rides.** Allow `player.followPath` to reference a saved world path as an alternative to inline geometry. Test a vehicle and rider sharing a route, incompatible path spaces, referenced-path deletion and offline playback.
+- [x] **M3.01 — Define transform ownership and ordering.** Map animation, path playback, controls, motion, pressable offsets, rides and walking to the properties they drive. Document additive offsets, incompatible combinations, interruption and resumption. Verify runtime inspection agrees with the final displayed pose.
 
-- [ ] **M3.03 — Share spatial candidate selection.** Inventory bounds and transform handling in [detection](client/detection.js), [queries](client/spatial-query.js), [motion](client/motion.js), [pressables](client/pressable.js), [walking](client/surfaces.js) and [terrain](client/heightfield.js). Benchmark first. Share cached bounds and indexing where measurements justify it. Verify invalidation after reparenting, animation, visibility changes, geometry replacement and deletion. Keep direct heightfield sampling.
+- [x] **M3.02 — Reuse saved paths for player rides.** Allow `player.followPath` to reference a saved world path as an alternative to inline geometry. Test a vehicle and rider sharing a route, incompatible path spaces, referenced-path deletion and offline playback.
 
-- [ ] **M3.04 — Add segment casts and line of sight.** Define world-space inputs, eligible sets, exclusions, first-hit ordering, tie-breaking and unavailable geometry. Reuse the query implementation for live inspection and declarative triggers. Test moving occluders, self-exclusion and disconnected operation.
+- [x] **M3.03 — Share spatial candidate selection.** Inventory bounds and transform handling in [detection](client/detection.js), [queries](client/spatial-query.js), [motion](client/motion.js), [pressables](client/pressable.js), [walking](client/surfaces.js) and [terrain](client/heightfield.js). Benchmark first. Share cached bounds and indexing where measurements justify it. Verify invalidation after reparenting, animation, visibility changes, geometry replacement and deletion. Keep direct heightfield sampling.
 
-- [ ] **M3.05 — Inspect walking support.** A proposed `player.inspectLocomotion` should report terrain or entity support, resolved foot height, smoothed display height, slope and the last blocked movement reason. Test a high step, steep face, edge, wall, low ceiling and overlapping floors. Distinguish unavailable tracking from unsupported movement.
+- [x] **M3.04 — Add segment casts and line of sight.** Define world-space inputs, eligible sets, exclusions, first-hit ordering, tie-breaking and unavailable geometry. Reuse the query implementation for live inspection and declarative triggers. Test moving occluders, self-exclusion and disconnected operation.
+
+- [x] **M3.05 — Inspect walking support.** A proposed `player.inspectLocomotion` should report terrain or entity support, resolved foot height, smoothed display height, slope and the last blocked movement reason. Test a high step, steep face, edge, wall, low ceiling and overlapping floors. Distinguish unavailable tracking from unsupported movement.
 
 - [ ] **M3.06 — Measure Quest 3 performance.** Compare terrain alone, the 94-piece building, dense triangle meshes and many moving query volumes. Record hardware, refresh rate, frame times, missed frames, input latency, candidate counts and memory. Repeat with the bridge disconnected. Keep desktop resolver timings separate from immersive results.
 

@@ -308,3 +308,61 @@ test('saved and temporary timers with identical names remain independent across 
   assert.equal((await inspect('temporary')).error.code, 'OBJECT_NOT_FOUND');
   assert.equal((await inspect('saved')).result.remaining, 10);
 });
+
+test('segment casts share bounds, respect exclusions and handle missing and scaled anchors', async () => {
+  const frames = new Map([['a', new Matrix4().makeScale(2, 1, 1)], ['b', new Matrix4()], ['self', new Matrix4().makeTranslation(-4,0,0)]]);
+  const runtime = createBehaviorRuntime(new Scene(), anchor => frames.get(anchor.id), () => {});
+  const registry = createRegistry();
+  runtime.register(registry);
+  const volume = (id, shape) => ({ id, definition: { anchor: { kind: 'entity', id }, shape, querySets: ['walls'] } });
+  const sphere = { type: 'sphere', radius: 1 };
+  runtime.sync({ volume: [volume('a', sphere), volume('b', { type: 'box', dimensions: [4,1,1] }),
+    volume('self', sphere), volume('missing', sphere)] });
+  async function cast(exclude, to = [4,0,0]) {
+    const reply = await registry.dispatch({ operation: 'spatial.cast', params: { set: 'walls', from: [-4,0,0], to, exclude } });
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  assert.equal((await cast([])).hit.distance, 0);
+  const result = await cast(['self']);
+  assert.equal(result.hit.id, 'a');
+  assert.equal(result.hit.distance, 2);
+  assert.deepEqual(result.unavailable.map(r => r.id), ['missing']);
+  assert.equal((await cast(['self','a'], [-2,0,0])).hit.id, 'b');
+  assert.equal((await cast(['self'], [-3,0,0])).hit, null);
+  assert.equal((await cast(['self'])).boundsUpdated, 0);
+  frames.get('a').setPosition(8,0,0);
+  assert.equal((await cast(['self'])).hit.id, 'b');
+});
+
+test('sight ignores endpoint volumes and rebaselines after tracking loss', () => {
+  const anchor = id => ({ kind: 'entity', id });
+  const frames = new Map([['eye', new Matrix4()], ['goal', new Matrix4().makeTranslation(5,0,0)]]);
+  const events = [];
+  const runtime = createBehaviorRuntime(new Scene(), a => frames.get(a.id), a => events.push(a.target));
+  runtime.sync({
+    volume: ['eye', 'goal', 'door'].map(id => ({ id, definition: {
+      anchor: anchor(id), shape: { type: 'sphere', radius: 1 }, querySets: ['walls'],
+    } })),
+    trigger: ['clear', 'blocked'].map(event => ({ id: event, definition: {
+      source: { type: 'lineOfSight', from: anchor('eye'), to: anchor('goal'), set: 'walls', event },
+      actions: [{ type: 'entity.setVisible', target: event, value: true }],
+    } })),
+  });
+  const tick = () => runtime.evaluate([], true);
+  tick();
+  frames.set('door', new Matrix4().makeTranslation(2,0,0));
+  tick();
+  frames.get('door').setPosition(2,3,0);
+  tick();
+  frames.delete('door');
+  tick();
+  frames.set('door', new Matrix4().makeTranslation(2,0,0));
+  tick();
+  assert.deepEqual(events, ['clear']);
+  frames.get('door').setPosition(2,3,0);
+  tick();
+  frames.get('door').setPosition(2,0,0);
+  tick();
+  assert.deepEqual(events, ['clear','clear','blocked']);
+});

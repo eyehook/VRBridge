@@ -175,7 +175,7 @@ export function setVolumeBounds(bounds, matrix, shape, { padded = false } = {}) 
   return padded ? bounds.expandByScalar(tolerance) : bounds;
 }
 
-function buildIndex(rows) {
+export function buildIndex(rows) {
   if (rows.length === 1) return rows[0];
   const bounds = new Box3();
   for (const row of rows) bounds.union(row.bounds);

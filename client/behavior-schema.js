@@ -31,7 +31,10 @@ const collisionTarget = choices(
 );
 const velocity = tuple(3, { type: 'number', minimum: -1000, maximum: 1000 });
 const motion = object({ name: id, target: id, radius: positive, velocity }, ['target', 'radius']);
+const exclusions = list(id, 256);
 const source = choices(
+  tagged('type', 'lineOfSight', { from: anchor, to: anchor, set: id, exclude: exclusions,
+    event: { enum: ['clear', 'blocked'] } }, ['exclude']),
   tagged('type', 'collision', { motion: id, target: collisionTarget }),
   tagged('type', 'collision', { motion: id, targets: { ...list(collisionTarget, 1024), minItems: 1 } }),
   tagged('type', 'spatial', { ...spatialFields, target }),
@@ -75,6 +78,8 @@ export const actionSchema = choices(
   ...['motion.stop', 'motion.reset'].map(type => tagged('type', type, { target: id })),
   { ...tagged('type', 'player.teleport', { position: { ...worldPosition, items: randomNumber(worldPosition.items) } }),
     description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
+  { ...tagged('type', 'player.followPath', { pathId: id, motion: pathMotion }),
+    description: 'Ride a saved world path once with an independent motion profile.' },
   { ...tagged('type', 'player.followPath', { path: worldPath, motion: pathMotion }),
     description: 'Move the player rig through an inline world path once using the given motion profile.' },
   { ...tagged('type', 'player.stop'),
@@ -216,6 +221,24 @@ const triggerStatus = object({
 const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
 const count = { type: 'integer', minimum: 0 };
 export const behaviorLiveOperations = {
+  inspectLocomotion: operation('player.inspectLocomotion', 'Inspect immersive walking support and the last rejected step.',
+    object(), choices(
+      object({ source: { enum: ['runtime'] }, available: { enum: [false] }, reason: { enum: ['trackingUnavailable'] } },
+        ['source', 'available', 'reason']),
+      object({
+        source: { enum: ['runtime'] }, available: { enum: [true] },
+        support: { enum: ['entity', 'terrain', 'floor', 'unsupported', 'placed'] },
+        entityId: id, footY: { type: 'number' }, displayY: { type: 'number' },
+        slopeDegrees: choices({ type: 'number', minimum: 0, maximum: 90 }, { type: 'null' }),
+        candidates: count, lastBlocked: choices({ enum: ['edge', 'steep', 'step', 'wall', 'ceiling'] }, { type: 'null' }),
+      }, ['source', 'available', 'support', 'footY', 'displayY', 'slopeDegrees', 'candidates', 'lastBlocked']))),
+  cast: operation('spatial.cast', 'Cast a closed world segment against query volumes. Exclude volume IDs. Equal distances use saved order.',
+    object({ set: id, from: worldPosition, to: worldPosition, exclude: exclusions }, ['set', 'from', 'to']),
+    object({
+      source: { enum: ['runtime'] }, members: count, tested: count, boundsUpdated: count, unavailable: queryResultRows,
+      hit: choices({ type: 'null' }, object({ id, anchor, position: tuple(3), distance: { type: 'number', minimum: 0 } },
+        ['id', 'anchor', 'position', 'distance'])),
+    }, ['source', 'members', 'tested', 'boundsUpdated', 'unavailable', 'hit'])),
   spatialQuery: operation('spatial.query', 'Find saved query volumes overlapping a world-space box or sphere in the viewer.',
     object({ set: id, position: worldPosition, shape: queryShape }, ['set', 'position', 'shape']),
     object({

@@ -61,6 +61,14 @@ export function createHeightfield(manifest, origin, bytes) {
     return sample(column + 1, row + 1) * (dx + dz - 1) + b * (1 - dz) + c * (1 - dx);
   }
 
+  function slopeDegrees(x, z) {
+    if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
+    const u = (x - minX) / step, v = (z - minZ) / step;
+    const i = Math.min(columns - 2, Math.floor(u)), j = Math.min(rows - 2, Math.floor(v));
+    const corner = u + v - i - j <= 1 ? sample(i, j) : sample(i + 1, j + 1);
+    return Math.atan(Math.hypot(sample(i + 1, j) - corner, sample(i, j + 1) - corner) / step) * 180 / Math.PI;
+  }
+
   const ray = new Ray();
   const a = new Vector3(), b = new Vector3(), c = new Vector3(), d = new Vector3();
   function intersect(start, direction, target) {
@@ -103,5 +111,5 @@ export function createHeightfield(manifest, origin, bytes) {
     return false;
   }
 
-  return { columns, rows, step, bounds, sample, height, intersect };
+  return { columns, rows, step, bounds, sample, height, slopeDegrees, intersect };
 }

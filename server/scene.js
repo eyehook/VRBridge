@@ -130,18 +130,21 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
       const targets = ['collision', 'spatial'].includes(source.type) ? spatialTargets(source).filter(target => anchorExists(target.anchor)) : [];
-      const hasSource = source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
+      const hasSource = source.type === 'lineOfSight' ? anchorExists(source.from) && anchorExists(source.to)
+        : source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
         : source.type === 'pressable' ? pressable.has(source.pressable)
         : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
           : source.type === 'animation' ? tracks.has(source.animation)
             : source.type !== 'spatial' || (volume.has(source.volume) && targets.length > 0);
+      const exclude = source.exclude?.filter(key => volume.has(key));
       const remaining = actions.filter(hasTarget);
       if (!hasSource || !remaining.length) {
         trigger.delete(id);
         removed = true;
         changed = true;
-      } else if (remaining.length !== actions.length || (source.targets && targets.length !== source.targets.length)) {
-        const nextSource = source.targets ? { ...source, targets } : source;
+      } else if (remaining.length !== actions.length || (source.targets && targets.length !== source.targets.length)
+          || exclude?.length !== source.exclude?.length) {
+        const nextSource = source.targets ? { ...source, targets } : exclude ? { ...source, exclude } : source;
         trigger.set(id, { ...row, definition: { ...row.definition, source: nextSource, actions: remaining } });
         changed = true;
       }
@@ -168,8 +171,7 @@ export function createSceneState(limits, {
   let paths = restorePaths(initial.paths ?? []);
   let tracks = validationTracks ?? restoreAnimations(initial.animations ?? [], initial.objects, paths);
 
-  function animationPayload(rows) {
-    const pathAssets = new Map();
+  function animationPayload(rows, pathAssets = new Map()) {
     const animations = rows.map(track => {
       if (!track.pathId) return track;
       const { path, ...definition } = track;
@@ -654,6 +656,12 @@ export function createSceneState(limits, {
     }
     if (kind === 'trigger') {
       const { source, actions } = definition;
+      if (source.type === 'lineOfSight') {
+        for (const anchor of [source.from, source.to]) if (anchor.kind === 'entity') lookup(anchor.id, entities);
+        for (const key of source.exclude ?? []) if (!definitions.volume.has(key)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded volume.');
+        }
+      }
       validateStateThreshold(source, definitions.state);
       const issue = matchedTargetIssue(definition);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
@@ -678,7 +686,7 @@ export function createSceneState(limits, {
       for (const action of actions) {
         validateRandomAction(action);
         if (usesMatchedTarget(action)) continue;
-        if (isPlayerAction(action.type)) validatePlayerAction(action);
+        if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
         else if (isStateAction(action.type)) validateStateAction(action, definitions.state);
         else if (isTimerAction(action.type)) {
           if (targetsSavedTimer(action) && !definitions.timer.has(action.target)) {
@@ -746,7 +754,7 @@ export function createSceneState(limits, {
         : definition === behaviorLiveOperations.batch ? params.actions : [];
       for (const action of actions) {
         validateRandomAction(action);
-        validatePlayerAction(action);
+        validatePlayerAction(action, paths);
       }
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
@@ -776,7 +784,16 @@ export function createSceneState(limits, {
     },
     getTracks: () => tracks,
     getPaths: () => paths,
-    commitPaths: (next, signal) => commit(objects, nextId, null, signal, { paths: next }),
+    commitPaths(next, signal) {
+      for (const { definition } of behaviors.trigger.values()) {
+        if (definition.actions.some(action => action.pathId && !next.has(action.pathId))) {
+          throw new OperationError('INVALID_PARAMETERS', 'The path is still used by a player ride trigger.');
+        }
+      }
+      const added = [...next.values()].find(asset => !paths.has(asset.id));
+      const deleted = [...paths.keys()].find(id => !next.has(id));
+      return commit(objects, nextId, { type: 'scene.path', added, deleted }, signal, { paths: next });
+    },
     commit: (next, signal, upsert, deleted = []) => {
       for (const { definition } of behaviors.control.values()) {
         if (definition.tracks.some(id => next.has(id) && (next.get(id).loop !== 'once' || next.get(id).duration == null))) {
@@ -1132,7 +1149,7 @@ export function createSceneState(limits, {
         source: { ...source, ...(targets ? { targetCount: targets.length } : {}), ...(target ? { anchor: target.anchor } : {}) },
         actions: actions.map(action => {
           const { type, target, scope } = action;
-          return { type, ...(target ? { target } : {}), ...(scope ? { scope } : {}),
+          return { type, ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
             ...(isStateAction(type) ? { stateKeys: [...new Set(stateActionKeys(action))] } : {}) };
         }),
       })),
@@ -1368,7 +1385,8 @@ export function createSceneState(limits, {
       yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
-        ...(tracks.size ? animationPayload([...tracks.values()]) : {}) }];
+        ...(tracks.size || paths.size ? animationPayload([...tracks.values()],
+          new Map([...paths].map(([id, asset]) => [id, asset.path]))) : {}) }];
       for (const [id, { rows }] of collections) {
         if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];
       }

@@ -1,4 +1,4 @@
-import { Box3, Matrix4 } from 'three';
+import { Box3, Matrix4, Ray, Sphere, Vector3 } from 'three';
 import { setVolumeBounds } from './detection.js';
 
 export function createSpatialQueries(resolve, overlap) {
@@ -29,34 +29,89 @@ export function createSpatialQueries(resolve, overlap) {
     sets = nextSets;
   }
 
-  function query({ set, position, shape }) {
+  // Both operations sample current transforms and share the same bounds cache.
+  function candidates(set, result, visit, exclude, endpoints) {
     const members = sets.get(set);
-    const result = {
-      source: 'runtime', matches: [], unavailable: [], indeterminate: [],
-      members: members?.size ?? 0, boundsUpdated: 0, tested: 0,
-    };
-    if (!members) return result;
-    queryFrame.makeTranslation(...position);
-    setVolumeBounds(queryBounds, queryFrame, shape, padding);
+    result.members = members?.size ?? 0;
+    if (!members) return;
     for (const entry of members) {
+      if (exclude?.includes(entry.result.id)) continue;
+      if (endpoints && (sameAnchor(endpoints.from, entry.result.anchor) || sameAnchor(endpoints.to, entry.result.anchor))) continue;
       const frame = resolve(entry.definition.anchor);
       if (!frame) {
         result.unavailable.push(entry.result);
         continue;
       }
       if (entry.bounds.isEmpty() || !entry.frame.equals(frame)) {
+        if (!frame.determinant()) {
+          result.unavailable.push(entry.result);
+          continue;
+        }
         entry.frame.copy(frame);
         setVolumeBounds(entry.bounds, entry.frame, entry.definition.shape);
         result.boundsUpdated++;
       }
       if (!queryBounds.intersectsBox(entry.bounds)) continue;
       result.tested++;
+      visit(entry);
+    }
+  }
+
+  function query({ set, position, shape }) {
+    const result = { source: 'runtime', matches: [], unavailable: [], indeterminate: [], boundsUpdated: 0, tested: 0 };
+    queryFrame.makeTranslation(...position);
+    setVolumeBounds(queryBounds, queryFrame, shape, padding);
+    candidates(set, result, entry => {
       const found = overlap(shape, queryFrame, entry.frame, entry.target);
       if (found === null) result.indeterminate.push(entry.result);
       else if (found) result.matches.push(entry.result);
-    }
+    });
     return result;
   }
 
-  return { sync, query };
+  const start = new Vector3(), end = new Vector3(), point = new Vector3();
+  const inverse = new Matrix4(), ray = new Ray(), sphere = new Sphere(), box = new Box3();
+  const sameAnchor = (a, b) => a.kind === b.kind && a.id === b.id && a.reference === b.reference;
+
+  function cast({ set, from, to, exclude }, endpoints) {
+    const result = { source: 'runtime', hit: null, unavailable: [], boundsUpdated: 0, tested: 0 };
+    start.fromArray(from);
+    end.fromArray(to);
+    queryBounds.set(start, start).expandByPoint(end);
+    const length = start.distanceTo(end);
+    let best = Infinity;
+    candidates(set, result, entry => {
+      inverse.copy(entry.frame).invert();
+      ray.origin.copy(start).applyMatrix4(inverse);
+      ray.direction.copy(end).applyMatrix4(inverse).sub(ray.origin);
+      const localLength = ray.direction.length();
+      ray.direction.normalize();
+      const shape = entry.definition.shape;
+      const round = shape.type === 'sphere';
+      if (round) sphere.radius = shape.radius;
+      else {
+        box.max.fromArray(shape.dimensions).multiplyScalar(0.5);
+        box.min.copy(box.max).negate();
+      }
+      let fraction = 0;
+      if (!(round ? sphere : box).containsPoint(ray.origin)) {
+        if (!localLength || !(round ? ray.intersectSphere(sphere, point) : ray.intersectBox(box, point))) return;
+        fraction = point.distanceTo(ray.origin) / localLength;
+      }
+      if (fraction > 1 || fraction >= best) return;
+      best = fraction;
+      result.hit = { ...entry.result, distance: length * fraction, position: point.lerpVectors(start, end, fraction).toArray() };
+    }, exclude, endpoints);
+    return result;
+  }
+
+  function sight(source) {
+    const from = resolve(source.from)?.elements.slice(12, 15);
+    const to = resolve(source.to)?.elements.slice(12, 15);
+    if (!from || !to) return null;
+    const result = cast({ ...source, from, to }, source);
+    return result.hit ? false : result.unavailable.length ? null : true;
+  }
+
+  return { sync, query, cast, sight };
 }

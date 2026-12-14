@@ -1,6 +1,7 @@
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
+import { resolveRide } from './player-motion.js';
 import { inspectTransformOperation, sceneLoadOperation } from './api-schema.js';
 import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
@@ -49,6 +50,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const inverseParent = new THREE.Matrix3();
   const localOffset = new THREE.Vector3();
   const zeroPivot = [0, 0, 0];
+  const ridePaths = new Map();
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
@@ -88,7 +90,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     const { type, target, value, time } = action;
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
-      playerMotion.execute(action);
+      playerMotion.execute(resolveRide(action, ridePaths));
       return;
     }
     const [kind, operation] = type.split('.');
@@ -297,7 +299,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     }
     return rows.map(track => {
       if (!track.pathId) return track;
-      const path = geometry.get(track.pathId) ?? paths[track.pathId];
+      const path = geometry.get(track.pathId) ?? ridePaths.get(track.pathId)?.path ?? paths[track.pathId];
       geometry.set(track.pathId, path);
       const profile = motion.get(track.syncId) ?? track.motion;
       if (track.syncId) motion.set(track.syncId, profile);
@@ -659,7 +661,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       case 'scene.transaction':
         await transaction(message, signal);
         break;
+      case 'scene.path':
+        if (message.added) ridePaths.set(message.added.id, message.added);
+        if (message.deleted) ridePaths.delete(message.deleted);
+        break;
       case 'scene.snapshot': {
+        ridePaths.clear();
+        for (const [id, path] of Object.entries(message.paths ?? {})) ridePaths.set(id, { path });
         setLocomotion?.(message.locomotion);
         const freshSession = message.particleSession !== particleSession;
         particleSession = message.particleSession;
@@ -825,6 +833,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        ridePaths.clear();
         unavailableScatter.clear();
         playerMotion?.stop();
         syncBehaviors({}, true);

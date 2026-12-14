@@ -120,3 +120,43 @@ test('player actions validate, persist as bindings, and execute locally from tri
   await run('scene.clear', {});
   assert.equal(motion.riding, false);
 });
+
+test('vehicle and rider share a saved world route after restart and disconnect', async () => {
+  const limits = { maxObjects: 10, maxDimension: 10, maxScale: 10 };
+  let saved;
+  const state = createSceneState(limits, { initial: { objects: [], nextId: 0 },
+    save: async data => { saved = structuredClone(data); }, publish() {} });
+  async function run(op, params) {
+    const reply = await state.execute(op, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const { id: pathId } = await run('path.create', { name: 'lift', path: route.path });
+  const ride = { type: route.type, pathId, motion: route.motion };
+  const bind = actions => ({ source: { type: 'manual' }, actions });
+  for (const bad of [{ ...ride, space: 'parent' }, { ...ride, path: route.path }, { ...ride, pathId: 'missing' }]) {
+    assert.equal((await state.execute('trigger.create', bind([bad]))).success, false);
+  }
+  const trigger = await run('trigger.create', bind([ride]));
+  assert.equal((await state.execute('path.delete', { id: pathId })).success, false);
+  const { id } = await run('scene.create', { type: 'box' });
+  const track = await run('animation.create', { targetId: id, property: 'position', pathId, motion: route.motion });
+  await run('trigger.replace', { id: trigger.id, definition: bind([{ type: 'animation.play', target: track.id }, ride]) });
+  assert.equal((await run('scene.dependencies', { kind: 'path', id: pathId })).inbound.length, 2);
+  assert.equal((await run('scene.summary', {})).triggers[0].actions[1].pathId, pathId);
+  const restored = createSceneState(limits, { initial: saved });
+  const position = new Vector3();
+  const playerMotion = createPlayerMotion(next => position.copy(next));
+  const render = createSceneRenderer(new Scene(), new Map(), { playerMotion });
+  const registry = createRegistry();
+  render.registerBehaviors(registry);
+  render.registerDiagnostics(registry);
+  await render(structuredClone(restored.snapshot().next().value[0]));
+  const invoke = await registry.dispatch({ operation: 'trigger.invoke', params: { id: trigger.id } });
+  assert.equal(invoke.result.completed, 2);
+  playerMotion.advance(1);
+  render.tick(invoke.result.actionMs + 1000);
+  const sample = await registry.dispatch({ operation: 'scene.inspectTransform', params: { id } });
+  assert.ok(position.distanceTo(new Vector3().fromArray(sample.result.world.position)) < 1e-6);
+  assert.deepEqual(position.toArray(), [0, 3.5, 0]);
+});

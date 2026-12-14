@@ -357,7 +357,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'control.create', 'control.replace', 'control.get', 'control.list', 'control.delete',
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
-    'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
+    'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch', 'scene.applyBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
@@ -1236,6 +1236,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       anchor, shape: { type: 'box', dimensions: [1, 2, 0.1] },
       querySets: ['occluders', 'solid'],
     });
+    const endpoint = async z => ({ kind: 'entity', id: (await run('scene.create', { type: 'box', position: [0,0,z] })).id });
+    const from = await endpoint(-2), to = await endpoint(2);
+    const sight = await run('trigger.create', {
+      source: { type: 'lineOfSight', event: 'clear', set: 'occluders', from, to },
+      actions: [{ type: 'entity.setVisible', target: door.id, value: false }],
+    });
     assert.equal((await call('volume.create', {
       anchor, shape: { type: 'cone', length: 2, halfAngle: 30 }, querySets: ['occluders'],
     })).error.code, 'INVALID_PARAMETERS');
@@ -1261,6 +1267,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       const expected = [{ id: volume.id, anchor }];
       const initial = await run('spatial.query', query);
       assert.deepEqual(initial.matches, expected);
+      const cast = { set: 'occluders', from: [0,0,-2], to: [0,0,2] };
+      assert.equal((await run('spatial.cast', cast)).hit.id, volume.id);
+      render.tick();
+      assert.equal((await run('trigger.inspect', { id: sight.id })).overlap, false);
       assert.equal(initial.boundsUpdated, 1);
       assert.equal((await run('spatial.query', { ...query, set: 'solid' })).boundsUpdated, 0);
       assert.deepEqual((await run('spatial.query', { ...query, set: 'other' })).matches, []);
@@ -1275,10 +1285,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       }
       await local('action.execute', { type: 'animation.seek', target: animation.id, time: 1 });
       render.tick();
+      const inspected = await local('trigger.inspect', { id: sight.id });
+      assert.equal(inspected.overlap, true);
+      assert.equal(inspected.last.completed, 1);
+      assert.equal((await local('spatial.cast', cast)).hit, null);
       const moved = await local('spatial.query', query);
       assert.deepEqual(moved.matches, []);
       assert.equal(moved.tested, 0);
-      assert.equal(moved.boundsUpdated, 1);
+      assert.equal(moved.boundsUpdated, 0); // The sight trigger refreshed the shared cache.
       assert.deepEqual((await local('spatial.query', { ...query, position: [5, 0, 0] })).matches, expected);
     } finally {
       socket.terminate();

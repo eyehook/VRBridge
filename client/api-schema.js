@@ -274,7 +274,7 @@ export function sceneOperations(limits) {
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
     key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, pressable: id, anchor: summaryAnchor,
-    timer: string, scope: { enum: ['temporary', 'saved'] },
+    from: summaryAnchor, to: summaryAnchor, set: id, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
   }, ['type']);
   return {
     createMaterial: operation('material.create', 'Create shared material properties.', object({ name, material: object(materialProperties) }, ['material']), shared),
@@ -299,7 +299,7 @@ export function sceneOperations(limits) {
         volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
+          type: string, pathId: id, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
         }, ['type'])) }),
         state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
