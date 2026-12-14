@@ -34,6 +34,7 @@ function copyBehaviors(original, ids, externalReferences) {
   for (const { id, kind, definition } of selected) {
     const copy = structuredClone(definition);
     visitBehavior(kind, copy, (type, obj, key, field) => {
+      if (type === 'sound') return; // Clones share catalog assets.
       const value = obj[key];
       if (type !== 'state' && ids.has(value)) obj[key] = ids.get(value);
       else {

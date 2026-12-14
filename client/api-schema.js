@@ -30,7 +30,7 @@ export const thumbstickAxis = object({
 const array = items => ({ type: 'array', items });
 const nonnegativeInteger = { type: 'integer', minimum: 0 };
 const sceneLoadResource = object({
-  kind: { enum: ['mesh', 'texture', 'terrain', 'scatter', 'object'] },
+  kind: { enum: ['mesh', 'texture', 'sound', 'terrain', 'scatter', 'object'] },
   assetId: string,
   status: { enum: ['loaded', 'fallback', 'unavailable'] },
   reason: string,
@@ -44,7 +44,7 @@ export const sceneLoadOperation = operation('diagnostics.sceneLoad',
   'Read the connected viewer’s latest scene load results after queued scene updates. Reports resource fallbacks and failures separately from the saved definition.',
   object(), object({
     source: { enum: ['viewer'] }, available: boolean, reason: string,
-    objects: array(sceneLoadComponent), environment: array(sceneLoadComponent),
+    objects: array(sceneLoadComponent), sounds: array(sceneLoadResource), environment: array(sceneLoadComponent),
   }, ['source', 'available', 'objects', 'environment']));
 
 export const tuple = (length, items = number) => ({ type: 'array', minItems: length, maxItems: length, items });
@@ -288,7 +288,7 @@ export function sceneOperations(limits) {
     deleteMaterial: operation('material.delete', 'Reject referenced materials unless inline is true.', object({ id, inline: boolean }, ['id']), object({ id, detached: array(id) }, ['id', 'detached'])),
     dependencies: operation('scene.dependencies', 'Read direct saved links in both directions with field paths.',
       object({ id: reference, kind: { enum: ['entity', 'material', 'animation', 'path', 'trigger', 'volume', 'motion',
-        'control', 'pressable', 'timer', 'state', 'mesh', 'texture', 'terrain', 'environment', 'sync'] } }, ['id']),
+        'control', 'pressable', 'timer', 'state', 'mesh', 'texture', 'sound', 'terrain', 'environment', 'sync'] } }, ['id']),
       object({ inbound: array(record), outbound: array(record) }, ['inbound', 'outbound'])),
     clone: operation('scene.clone', 'Copy a subtree with a world offset. Share assets, optionally copy tracks and dependent behaviors.',
       object({ id: reference, label, offset: position, animations: boolean, behaviors: { enum: ['none', 'internal'] },
@@ -303,7 +303,7 @@ export function sceneOperations(limits) {
         volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, pathId: id, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
+          type: string, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
         }, ['type'])) }),
         state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),

@@ -70,6 +70,8 @@ Ask Codex to take a screenshot to capture a PNG from the centered headset view o
 
 Give Codex a PNG or JPEG and ask it to upload the image as a named texture, apply the texture to a scene object, or list the available textures. VRBridge saves its own copy and the catalog under `scene-data/textures/`. See the [texture API](API.md#textures).
 
+Upload WAV or MP3 effects with [the sound API](API.md#sound-effects). Play them from a controller or physical button, attach a looping sound to an animated group, or test a clip with `action.execute`. Click the viewer or enter VR to enable audio.
+
 To back up the scene, stop VRBridge and copy the entire `scene-data/` directory. To restore it, put that directory back before starting the bridge. Move or delete the directory while the bridge is stopped to start with an empty scene and asset library. Screenshots stay in `screenshots/`. On startup, VRBridge 0.2.2 moves legacy meshes and textures into `scene-data/` and preserves their IDs.
 
 ## Repeated meshes

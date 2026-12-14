@@ -7,6 +7,7 @@ Send requests to the loopback URL printed by the launcher. The default is `http:
 | `GET /state` | Returns `{"connected":true}` when an application has the active WebSocket. |
 | `POST /execute` | Executes a registered operation. |
 | `GET /pose` | Compatibility shortcut for an immersive headset-only pose. Use `player.getPose` for headset and controllers. |
+| `GET /sounds/<soundId>` | Serves the original WAV or MP3 bytes to the same-origin viewer. |
 | `GET /assets/<id>` | Serves the raw PNG or JPEG bytes for a registered texture. |
 | `POST /mesh/uploads` | Registers raw VRBM mesh bytes and returns a reusable `meshId`. |
 | `GET /mesh/uploads/<meshId>` | Downloads the original bytes of a registered mesh. |
@@ -67,7 +68,7 @@ Changes in v0.2.75 affect API callers and dry-run payloads.
 
 ## Scene operations
 
-The server owns one scene and saves its metadata, instance transforms, meshes, and textures in the Git-ignored `scene-data/` directory. Authored reads and local edits work without a viewer. A world-space edit under a tracked parent requires a viewer snapshot. Device and mark targets resolve to world coordinates and convert to the entity’s parent frame.
+The server owns one scene and saves its metadata, instance transforms, meshes, textures and sounds in the Git-ignored `scene-data/` directory. Authored reads and local edits work without a viewer. A world-space edit under a tracked parent requires a viewer snapshot. Device and mark targets resolve to world coordinates and convert to the entity’s parent frame.
 
 A viewer receives the full scene when it connects or reconnects, then receives changes in order. A successful scene write confirms the server saved the change. The viewer loads any referenced assets separately. The viewer connection indicator reports objects that could not load.
 
@@ -458,6 +459,7 @@ Use the returned volume ID in a spatial trigger.
 | --- | --- |
 | `animation.play`, `animation.pause`, `animation.resume`, `animation.seek` | Animation ID. Seek takes `time` in seconds. |
 | `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
+| [`sound.play`, `sound.stop`](#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
@@ -476,6 +478,64 @@ Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `del
 ### Batched actions
 
 `action.executeBatch` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs`, and `remaining` (unattempted actions after the failed one, otherwise zero). On failure read `error.index` (zero-based), `error.code` and `error.message`. Single actions use the same executor and return a top-level operation failure on error. A trigger that did not fire returns `{"fired":false}`. A fired trigger includes the batch result and optional match. Trigger inspection records that result in `last`, initially null. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
+
+### Sound effects
+
+Upload a clip once, then reuse its `soundId` in saved triggers or temporary actions. To try a bell, change the path in the first request and substitute the returned ID in the remaining requests. Click the viewer or enter VR before playing audio.
+
+```json
+{"operation":"sound.upload","params":{"name":"Bell","path":"/Users/mm/Sounds/bell.wav"}}
+```
+
+```json
+{"operation":"action.execute","params":{"type":"sound.play","soundId":"<soundId>","volume":0.6}}
+```
+
+```json
+{"operation":"trigger.create","params":{"source":{"type":"controller","hand":"right","button":"primary","event":"press"},"actions":[{"type":"sound.play","soundId":"<soundId>"}]}}
+```
+
+For a physical button, use a pressable source. A sound anchored to the cap follows its evaluated pivot, including travel, parenting and animation.
+
+```json
+{"operation":"trigger.create","params":{"source":{"type":"pressable","pressable":"<pressable ID>","event":"press"},"actions":[{"type":"sound.play","soundId":"<soundId>","anchor":{"kind":"entity","id":"<cap ID>"}}]}}
+```
+
+#### Assets
+
+| Operation | Parameters and result |
+| --- | --- |
+| `sound.upload` | A case-insensitively unique `name` and absolute Mac file `path`. Returns `soundId`, `name`, `mimeType`, `duration` in seconds and `bytes`. MP3 duration uses encoded frame lengths and may include padding. |
+| `sound.list` | No parameters. Returns the saved catalog sorted by name, including unused clips. |
+| `sound.delete` | Takes and returns `{ "soundId": "<soundId>" }`. A saved trigger reference blocks deletion with `SOUND_IN_USE`. Otherwise the viewer stops voices using the deleted clip when it receives the change. |
+| `sound.inspect` | No parameters. Returns the connected viewer's audio state, loaded assets, active voices and last error. |
+
+Use mono or stereo PCM WAV (8, 16, 24 or 32 bits at 8–96 kHz) or MP3 (MPEG Layer III). Each clip can be up to 8 MiB and 30 seconds. The preloaded catalog holds up to 64 clips and 120 seconds in total. Upload before authoring a batch. The bridge checks file structure and copies the original bytes and metadata to `scene-data/sounds/`. Copy the entire scene-data directory to move a scene. The viewer decodes each asset once and shares it across voices. After loading, triggers and playback work offline.
+
+Use `scene.dependencies` with `{"kind":"sound","id":"<soundId>"}` to find saved references. `scene.summary` includes sound IDs, channels and anchors in trigger actions. Cloning an assembly shares its audio assets and remaps internal anchors. Deleting an anchor stops its voices and removes dependent play actions. A trigger with no remaining actions is removed.
+
+#### Channels and spatial playback
+
+```json
+{"operation":"action.execute","params":{"type":"sound.play","soundId":"<soundId>","anchor":{"kind":"entity","id":"<motor ID>"},"volume":0.4,"channel":"motor","loop":true}}
+```
+
+```json
+{"operation":"action.execute","params":{"type":"sound.stop","channel":"motor"}}
+```
+
+- `volume` is linear gain from 0 to 1, default 1. `loop` defaults to false. Unnamed one-shots can overlap. A loop requires a nonempty `channel` of at most 128 characters.
+- Channel names are case-sensitive and shared across the viewer. Successful playback on an occupied channel replaces its current voice. Stopping an idle channel succeeds. For a held effect, bind stop to release and, for physical buttons, cancel.
+- Up to 16 voices can play at once. At capacity a new voice fails with `VOICE_LIMIT`. Replacing a channel still works. Finished voices release their resources automatically.
+- Omit `anchor` for listener-independent playback. Use an entity or group ID, or a reference such as `{"kind":"reference","reference":"leftController"}`, for spatial audio. The listener follows the headset or desktop camera. Binaural direction uses the listener's orientation. Distance gain is 1 within one meter and decreases inversely with distance, reaching 0.5 at two meters.
+- Starting without a current source or listener pose fails with `ANCHOR_UNAVAILABLE`. During tracking loss an existing spatial voice advances silently and resumes at its current playback position when tracking returns.
+- Active voices are temporary. Reconnecting to the same bridge preserves playback. Reloading the viewer, connecting to a new bridge session or clearing the scene stops playback. The catalog survives `scene.clear`.
+
+#### Diagnostics
+
+`sound.inspect` reports `source:"runtime"`, audio context `state`, `ready`, `assets`, `activeCount`, `limit`, `active` and `lastError`. Readiness requires a running context and successful decoding of the catalog. Each active row includes the clip ID, volume, loop flag, tracking mute flag and optional anchor and channel. `diagnostics.sceneLoad.sounds` reports per-asset load failures when a catalog is present.
+
+If playback returns `AUDIO_BLOCKED`, interact with the viewer and retry. A blocked action is never queued for later replay. An unavailable clip returns `SOUND_UNAVAILABLE`. As with other actions, the first failure stops the ordered list. Put optional audio last when other actions must run even if playback fails. Check `trigger.inspect.last.error` for the affected step.
 
 ### Timers
 

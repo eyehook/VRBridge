@@ -26,6 +26,7 @@ import { openSceneStorage } from './scene-storage.js';
 import { applyBatchOperation, validateBatch, validateBatchOperation } from './scene-validation.js';
 import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshBounds, readMeshMetadata } from './meshes.js';
+import { loadSounds, soundOperations, uploadSound, deleteSound } from './sounds.js';
 import { readTextureMetadata } from './textures.js';
 import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.js';
 import { lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
@@ -63,7 +64,7 @@ export async function openScene(limits, transport) {
   await check('texture', initial.sky?.textureId, 'sky', 'The default sky will be used.', checkTexture);
   const terrainAsset = await check('terrain', initial.terrain?.terrainId, 'active terrain', 'The flat floor will be used.', checkTerrainAsset);
   return createSceneState(limits, {
-    initial, save, terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
+    initial, save, sounds: await loadSounds(), terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
   });
 }
@@ -115,6 +116,8 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   }
   function hasTarget(action) {
     const { type, target } = action;
+    if (type === 'sound.play') return !action.anchor || anchorExists(action.anchor);
+    if (type === 'sound.stop') return true;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
     if (type === 'player.attach') return objects.has(action.targetId) &&
       (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
@@ -159,7 +162,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
 
 export function createSceneState(limits, {
   initial, save: persist, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
-  validationTracks,
+  validationTracks, sounds = new Map(),
 }) {
   let { nextId, floor = null, floorVisible = true, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
   let materials = new Map((initial.materials ?? []).map(row => [row.id, row]));
@@ -565,6 +568,30 @@ export function createSceneState(limits, {
     });
   }
 
+  if (!validationTracks) {
+    operations.push(...Object.values(soundOperations));
+    const publishSounds = () => publish({ type: 'scene.sounds', sounds: [...sounds.keys()] });
+    registry.registerDefinition(soundOperations.list, () => [...sounds.values()].sort((a, b) => a.name.localeCompare(b.name)));
+    mutate(soundOperations.upload, async (params, signal) => {
+      const row = await uploadSound(sounds, params, signal);
+      sounds.set(row.soundId, row);
+      publishSounds();
+      return row;
+    });
+    mutate(soundOperations.delete, async ({ soundId }) => {
+      if (!sounds.has(soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Unknown sound ID.');
+      for (const { id, definition } of behaviors.trigger.values()) {
+        if (definition.actions.some(a => a.soundId === soundId)) {
+          throw new OperationError('SOUND_IN_USE', 'Remove the sound reference from trigger ' + id + ' first.');
+        }
+      }
+      await deleteSound(soundId);
+      sounds.delete(soundId);
+      publishSounds();
+      return { soundId };
+    });
+  }
+
   const stateOps = stateDefinitions.operations;
   operations.push(...Object.values(stateOps));
 
@@ -717,6 +744,12 @@ export function createSceneState(limits, {
       }
       for (const action of actions) {
         validateRandomAction(action);
+        if (action.type === 'sound.stop') continue;
+        if (action.type === 'sound.play') {
+          if (!sounds.has(action.soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Use a soundId from sound.list.');
+          if (action.anchor?.kind === 'entity') lookup(action.anchor.id, entities);
+          continue;
+        }
         if (usesMatchedTarget(action)) continue;
         if (action.type === 'player.attach') checkSeat(action, entities, availableTracks, definitions);
         else if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
@@ -1194,7 +1227,9 @@ export function createSceneState(limits, {
         source: { ...source, ...(targets ? { targetCount: targets.length } : {}), ...(target ? { anchor: target.anchor } : {}) },
         actions: actions.map(action => {
           const { type, target, scope } = action;
-          return { type, ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
+          return { type, ...(action.soundId ? { soundId: action.soundId } : {}),
+            ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
+            ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
             ...(isStateAction(type) ? { stateKeys: [...new Set(stateActionKeys(action))] } : {}) };
         }),
       })),
@@ -1365,7 +1400,7 @@ export function createSceneState(limits, {
     let saved;
     const draft = createSceneState(limits, {
       initial: { ...current(), materials: [...materials.values()], objects: [...objects.values()], paths: savePaths(paths), behaviors: serializeBehaviors() },
-      validationTracks: structuredClone(tracks), terrainAsset, meshMetadata, meshBounds, textureMetadata,
+      validationTracks: structuredClone(tracks), sounds, terrainAsset, meshMetadata, meshBounds, textureMetadata,
       async save(data) { saved = data; },
       publish: apply ? collector.publish : () => {},
       queryViewer(operation, params, signal) {
@@ -1428,6 +1463,7 @@ export function createSceneState(limits, {
         if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
       }
       yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
+        ...(sounds.size ? { sounds: [...sounds.keys()] } : {}),
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size || paths.size ? animationPayload([...tracks.values()],

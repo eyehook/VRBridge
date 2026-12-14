@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { createParentFrame } from './parenting.js';
 import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
 import { createPressableRuntime } from './pressable.js';
+import { createSoundRuntime } from './sound.js';
 import { createBehaviorRuntime } from './behavior.js';
 import { completedBetween, playbackAt, controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
@@ -21,7 +22,7 @@ import { primitive } from './primitive.js';
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 const errorReason = error => String(error?.message ?? error).slice(0, 512);
 
-export function createSceneRenderer(scene, referenceFrames = new Map(), { ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion, surfaces, setLocomotion } = {}) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { createAudioContext, ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion, surfaces, setLocomotion } = {}) {
   const managed = new Map();
   const errors = new Map();
   const unavailableScatter = new Map();
@@ -52,6 +53,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
   const localOffset = new THREE.Vector3();
   const zeroPivot = [0, 0, 0];
   const ridePaths = new Map();
+  const sound = createSoundRuntime(resolveBehaviorAnchor, createAudioContext);
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
@@ -141,6 +143,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
 
   function applyAction(action, batchTime = performance.now()) {
     const { type, target, value, time } = action;
+    if (type.startsWith('sound.')) return sound.execute(action);
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
       if (type === 'player.attach') {
@@ -299,6 +302,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     if (behavior.evaluate(controllerEvents, true, pressables,
       id => !controls.owns(id) && completedBetween(animations.get(id), previous, now))) tickSceneOnly(frameTime);
     pressables.finishFrame();
+    sound.tick();
     for (const [id, entry] of emitters) {
       evaluateEntry(id, now);
       const status = entry.trackingStatus;
@@ -684,7 +688,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         objects.push({ id, status: terrainId ? 'unavailable' : issue?.status ?? 'loaded', resources });
       }
     }
+    const assets = sound.assets();
     return {
+      ...(sceneLoaded && assets.length ? { sounds: assets.map(({ soundId, ...row }) => ({ kind: 'sound', assetId: soundId, ...row })) } : {}),
       source: 'viewer', available: sceneLoaded, objects, environment: sceneLoaded ? [...environment.values()] : [],
       ...(!sceneLoaded ? { reason: syncFailure ?? 'The viewer has not applied a scene snapshot.' } : {}),
     };
@@ -730,11 +736,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         if (message.added) ridePaths.set(message.added.id, message.added);
         if (message.deleted) ridePaths.delete(message.deleted);
         break;
+      case 'scene.sounds':
+        await sound.sync(message.sounds, signal);
+        break;
       case 'scene.snapshot': {
+        const freshSession = message.particleSession !== particleSession;
+        if (freshSession) sound.reset();
+        await sound.sync(message.sounds ?? [], signal);
+        signal?.throwIfAborted();
         ridePaths.clear();
         for (const [id, path] of Object.entries(message.paths ?? {})) ridePaths.set(id, { path });
         setLocomotion?.(message.locomotion);
-        const freshSession = message.particleSession !== particleSession;
         particleSession = message.particleSession;
         interruptParticles();
         if (freshSession) {
@@ -763,6 +775,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
             visibility.delete(id);
             emission.delete(id);
             authoredParticlePlayback.delete(id);
+            sound.removeAnchor(id);
             remove(id);
           }
         }
@@ -827,6 +840,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
           visibility.delete(id);
           emission.delete(id);
           authoredParticlePlayback.delete(id);
+          sound.removeAnchor(id);
           remove(id);
           for (const track of byTarget.get(id) ?? noTracks) forgetAnimation(track.id);
           byTarget.delete(id);
@@ -893,11 +907,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         visibility.delete(message.id);
         emission.delete(message.id);
         authoredParticlePlayback.delete(message.id);
+        sound.removeAnchor(message.id);
         remove(message.id);
         for (const track of byTarget.get(message.id) ?? noTracks) forgetAnimation(track.id);
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        sound.reset();
         ridePaths.clear();
         unavailableScatter.clear();
         playerMotion?.stop();
@@ -929,11 +945,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       sceneLoaded = true;
       syncFailure = undefined;
     }
-    return errors.size + [...unavailableScatter.keys()].filter(id => !errors.has(id)).length +
+    return sound.failureCount + errors.size + [...unavailableScatter.keys()].filter(id => !errors.has(id)).length +
       [...environment.values()].filter(({ status }) => status === 'fallback').length;
   }
   return Object.assign(render, {
-    tick, interruptParticles,
+    tick, interruptParticles, activateAudio: sound.activate,
     sceneSyncFailed(error) {
       sceneLoaded = false;
       syncFailure = errorReason(error);
@@ -947,6 +963,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
       registry.registerDefinition(behaviorLiveOperations.inspectAttachment, inspectAttachment);
       controls.register(registry);
       behavior.register(registry);
+      registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));
     },
     controllerEvents: events => behavior.evaluate(events, false),

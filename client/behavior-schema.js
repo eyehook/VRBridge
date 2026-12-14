@@ -72,7 +72,11 @@ export function contactValue(mapping, match) {
   return low + (high - low) * ((coordinate + 1) / 2);
 }
 
+const soundFields = { soundId: id, anchor, volume: { type: 'number', minimum: 0, maximum: 1 }, channel: id };
 export const actionSchema = choices(
+  tagged('type', 'sound.play', { ...soundFields, loop: { enum: [false] } }, ['anchor', 'volume', 'channel', 'loop']),
+  tagged('type', 'sound.play', { ...soundFields, loop: { enum: [true] } }, ['anchor', 'volume']),
+  tagged('type', 'sound.stop', { channel: id }),
   ...stateActions,
   tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
@@ -233,6 +237,13 @@ const triggerStatus = object({
   lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
 }, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
 export const behaviorLiveOperations = {
+  inspectSound: operation('sound.inspect', 'Inspect viewer audio readiness, preloaded assets, active voices and the last audio error.',
+    object(), object({
+      source: { enum: ['runtime'] }, state: id, ready: boolean, activeCount: count, limit: count,
+      assets: list(object({ soundId: id, status: { enum: ['loaded', 'unavailable'] }, reason: { type: 'string' } }, ['soundId', 'status'])),
+      active: list(object({ ...soundFields, loop: boolean, muted: boolean }, ['soundId', 'volume', 'loop', 'muted'])),
+      lastError: choices({ type: 'null' }, object({ code: id, message: { type: 'string' }, soundId: id }, ['code', 'message'])),
+    }, ['source', 'state', 'ready', 'activeCount', 'limit', 'assets', 'active', 'lastError'])),
   inspectAttachment: operation('player.inspectAttachment', 'Inspect the live rider binding and optional drive track.',
     object(), object({
       source: { enum: ['runtime'] }, attached: boolean, targetId: id, animationId: id,

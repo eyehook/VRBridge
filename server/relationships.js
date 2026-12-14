@@ -47,6 +47,10 @@ export function visitBehavior(kind, d, visit) {
   anchor(source.target?.anchor, 'source.target.anchor');
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
   actions.forEach((action, i) => {
+    if (action.soundId) {
+      visit('sound', action, 'soundId', `actions[${i}].soundId`);
+      anchor(action.anchor, `actions[${i}].anchor`);
+    }
     if (action.type === 'player.attach') {
       visit('entity', action, 'targetId', `actions[${i}].targetId`);
       if (action.suspendWithPlayer) visit('animation', action.suspendWithPlayer, 'animationId',

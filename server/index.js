@@ -1,3 +1,4 @@
+import { serveSound } from './sounds.js';
 import { serveTerrain } from './terrain.js';
 import { readFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -87,6 +88,10 @@ async function handle(request, response) {
   }
   if (path.startsWith('/terrain/assets/')) {
     await serveTerrain(request, response, path.slice('/terrain/assets/'.length));
+    return;
+  }
+  if (path.startsWith('/sounds/')) {
+    await serveSound(request, response, path.slice('/sounds/'.length));
     return;
   }
   if (path.startsWith('/assets/')) {

@@ -1,3 +1,4 @@
+import { tone, silentMp3 } from '../benchmarks/sound-fixtures.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createControllerInput } from '../client/controller-input.js';
 import { gzipSync } from 'node:zlib';
@@ -350,6 +351,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
+    'sound.upload', 'sound.list', 'sound.delete',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
     'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.replace', 'trigger.get', 'trigger.list', 'trigger.delete',
@@ -357,7 +359,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'control.create', 'control.replace', 'control.get', 'control.list', 'control.delete',
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
-    'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
+    'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch', 'scene.applyBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
@@ -2033,6 +2035,39 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(notifications, [{ type: 'scene.upsert', object: created }]);
     await run('scene.clear');
   });
+  await t.test('sound catalog, dependency protection and original bytes survive restart', async () => {
+    const path = join(checkout, 'tone.wav');
+    const params = { name: 'Bell', path };
+    await writeFile(path, Buffer.from('invalid'));
+    assert.equal((await call('sound.upload', params)).error.code, 'INVALID_SOUND');
+    await writeFile(path, tone());
+    const { result: clip } = await call('sound.upload', params);
+    assert.equal(clip.duration, 1);
+    const { soundId } = clip;
+    assert.equal((await call('sound.upload', { ...params, name: 'BELL' })).error.code, 'SOUND_NAME_EXISTS');
+    await writeFile(path, silentMp3());
+    const mp3 = (await call('sound.upload', { path, name: 'Silence' })).result;
+    assert.equal(mp3.mimeType, 'audio/mpeg');
+    await rm(path);
+    const trigger = (await call('trigger.create', {
+      source: { type: 'manual' }, actions: [{ type: 'sound.play', soundId }],
+    })).result;
+    await stopBridge();
+    base = await startBridge(4096);
+    assert.deepEqual((await call('sound.list')).result, [clip, mp3]);
+    assert.equal((await call('sound.delete', { soundId })).error.code, 'SOUND_IN_USE');
+    const url = base + '/sounds/' + soundId;
+    assert.equal((await fetch(url, { headers: { Origin: 'https://example.com' } })).status, 403);
+    const response = await fetch(url);
+    assert.equal(response.headers.get('content-type'), 'audio/wav');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), tone());
+    await call('trigger.delete', { id: trigger.id });
+    assert.equal((await call('sound.delete', { soundId })).success, true);
+    assert.equal((await fetch(url)).status, 404);
+    await call('sound.delete', { soundId: mp3.soundId });
+    assert.deepEqual((await call('sound.list')).result, []);
+  });
+
   await t.test('static GLB export works offline and preserves the saved scene', async () => {
     const run = async (operation, params) => {
       const reply = await call(operation, params);

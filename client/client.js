@@ -288,6 +288,9 @@ const renderScene = createSceneRenderer(scene, parentTracking.frames, {
   setLocomotion(settings = defaultLocomotion) { locomotion = settings; },
 });
 renderScene.registerBehaviors(registry);
+for (const event of ['click', 'keydown', 'pointerdown']) {
+  window.addEventListener(event, renderScene.activateAudio, { capture: true });
+}
 renderScene.registerDiagnostics(registry);
 registry.registerDefinition(particleStatsOperation, ({ id }) => renderScene.particleStats(id));
 let trackedReference;
@@ -404,6 +407,7 @@ async function configureXR() {
     let session;
     try {
       session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
+      session.addEventListener('selectstart', renderScene.activateAudio);
       session.addEventListener('end', () => { enterVR.disabled = false; });
       await renderer.xr.setSession(session);
     } catch (error) {
