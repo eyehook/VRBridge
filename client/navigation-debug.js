@@ -1,19 +1,6 @@
 import { BufferGeometry, Float32BufferAttribute, Group, LineBasicMaterial, LineSegments } from 'three';
 import { OperationError } from './operations.js';
-import { validateGraph } from './navigation-format.js';
-import { createRouter } from './navigation-route.js';
-
-async function loadRouter(summary, { checksum, fingerprint }, signal) {
-  const response = await fetch('/navigation/assets/' + checksum, { signal });
-  if (!response.ok) throw new Error('Map download failed.');
-  const bytes = await response.arrayBuffer();
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  if (bytes.byteLength !== summary.byteLength ||
-      Array.from(hash, n => n.toString(16).padStart(2, '0')).join('') !== checksum) throw new Error('Map checksum mismatch.');
-  const graph = JSON.parse(new TextDecoder().decode(bytes));
-  validateGraph(graph, summary, fingerprint);
-  return createRouter(summary, graph);
-}
+import { createNavigationMaps } from './navigation-maps.js';
 
 function overlay({ bounds, layers, crossings, blocked }, route, resolution) {
   const group = new Group(), lines = new Map();
@@ -72,7 +59,7 @@ function overlay({ bounds, layers, crossings, blocked }, route, resolution) {
   return group;
 }
 
-export function createNavigationDebug(scene) {
+export function createNavigationDebug(scene, cache = createNavigationMaps()) {
   let maps = [], assets = [], active, request = 0;
   function release() {
     if (!active) return;
@@ -81,6 +68,7 @@ export function createNavigationDebug(scene) {
       line.geometry.dispose();
       line.material.dispose();
     }
+    cache.release(active.handle);
     active = undefined;
   }
   function sync({ navigationMaps = [], navigationAssets = [] }) {
@@ -102,25 +90,31 @@ export function createNavigationDebug(scene) {
     const summary = maps.find(m => m.mapId === mapId);
     const asset = assets.find(a => a.mapId === mapId);
     if (!summary?.fresh || !asset) throw new OperationError('NAVIGATION_UNAVAILABLE', 'Fresh map unavailable in this viewer.');
+    const handle = cache.acquire(summary, asset);
     let router;
     try {
-      router = active?.summary.mapId === mapId ? active.router : await loadRouter(summary, asset, signal);
+      router = await handle.ready;
     } catch (error) {
+      cache.release(handle);
       signal?.throwIfAborted();
       throw new OperationError('NAVIGATION_UNAVAILABLE', error.message);
     }
-    signal?.throwIfAborted();
-    if (serial !== request || !current(summary, asset)) throw new OperationError('INTERRUPTED', 'Map or overlay selection changed.');
-    const bounds = params.bounds ?? summary.bounds;
-    const result = start && router.find({ ...params, diagnostics: bounds });
-    const diagnostics = result ? result.diagnostics : router.inspect(bounds);
-    if (result) delete result.diagnostics;
-    const group = overlay(diagnostics, result, summary.resolution);
-    release();
-    scene.add(group);
-    active = { router, group, summary, asset };
-    return { enabled: true, mapId, generation: summary.generation, layerCount: diagnostics.layers.length,
-      rejectedCount: diagnostics.crossings.filter(c => !c.allowed).length, ...(result && { route: result }) };
+    try {
+      signal?.throwIfAborted();
+      if (serial !== request || !current(summary, asset)) throw new OperationError('INTERRUPTED', 'Map or overlay selection changed.');
+      const bounds = params.bounds ?? summary.bounds;
+      const result = start && router.find({ ...params, diagnostics: bounds });
+      const diagnostics = result ? result.diagnostics : router.inspect(bounds);
+      if (result) delete result.diagnostics;
+      const group = overlay(diagnostics, result, summary.resolution);
+      release();
+      scene.add(group);
+      active = { handle, group, summary, asset };
+      return { enabled: true, mapId, generation: summary.generation, layerCount: diagnostics.layers.length,
+        rejectedCount: diagnostics.crossings.filter(c => !c.allowed).length, ...(result && { route: result }) };
+    } finally {
+      if (serial !== request || active?.handle !== handle || !current(summary, asset)) cache.release(handle);
+    }
   }
   return { sync, debug };
 }

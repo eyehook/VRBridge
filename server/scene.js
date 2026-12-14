@@ -1,3 +1,4 @@
+import { navigationReferences, protectReferences, validateBindings, validateNavigationAction } from './navigation-bindings.js';
 import { createRouter } from '../client/navigation-route.js';
 import { verifyPayload } from './navigation-storage.js';
 import { navigationOperations } from '../client/navigation-schema.js';
@@ -128,6 +129,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     if (type === 'player.attach') return objects.has(action.targetId) &&
       (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
+    if (type.startsWith('navigation.')) return true;
     if (type.startsWith('motion.')) return motion.has(target);
     if (type.startsWith('animation.')) return tracks.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
@@ -219,6 +221,7 @@ export function createSceneState(limits, {
       }
     }
   }
+  validateBindings(objects, tracks, behaviors, navigationMaps);
   const serializeBehaviors = (definitions = behaviors) => Object.fromEntries(
     behaviorKinds.map(kind => [kind, [...definitions[kind].values()]]));
   const particleSession = randomUUID();
@@ -531,6 +534,10 @@ export function createSceneState(limits, {
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
       : hasDeletion && !options.behaviors ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
+    if (!cleared && nextObjects.size < objects.size) {
+      protectReferences(behaviors, new Set([...objects.keys()].filter(id => !nextObjects.has(id))), 'entity');
+    }
+    validateBindings(nextObjects, nextTracks, nextBehaviors, options.navigationMaps ?? navigationMaps, { objects, behaviors });
     // Reparenting, scale edits and control bindings can invalidate existing seats.
     for (const { definition } of nextBehaviors.trigger.values()) {
       for (const action of leaves(definition.actions)) {
@@ -657,6 +664,7 @@ export function createSceneState(limits, {
     registry.registerDefinition(navigationOperations.get, ({ mapId }) => findMap(mapId).summary);
     mutate(navigationOperations.delete, async ({ mapId }, signal) => {
       const row = findMap(mapId);
+      protectReferences(behaviors, new Set([mapId]), 'navigationMap');
       const maps = navigationMaps.filter(item => item !== row);
       await commit(objects, nextId, null, signal, { navigationMaps: maps });
       return { mapId };
@@ -803,6 +811,10 @@ export function createSceneState(limits, {
         if (action.anchor?.kind === 'entity') lookup(action.anchor.id, entities);
         continue;
       }
+      if (action.type.startsWith('navigation.')) {
+        validateNavigationAction(action, definitions, entities);
+        continue;
+      }
       if (usesMatchedTarget(action)) continue;
       if (action.type === 'player.attach') checkSeat(action, entities, availableTracks, definitions);
       else if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
@@ -940,6 +952,12 @@ export function createSceneState(limits, {
       return row;
     }
     async function write(id, definition, signal) {
+      if (kind === 'navigation') {
+        if (definition) {
+          findMap(definition.mapId);
+          definition = { faceRoute: false, autoStart: false, pivotOffset: [0, 0, 0], ...definition };
+        } else protectReferences(behaviors, new Set([id]), 'navigation');
+      }
       if (definition && kind === 'trigger') {
         validateFlow(definition.actions, definition.condition, triggerAction, key => initialStateValue(behaviors.state, key), definition.source);
         definition = { ...definition, actions: definition.actions.map(resolveSeat) };
@@ -953,7 +971,7 @@ export function createSceneState(limits, {
           }
         }
       }
-      const row = { id, definition };
+      const row = { id, definition, ...(kind === 'navigation' && { revision: randomUUID() }) };
       const next = new Map(behaviors[kind]);
       if (definition) next.set(id, row);
       else next.delete(id);
@@ -980,12 +998,19 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
+      if (!queryViewer && definition === behaviorLiveOperations.inspectNavigation) {
+        throw new OperationError('DISCONNECTED', 'Connect a viewer to inspect group navigation.');
+      }
       const single = definition === behaviorLiveOperations.execute;
       if (single || definition === behaviorLiveOperations.batch) {
         const actions = single ? [params] : params.actions;
         validateFlow(actions, undefined, actionSchema, key => initialStateValue(behaviors.state, key));
         const resolved = actions.map(resolveSeat);
         for (const action of leaves(resolved)) {
+          if (action.type.startsWith('navigation.')) {
+            const binding = validateNavigationAction(action, behaviors, objects);
+            if (action.type === 'navigation.goTo') freshMap(binding.mapId);
+          }
           if (action.type !== 'entity.setVisible') continue;
           const map = navigationMaps.find(row => row.summary.fresh && row.inputs.support.includes(action.target));
           if (map) throw new OperationError('NAVIGATION_CONFLICT',
@@ -1401,6 +1426,8 @@ export function createSceneState(limits, {
     }));
     return {
       source: 'savedScene', ...(navigationMaps.length ? { navigationMaps: summaries() } : {}), objectCount: objects.size, entities,
+      ...(behaviors.navigation.size && { navigation: links('navigation', ({ groupId, mapId, destination }) =>
+        ({ groupId, mapId, destination })) }),
       motions: links('motion', ({ target }) => ({ target })),
       volumes: links('volume', ({ anchor, querySets }) => ({ anchor, ...(querySets?.length ? { querySets } : {}) })),
       pressables: links('pressable', ({ target }) => ({ target })),
@@ -1447,7 +1474,12 @@ export function createSceneState(limits, {
     }
     const nextTracks = new Map([...tracks].filter(([, track]) => next.has(track.targetId)));
     const retained = removeOrphanedBehaviors(behaviors, next, nextTracks);
-    if (preview) return { id, revision, report: deletionReport(deleted, behaviors, retained, tracks, nextTracks) };
+    if (preview) {
+      const report = deletionReport(deleted, behaviors, retained, tracks, nextTracks);
+      const blockedBy = navigationReferences(behaviors, new Set(deleted));
+      if (blockedBy.length) report.blockedBy = blockedBy;
+      return { id, revision, report };
+    }
     const change = type === 'group' ? { type: 'scene.hierarchy', objects: [], deleted } : { type: 'scene.delete', id };
     await commit(next, nextId, change, signal, { collections: nextCollections, tracks: nextTracks, behaviors: retained });
     return { id, deleted: true };

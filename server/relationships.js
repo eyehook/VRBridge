@@ -23,6 +23,11 @@ export function visitBehavior(kind, d, visit) {
   const anchor = (value, path) => {
     if (value?.kind === 'entity') visit('entity', value, 'id', path + '.id');
   };
+  if (kind === 'navigation') {
+    visit('entity', d, 'groupId', 'groupId');
+    visit('navigationMap', d, 'mapId', 'mapId');
+    anchor(d.destination, 'destination');
+  }
   if (kind === 'volume') anchor(d.anchor, 'anchor');
   if (kind === 'motion' || kind === 'pressable') visit('entity', d, 'target', 'target');
   if (kind === 'control') {
@@ -57,6 +62,7 @@ export function visitBehavior(kind, d, visit) {
         if (action.else) walk(action.else, path + '.else');
         return;
       }
+      if (action.type === 'navigation.goTo') anchor(action.destination, path + '.destination');
       if (action.soundId) {
         visit('sound', action, 'soundId', `${path}.soundId`);
         anchor(action.anchor, `${path}.anchor`);

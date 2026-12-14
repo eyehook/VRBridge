@@ -360,7 +360,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'control.create', 'control.replace', 'control.get', 'control.list', 'control.delete',
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
-    'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
+    'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
+    'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch', 'scene.applyBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
@@ -1083,10 +1084,20 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(baked.success, true, JSON.stringify(baked.error));
     assert.equal(baked.result.layerCount, 9);
     assert.equal(baked.result.regionCount, 1);
+    const rover = (await call('group.create', { label: 'Terrain rover', position: [10.25,0.75,20.25] })).result;
+    const trip = await call('navigation.create', { groupId: rover.id, mapId: baked.result.mapId,
+      speed: 0.5, arrivalRadius: 0.01, destination: [10.75,2.25,20.75], autoStart: true });
+    assert.equal(trip.success, true, JSON.stringify(trip.error));
     await stopBridge();
     base = await startBridge(4096);
     assert.deepEqual((await call('environment.get')).result.terrain, terrain);
     assert.deepEqual((await call('navigation.listMaps')).result, [baked.result]);
+    assert.deepEqual((await call('navigation.list')).result, [trip.result]);
+    const bindingKey = { id: trip.result.id };
+    assert.equal((await call('navigation.inspect', bindingKey)).error.code, 'DISCONNECTED');
+    assert.equal((await call('navigation.deleteMap', { mapId: baked.result.mapId })).error.code, 'NAVIGATION_CONFLICT');
+    assert.deepEqual((await call('navigation.delete', bindingKey)).result, bindingKey);
+    await call('group.delete', { id: rover.id });
     const query = { mapId: baked.result.mapId, start: [10.25,0.75,20.25], destination: [10.75,2.25,20.75] };
     const route = await call('navigation.findPath', query);
     assert.equal(route.result?.found, true, JSON.stringify(route));

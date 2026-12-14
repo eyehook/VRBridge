@@ -1,8 +1,8 @@
 # Proposed navigation API
 
-December 14, 2026 · VRBridge 0.2.105 · Maps, routing and debug overlays implemented
+December 14, 2026 · VRBridge 0.2.106 · Offline group movement implemented
 
-See [implementation milestones](PATHMILESTONE.md) for sequencing and acceptance tests. The [map operations](API.md#navigation-maps) ship in 0.2.104. Version 0.2.105 adds [route queries](API.md#navigation-route-queries) and [debug overlays](API.md#navigation-diagnostics-and-overlay). Bindings and movement remain proposals.
+See [implementation milestones](PATHMILESTONE.md) for sequencing and acceptance tests. The [map operations](API.md#navigation-maps) ship in 0.2.104. Version 0.2.105 adds [route queries](API.md#navigation-route-queries) and [debug overlays](API.md#navigation-diagnostics-and-overlay). Version 0.2.106 adds [bindings and offline group movement](API.md#group-navigation). Live blockers and transition triggers remain proposals.
 
 A managed group can move toward a destination at an authored speed. The viewer finds a traversable route and follows it locally. Existing path animations remain the tool for authored routes and timing, such as a banked coaster circuit.
 

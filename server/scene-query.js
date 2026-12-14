@@ -16,7 +16,7 @@ function participants(state, kind) {
   for (const id of pending) {
     for (const target of byOwner.get(id) ?? []) {
       if (target.kind === 'entity') selected.add(target.id);
-      else if (['volume', 'motion', 'pressable', 'animation'].includes(target.kind)) pending.add(target.id);
+      else if (['volume', 'motion', 'pressable', 'animation', 'navigation'].includes(target.kind)) pending.add(target.id);
     }
   }
   return selected;

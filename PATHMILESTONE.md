@@ -1,6 +1,6 @@
 # Group navigation implementation milestones
 
-December 14, 2026 · Milestones 1–3 complete · VRBridge 0.2.105
+December 14, 2026 · Milestones 1–4 complete · VRBridge 0.2.106
 
 [PATHAPI.md](PATHAPI.md) defines the proposed public contract. See the [map API](API.md#navigation-maps) for available operations. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
 
@@ -89,6 +89,20 @@ Version 0.2.104 maps require explicit replacement to supply connector geometry. 
 - Preserve progress through unrelated syncs. On binding replacement reset from the authored pose and expose the reset reason. On map invalidation cancel work and hold position.
 
 **Exit test** — Run the courtyard example offline at 60, 72 and 90 Hz. Compare positions at equal simulated times within 1 mm on a straight route. Test pivot offset, yaw, arrival on the first frame, stop during planning, mid-route retarget, stale results, reconnect and fresh load. Confirm saved transforms remain unchanged.
+
+### Milestone 4 verification
+
+See [group navigation](API.md#group-navigation) and the [movement tests](test/navigation-motion.test.js). Run `node benchmarks/navigation-geometry.js` for the headless Chrome comparison. With fetches disabled after loading, three viewers followed a 4 m route at 0.8 m/s with a 0.2 m arrival radius. At equal simulated times the 60, 72 and 90 Hz runs stayed within 0.001 mm of expected positions and held at 3.8 m. The Node suite checks yaw-local offset, child animation, first-frame arrival, cancellation, retargeting, reconnect, replacement, stale maps, spatial timing and unchanged saved poses.
+
+Run `node benchmarks/navigation-motion.js` for the host benchmark. One Apple M2 run with Node v24.24.0 used eight empty groups, a 20 × 20 m courtyard at 0.25 m resolution, 16 m straight routes, 0.8 m/s speed and 900 simulated 90 Hz frames after the first tick. Bindings shared one map download. Times measure scene ticks in milliseconds, excluding map loading and graphics submission.
+
+| Moving groups | First tick | Subsequent p95 | Subsequent worst |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.333 | 0.0039 | 0.033 |
+| 1 | 1.238 | 0.0080 | 0.223 |
+| 8 | 1.799 | 0.0112 | 1.021 |
+
+Planning uses the shared solver with up to eight request slices per frame. A search slice yields after 64 expansions or 512 edge visits. These are work limits, not wall-clock guarantees. Quest frame time, input latency, missed frames and memory measurements remain open.
 
 ## 5. Handle blockers and expose transitions
 

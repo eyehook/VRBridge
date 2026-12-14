@@ -1,3 +1,5 @@
+import { createNavigationMotion } from './navigation-motion.js';
+import { createNavigationMaps } from './navigation-maps.js';
 import { createNavigationDebug } from './navigation-debug.js';
 import { navigationOperations } from './navigation-schema.js';
 import { createControls } from './control.js';
@@ -46,7 +48,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let sampleTime = 0;
 
   const visibility = new Map();
-  const navigation = createNavigationDebug(scene);
+  const mapCache = createNavigationMaps();
+  const navigation = createNavigationDebug(scene, mapCache);
+  const travel = createNavigationMotion(mapCache, id => managed.get(id)?.data, resolveBehaviorAnchor);
+  let mapSnapshot = {}, bindings = [], navigationChanged = false;
+  function syncNavigation({ navigationMaps, navigationAssets }) {
+    mapSnapshot = { navigationMaps, navigationAssets };
+    navigation.sync(mapSnapshot);
+    navigationChanged = true;
+  }
   const bakedSupport = new Set();
   function syncBakedSupport(ids = []) {
     bakedSupport.clear();
@@ -75,6 +85,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let lastCompletionTime;
 
   function syncBehaviors(definitions, reset, edited) {
+    bindings = definitions?.navigation ?? [];
+    navigationChanged = true;
     for (const id of [...pressables.targets(), ...behavior.motions.keys()]) {
       const entry = managed.get(id);
       if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
@@ -156,6 +168,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
 
   function applyAction(action, batchTime = performance.now()) {
     const { type, target, value, time } = action;
+    if (type.startsWith('navigation.')) return travel.execute(action);
     if (type.startsWith('sound.')) return sound.execute(action);
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
@@ -206,6 +219,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   function applyTransform(mesh, data, tracks, now, parentWorld) {
     evaluator.evaluate(data, tracks, now, parentWorld);
     controls.sample(tracks, evaluator);
+    if (data.type === 'group') travel.apply(data.id, evaluator);
     mesh.position.copy(evaluator.geometryPosition(data.pivot));
     mesh.quaternion.copy(evaluator.rotation);
     mesh.scale.copy(evaluator.scale);
@@ -254,7 +268,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (worldPaths.has(id) || motion) parentNode?.updateWorldMatrix(true, false);
     const tracks = byTarget.get(id);
     const pressable = pressables.get(id);
-    if (tracks || pressable || motion) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
+    if (tracks || pressable || motion || travel.owns(id)) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
     if (motion) {
       localOffset.copy(motion.offset);
       if (parentNode) localOffset.applyMatrix3(inverseParent.setFromMatrix4(parentNode.matrixWorld).invert());
@@ -286,6 +300,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         if (seat) playerMotion.sampleSeat(resolveBehaviorAnchor({ kind: 'entity', id: seat.targetId }));
       }
     }
+    for (const id of travel.targets()) evaluateEntry(id, now);
     for (const id of behavior.motions.keys()) evaluateEntry(id, now);
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
@@ -309,6 +324,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     interactionFrame.suspension = suspension;
     interactionFrame.thumbsticks = suspension ? undefined : thumbsticks;
     lastInteractionTime = frameTime;
+    travel.advance(interactionFrame.dt);
     pressableFrame = interactionFrame;
     const now = tickSceneOnly(frameTime);
     pressableFrame = undefined;
@@ -752,7 +768,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         await transaction(message, signal);
         break;
       case 'scene.navigationMaps':
-        navigation.sync(message);
+        syncNavigation(message);
         syncBakedSupport(message.bakedSupport);
         break;
       case 'scene.path':
@@ -823,7 +839,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           if (authoredParticlePlayback.get(object.id) !== signature) entry.particles.playback(authored, freshSession);
           authoredParticlePlayback.set(object.id, signature);
         }
-        navigation.sync(message);
+        syncNavigation(message);
         syncBakedSupport(message.bakedSupport);
         syncBehaviors(message.behaviors, freshSession);
         floorVisible = message.floorVisible ?? true;
@@ -938,7 +954,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
-        navigation.sync({});
+        syncNavigation({});
         bakedSupport.clear();
         sound.reset();
         ridePaths.clear();
@@ -957,6 +973,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         break;
     }
     if (staging) return;
+    // A transaction may deliver bindings, maps and newly cloned groups in
+    // any order. Reconcile only once the complete scene edit is installed.
+    if (navigationChanged) {
+      navigationChanged = false;
+      const prior = [...travel.targets()];
+      await travel.sync(bindings, mapSnapshot);
+      for (const id of prior) {
+        const entry = managed.get(id);
+        if (entry && !travel.owns(id)) applyTransform(entry.mesh, entry.data, noTracks, 0);
+      }
+    }
     const seat = playerMotion?.attachment;
     if (seat) {
       try {
@@ -988,6 +1015,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(inspectTransformOperation, inspectTransform);
     },
     registerBehaviors(registry) {
+      registry.registerDefinition(behaviorLiveOperations.inspectNavigation, travel.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAttachment, inspectAttachment);
       controls.register(registry);
       behavior.register(registry);

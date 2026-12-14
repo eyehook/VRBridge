@@ -16,10 +16,11 @@ function capacity(used, limit, kind) {
 function copyBehaviors(original, ids, externalReferences) {
   const selected = [];
   // Select owners before remapping so forward trigger links and cycles survive.
-  for (const kind of ['volume', 'motion', 'pressable', 'control', 'trigger']) {
+  for (const kind of ['volume', 'motion', 'pressable', 'control', 'navigation', 'trigger']) {
     for (const { id, definition } of original[kind].values()) {
       let owned = false;
       visitBehavior(kind, definition, (type, obj, key, field) => {
+        if (kind === 'navigation' && field !== 'groupId') return;
         if (type === 'state' || type === 'trigger') return;
         if (ids.has(obj[key]) && (kind !== 'trigger' || field.startsWith('source.') ||
             definition.source.type === 'manual')) owned = true;
@@ -34,7 +35,7 @@ function copyBehaviors(original, ids, externalReferences) {
   for (const { id, kind, definition } of selected) {
     const copy = structuredClone(definition);
     visitBehavior(kind, copy, (type, obj, key, field) => {
-      if (type === 'sound') return; // Clones share catalog assets.
+      if (type === 'sound' || type === 'navigationMap') return; // Clones share catalog assets.
       const value = obj[key];
       if (type !== 'state' && ids.has(value)) obj[key] = ids.get(value);
       else {

@@ -83,7 +83,7 @@ export function createRouter(summary, graph) {
 
   // Choose each endpoint before exploring the graph. Reachability never
   // influences this choice. The destination connector runs in reverse.
-  function resolve(request, snap, destination) {
+  function* resolve(request, snap, destination) {
     if (!inside(request, bounds)) return { reason: 'outsideBounds' };
     const [x, y, z] = request;
     const heights = test.heights(x, z).filter(h => Math.abs(h - y) <= snap + 1e-7 &&
@@ -95,10 +95,13 @@ export function createRouter(summary, graph) {
     if (!test.valid(foot) || (Math.abs(foot.y - y) > 1e-6 && geometry.horizontalBlocker(low, low,
       { radius: summary.profile.radius, height: Math.abs(foot.y - y) }))) return { reason: 'insufficientClearance' };
     const candidates = [];
+    let scans = 0;
     const [left, right] = range(0, x - snap, x + snap);
     const [top, bottom] = range(2, z - snap, z + snap);
     for (let j = top; j <= bottom; j++) for (let i = left; i <= right; i++) {
+      if (++scans % 512 === 0) yield;
       for (const id of columns[j * width + i] ?? []) {
+        if (++scans % 512 === 0) yield;
         const p = points[id], d = distance(request, p);
         if (d > snap + 1e-7) continue;
         candidates.push({ id, d, p });
@@ -108,6 +111,7 @@ export function createRouter(summary, graph) {
     candidates.sort((a, b) => a.d - b.d || a.p[0] - b.p[0] || a.p[2] - b.p[2] || a.p[1] - b.p[1]);
     let attempts = 0;
     for (const { id, p } of candidates) {
+      if (attempts && attempts % 4 === 0) yield;
       budget('connectors', ++attempts);
       const node = new Vector3().fromArray(p);
       if (x === p[0] && z === p[2] && Math.abs(node.y - foot.y) > 1e-6) continue;
@@ -118,7 +122,7 @@ export function createRouter(summary, graph) {
     return { reason: candidates.length ? 'insufficientClearance' : 'noSupport' };
   }
 
-  function search(start, goal) {
+  function* search(start, goal) {
     const open = frontier(), cost = new Float64Array(layers.length).fill(Infinity);
     const previous = new Array(layers.length);
     let expanded = 0, scanned = 0, segments = 0;
@@ -127,24 +131,27 @@ export function createRouter(summary, graph) {
     for (let item; (item = open.pop());) {
       const { id, g } = item;
       if (cost[id] !== g) continue;
+      if (expanded && expanded % 64 === 0) yield;
       budget('expansions', ++expanded);
       if (id === goal) {
         const steps = [];
         for (let i = goal; i !== start;) {
           const { parent, edge } = previous[i];
           steps.push(points[i]);
+          budget('waypoints', steps.length + edge.length - 1);
           for (let j = edge.length - 1; j > 0; j--) steps.push(edge[j]);
-          budget('waypoints', steps.length);
           i = parent;
         }
         return steps.reverse();
       }
       for (const edge of layers[id][3]) {
+        if (scanned && scanned % 512 === 0) yield;
         budget('edges', ++scanned);
         budget('segments', segments += edge.length);
         const next = edge[0];
         let tentative = g, p = points[id];
         for (let j = 1; j < edge.length; j++) {
+          if (j % 512 === 0) yield;
           tentative += distance(p, edge[j]);
           p = edge[j];
         }
@@ -208,8 +215,9 @@ export function createRouter(summary, graph) {
     return { bounds: region, layers: samples, crossings: links, blocked };
   }
 
-  function find({ start, destination, snapDistance = resolution, diagnostics }) {
-    const a = resolve(start, snapDistance, false), b = resolve(destination, snapDistance, true);
+  function* plan({ start, destination, snapDistance = resolution, diagnostics }) {
+    const a = yield* resolve(start, snapDistance, false);
+    const b = yield* resolve(destination, snapDistance, true);
     const result = { mapId, generation, start, destination, found: false };
     if (!a.reason) result.resolvedStart = points[a.id];
     if (!b.reason) result.resolvedDestination = points[b.id];
@@ -218,7 +226,7 @@ export function createRouter(summary, graph) {
     if (distance(a.connector[0], b.connector.at(-1)) === 0 && a.id === b.id) {
       return { ...result, found: true, waypoints: [a.connector[0]], length: 0 };
     }
-    const steps = search(a.id, b.id);
+    const steps = yield* search(a.id, b.id);
     if (!steps) return { ...result, reason: 'noRoute' };
     const waypoints = [];
     let length = 0;
@@ -231,5 +239,12 @@ export function createRouter(summary, graph) {
     }
     return { ...result, found: true, waypoints, length };
   }
-  return { find, inspect };
+  // Server queries and debug requests drain the same iterator synchronously.
+  function find(params) {
+    const task = plan(params);
+    let result;
+    do { result = task.next(); } while (!result.done);
+    return result.value;
+  }
+  return { find, inspect, plan };
 }

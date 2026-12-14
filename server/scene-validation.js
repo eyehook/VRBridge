@@ -31,10 +31,10 @@ export const applyBatchOperation = {
 const idCreators = new Set([
   'scene.clone', 'material.create', 'scene.create', 'group.create', 'instances.create',
   'path.create', 'animation.create', 'volume.create', 'trigger.create', 'pressable.create', 'control.create',
-  'motion.create', 'timer.create',
+  'motion.create', 'timer.create', 'navigation.create',
 ]);
 const authoringOperations = new Set([
-  ...idCreators,
+  ...idCreators, 'navigation.replace', 'navigation.delete',
   'material.update', 'material.delete', 'scene.update', 'scene.delete', 'scene.clear', 'scene.setLocomotion',
   'environment.update', 'environment.reset',
   'group.ungroup', 'group.delete', 'parent.set',

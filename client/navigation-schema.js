@@ -55,3 +55,20 @@ export const navigationOperations = {
     response: { type: 'array', items: navigationSummary } },
   delete: { name: 'navigation.deleteMap', description: 'Delete an unreferenced navigation map.', parameters: byId, response: byId },
 };
+
+export const navigationDestination = { oneOf: [point, required({ kind: { enum: ['entity'] }, id: text })] };
+export const navigationBinding = object({
+  name: text, groupId: text, mapId: text, destination: navigationDestination, speed: positive,
+  pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, arrivalRadius: distance,
+}, ['groupId', 'mapId', 'destination', 'speed', 'arrivalRadius']);
+export const navigationInspect = {
+  name: 'navigation.inspect', description: 'Inspect viewer-local navigation progress and failures. Request includeWaypoints for the current route.',
+  parameters: object({ id: text, includeWaypoints: flag }, ['id']),
+  response: object({
+    source: { enum: ['runtime'] }, id: text, groupId: text, mapId: text, generation: count, requestId: count,
+    status: { enum: ['idle', 'planning', 'moving', 'arrived', 'unreachable', 'blocked'] },
+    destination: navigationDestination, sampledDestination: point, resolvedStart: point, resolvedDestination: point,
+    foot: point, pivot: point, traveled: distance, remaining: distance, waypoints: list(point),
+    reason: text, resetReason: text, lastTerminal: required({ requestId: count, event: text, position: point }),
+  }, ['source', 'id', 'groupId', 'mapId', 'generation', 'requestId', 'status', 'destination', 'foot', 'pivot', 'traveled', 'remaining']),
+};

@@ -147,7 +147,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover scene edits (including cloning), material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control and timer changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover scene edits (including cloning), material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
@@ -359,7 +359,7 @@ Use `input.getMode` without parameters to read the controller mode. Use `input.s
 
 ## Navigation maps
 
-Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. Use [route queries](#navigation-route-queries) to test connectivity and [viewer diagnostics](#navigation-diagnostics-and-overlay) to inspect the result. Group travel is planned in [PATHMILESTONE.md](PATHMILESTONE.md).
+Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. Use [route queries](#navigation-route-queries) to test connectivity and [viewer diagnostics](#navigation-diagnostics-and-overlay) to inspect the result. Use [group navigation](#group-navigation) to follow routes offline.
 
 ```json
 {
@@ -441,7 +441,71 @@ For a temporary viewer overlay, send the following request. Omit both endpoints 
 
 Green crosses indicate reachable layers and gray crosses indicate other layers. Red crosses show rejected samples. Short red marks point from a layer toward a rejected neighbor. Blue-gray lines show permitted travel. The route is yellow, connectors and snapped anchors are cyan, and requested endpoints are white. The viewer returns `layerCount`, `rejectedCount` for directed crossings, map ID and generation, and the local `route` result when endpoints were supplied.
 
-A connected viewer is required to issue debug commands. The viewer downloads and verifies the selected generation on demand. The displayed overlay and loaded solver can operate locally after disconnect. Send `{"operation":"navigation.debug","params":{"enabled":false}}` to release the overlay and its map. Replacement, invalidation, deletion or clearing the scene also removes it. Debug selections and query results are temporary.
+A connected viewer is required to issue debug commands. The viewer downloads and verifies the selected generation on demand. The displayed overlay and loaded solver can operate locally after disconnect. Send `{"operation":"navigation.debug","params":{"enabled":false}}` to release the overlay. The map remains loaded while bindings use it. Replacement, invalidation, deletion or clearing the scene also removes it. Debug selections and query results are temporary.
+
+### Group navigation
+
+Use `navigation.create` to bind an upright root group to a saved map. A loaded viewer plans and moves locally, including after disconnection. To try the courtyard map above, place the group pivot at `[0,0.4,0]` and substitute the returned group and map IDs.
+
+```json
+{
+  "operation": "navigation.create",
+  "params": {
+    "groupId": "<group ID>",
+    "mapId": "<map ID>",
+    "destination": [4, 0, 0],
+    "speed": 0.8,
+    "arrivalRadius": 0.2,
+    "pivotOffset": [0, 0.4, 0],
+    "faceRoute": true,
+    "autoStart": true
+  }
+}
+```
+
+Supply `groupId`, `mapId`, a destination, positive speed in meters per second and a nonnegative arrival radius in meters. Use a world XYZ foot position or `{"kind":"entity","id":"<entity ID>"}`. The viewer samples the entity's evaluated world pivot once per request. Choose an accessible ground-level marker. Optional `snapDistance` follows the [route query rules](#navigation-route-queries).
+
+The default `pivotOffset` is zero. It runs from foot to group pivot along the group's yaw-local axes, in world meters regardless of group scale. With `faceRoute:true`, local −Z faces horizontal travel. Vertical segments retain the last yaw. Both `faceRoute` and `autoStart` default to false.
+
+| Operation | Saved behavior |
+| --- | --- |
+| `navigation.create` | Return the binding's `id`, `definition` and revision. Use the binding ID for actions and inspection. |
+| `navigation.get`, `navigation.list` | Send `{"id":"<binding ID>"}` or `{}` respectively. List order is creation order. |
+| `navigation.replace` | Send `{id, definition}` with complete settings. Even an identical replacement resets the viewer to the authored pose and applies the startup policy again. |
+| `navigation.delete` | Send `{id}` to remove an unreferenced binding and restore the authored group pose. |
+
+Use one binding per upright root. While bound, even when idle, remove the binding before changing the root position, rotation, pivot or parent, or adding transform animation, motion or a pressable to the root. Controls that drive transform tracks conflict as well. Child animations remain available. Moving support is unsupported. A collidable descendant can change a map's blocker classification when bound. If that makes the map stale, rebake it before requesting travel.
+
+Use `scene.dependencies` with `kind:"navigation"` and the binding ID for map, group, destination and action references. `scene.summary` lists saved bindings under `navigation`. `scene.delete` previews report protected references in `report.blockedBy`. Edit or remove those dependents first, including references in either branch of a conditional. A clone with `behaviors:"internal"` copies an owned binding, shares its map and remaps internal entity destinations. It starts from the copied authored pose. Point destinations remain absolute. `scene.clear` removes maps and bindings.
+
+### Navigation actions and inspection
+
+Use these temporary actions in triggers or through `action.execute`. The first starts a new request from the current foot position and supersedes any pending request. The second cancels planning or travel and holds the current pose. Cancellation emits no terminal event.
+
+```json
+{"operation":"action.execute","params":{"type":"navigation.goTo","target":"<binding ID>","destination":[2,0,-3]}}
+```
+
+```json
+{"operation":"action.execute","params":{"type":"navigation.stop","target":"<binding ID>"}}
+```
+
+Acceptance acknowledges the request. Check its progress separately.
+
+```json
+{"operation":"navigation.inspect","params":{"id":"<binding ID>","includeWaypoints":true}}
+```
+
+Inspection returns viewer-local `status`, `requestId`, map `generation`, `destination`, world `foot` and `pivot`, and `traveled` and `remaining` in meters. Check `sampledDestination`, `resolvedStart`, `resolvedDestination`, `reason`, `resetReason` and `lastTerminal` when present. Waypoints require explicit opt-in. Request IDs are scoped to one binding in the viewer. Without a viewer inspection returns `DISCONNECTED`.
+
+Planning runs in slices across frames. Travel advances once per full frame before spatial checks, with elapsed time capped at 0.1 seconds. The group can cross several segments in one frame. Arrival uses the remaining route length and holds the pose at the arrival radius. A short route can finish on the first frame.
+
+- `idle` covers manual startup, stop and failed startup. Check for `mapStale` or `mapUnavailable`.
+- `planning` and `moving` indicate an active request. A planning failure gives `unreachable` with a reason.
+- `arrived` holds the arrival pose. `blocked` holds the last pose after map invalidation or replacement, with `mapStale` or `mapReplaced`. A stale map rejects new travel. After rebaking, send a new request to resume.
+- Reconnecting the same viewer preserves surviving requests. A fresh viewer starts with saved settings. Replacement reports `resetReason:"bindingReplaced"`. Temporary movement never changes the saved group transform. Use `scene.inspectTransform` for its live transform.
+
+In 0.2.106, travel follows the static bake. Moving obstacles do not yet stop a group. Live blocker tests and trigger sources for navigation transitions are planned for Milestone 5.
 
 ## Walkable surfaces
 

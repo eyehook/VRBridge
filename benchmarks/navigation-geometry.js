@@ -38,6 +38,14 @@ async function call(operation, params) {
 const queries = await fixtures(call);
 const expected = await Promise.all(queries.map(query => call('navigation.findPath', query)));
 const [routeSnapshot] = bridge.snapshot().next().value;
+const { id: groupId } = await call('group.create', { label: 'Rover', position: [0,0.4,-5] });
+const { mapId } = await call('navigation.bake', {
+  name: 'Courtyard', bounds: { min: [-10,-1,-10], max: [10,7,10] }, resolution: 0.25,
+  profile: { radius: 0.3, height: 1.2, maxSlopeDegrees: 30, maxStep: 0.2, maxDrop: 0.3 },
+});
+const { id: binding } = await call('navigation.create', { groupId, mapId, speed: 0.8, arrivalRadius: 0.2,
+  pivotOffset: [0,0.4,0], destination: [4,0,-5], faceRoute: true, autoStart: true });
+const [movementSnapshot] = bridge.snapshot().next().value;
 
 const page = await applicationFiles.get('/').load('test');
 const imports = page.match(/<script type="importmap">.*?<\/script>/)[0];
@@ -47,6 +55,8 @@ const server = createServer(async ({ url }, res) => {
     return res.end(`${imports}<body><script type="module">
       import { verify, sample } from '/navigation-fixtures.js';
       import { Scene } from 'three';
+      import { createSceneRenderer } from '/scene.js';
+      import { createRegistry } from '/operations.js';
       import { createNavigationDebug } from '/navigation-debug.js';
       const snapshot = ${JSON.stringify(snapshot)};
       verify(snapshot);
@@ -56,6 +66,13 @@ const server = createServer(async ({ url }, res) => {
       viewer.sync(${JSON.stringify(routeSnapshot)});
       try {
         await viewer.debug({ enabled: true, mapId: queries[0].mapId });
+        const rates = [60,72,90], viewers = [];
+        for (const hz of rates) {
+          const render = createSceneRenderer(new Scene()), registry = createRegistry();
+          render.registerBehaviors(registry);
+          await render(${JSON.stringify(movementSnapshot)});
+          viewers.push({ render, registry, hz });
+        }
         globalThis.fetch = async () => { throw new Error('offline'); };
         for (const [i, params] of queries.entries()) {
           const { route } = await viewer.debug({ enabled: true, ...params });
@@ -63,7 +80,20 @@ const server = createServer(async ({ url }, res) => {
         }
         await viewer.debug({ enabled: false });
         if (scene.children.length) throw new Error('Overlay remains');
-        document.body.textContent = 'PASS ' + JSON.stringify({ ...counts, offlineRoutes: queries.length });
+        const offlineTravel = [];
+        for (const { render, registry, hz } of viewers) {
+          let error = 0;
+          for (let i = 0; i <= hz * 6; i++) {
+            render.tick(i * 1000 / hz);
+            if (i % hz) continue;
+            const { result } = await registry.dispatch({ operation: 'navigation.inspect', params: { id: '${binding}' } });
+            error = Math.max(error, Math.abs(result.foot[0] - Math.min(3.8, 0.8 * i / hz)));
+            if (i === hz * 6 && result.status !== 'arrived') throw new Error('Failed to arrive');
+          }
+          if (error > 0.001) throw new Error('Motion error at ' + hz + ' Hz');
+          offlineTravel.push({ hz, error });
+        }
+        document.body.textContent = 'PASS ' + JSON.stringify({ ...counts, offlineRoutes: queries.length, offlineTravel });
       } catch (error) {
         document.body.textContent = 'Failed: ' + error.message;
       }

@@ -1,3 +1,4 @@
+import { navigationBinding, navigationDestination, navigationInspect } from './navigation-schema.js';
 import { conditionSchema, flowSchema } from './conditions.js';
 import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
@@ -83,6 +84,8 @@ export const actionSchema = choices(
   tagged('type', 'sound.stop', { channel: id }),
   tagged('type', 'particles.burst', { target: id, count: burstCount, position: worldPosition }),
   ...stateActions,
+  tagged('type', 'navigation.goTo', { target: id, destination: navigationDestination }),
+  tagged('type', 'navigation.stop', { target: id }),
   tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
   ...['motion.stop', 'motion.reset'].map(type => tagged('type', type, { target: id })),
@@ -183,13 +186,13 @@ const control = object({
 
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 const byId = object({ id }, ['id']);
-export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable, control, timer, motion }).map(([kind, definition]) => {
-  const saved = object({ id, definition }, ['id', 'definition']);
+export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable, control, timer, motion, navigation: navigationBinding }).map(([kind, definition]) => {
+  const saved = object({ id, definition, ...(kind === 'navigation' && { revision: id }) }, ['id', 'definition']);
   return [kind, {
     saved, list: list(saved),
     operations: {
       create: operation(`${kind}.create`, `Create a saved ${kind} definition.`, definition, saved),
-      replace: operation(`${kind}.replace`, `Replace a saved ${kind} definition.`, saved, saved),
+      replace: operation(`${kind}.replace`, `Replace a saved ${kind} definition.`, object({ id, definition }, ['id', 'definition']), saved),
       get: operation(`${kind}.get`, `Read a saved ${kind} definition.`, byId, saved),
       list: operation(`${kind}.list`, `List saved ${kind} definitions in creation order.`, object(), list(saved)),
       delete: operation(`${kind}.delete`, `Delete a saved ${kind} definition.`, byId, byId),
@@ -254,6 +257,7 @@ const triggerStatus = object({
   lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
 }, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
 export const behaviorLiveOperations = {
+  inspectNavigation: navigationInspect,
   inspectSound: operation('sound.inspect', 'Inspect viewer audio readiness, preloaded assets, active voices and the last audio error.',
     object(), object({
       source: { enum: ['runtime'] }, state: id, ready: boolean, activeCount: count, limit: count,
