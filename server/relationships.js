@@ -38,6 +38,11 @@ export function visitBehavior(kind, d, visit) {
   if (source.key) visit('state', source, 'key', 'source.key');
   anchor(source.from, 'source.from');
   anchor(source.to, 'source.to');
+  if (source.cast) {
+    anchor(source.cast.from, 'source.cast.from');
+    anchor(source.cast.to, 'source.cast.to');
+    visit('volume', source.cast, 'volume', 'source.cast.volume');
+  }
   source.exclude?.forEach((_, i) => visit('volume', source.exclude, i, `source.exclude[${i}]`));
   anchor(source.target?.anchor, 'source.target.anchor');
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));

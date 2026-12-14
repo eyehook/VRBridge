@@ -366,3 +366,45 @@ test('sight ignores endpoint volumes and rebaselines after tracking loss', () =>
   tick();
   assert.deepEqual(events, ['clear','clear','blocked']);
 });
+
+test('Admin and session reset evaluate release casts once using available endpoints', async () => {
+  const registry = createRegistry();
+  const anchor = id => ({ kind: 'entity', id });
+  const frames = new Map([['start', new Matrix4()], ['end', new Matrix4().makeTranslation(4, 0, 0)],
+    ['panel', new Matrix4().makeTranslation(2, 0, 0)]]);
+  const actions = [];
+  const runtime = createBehaviorRuntime(new Scene(), a => frames.get(a.id), a => actions.push(a.target));
+  runtime.register(registry);
+  const controller = createControllerInput(registry, () => {}, events => runtime.evaluate(events, false));
+  runtime.sync({
+    volume: [{ id: 'v', definition: { anchor: anchor('panel'), shape: { type: 'sphere', radius: 0.5 }, querySets: ['panels'] } }],
+    trigger: [{ id: 'release', definition: {
+      source: { type: 'controller', event: 'release', hand: 'right', button: 'primary',
+        cast: { from: anchor('start'), to: anchor('end'), set: 'panels', volume: 'v' } },
+      actions: [{ type: 'entity.setVisible', target: 'lamp', value: false }],
+    } }],
+  });
+  const buttons = Array.from({ length: 6 }, () => ({ pressed: false }));
+  const right = { handedness: 'right', gamepad: { mapping: 'xr-standard', buttons } };
+  const hold = () => {
+    for (const pressed of [false, true]) {
+      buttons[4].pressed = pressed;
+      runtime.evaluate(controller.sample([right]).events, true);
+    }
+  };
+  const inspect = async () => (await registry.dispatch({ operation: 'trigger.inspect', params: { id: 'release' } })).result;
+  hold();
+  await registry.dispatch({ operation: 'input.setMode', params: { mode: 'admin' } });
+  assert.deepEqual(actions, ['lamp']);
+  assert.equal((await inspect()).last.match.id, 'v');
+  controller.reset();
+  hold();
+  controller.reset();
+  controller.reset();
+  assert.deepEqual(actions, ['lamp', 'lamp']);
+  hold();
+  frames.delete('end');
+  controller.reset();
+  assert.equal((await inspect()).lastCast, null);
+  assert.deepEqual(actions, ['lamp', 'lamp']);
+});

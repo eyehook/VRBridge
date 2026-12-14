@@ -104,7 +104,7 @@ export const geometryDefaults = {
   box: { width: 0.3, height: 0.3, depth: 0.3 },
   sphere: { radius: 0.15 },
   cylinder: { radiusTop: 0.15, radiusBottom: 0.15, height: 0.3 },
-  cone: { radius: 0.15, height: 0.3 },
+  cone: { radius: 0.15, height: 0.3, radialSegments: 24 },
   plane: { width: 0.3, height: 0.3 },
   circle: { radius: 0.15, segments: 24 },
   ring: { innerRadius: 0.08, outerRadius: 0.15, segments: 24 },
@@ -120,6 +120,7 @@ export const geometryDefaults = {
 };
 
 const tessellation = {
+  cone: { radialSegments: [3, 96] },
   circle: { segments: [3, 96] },
   ring: { segments: [3, 96] },
   capsule: { capSegments: [1, 12], radialSegments: [3, 48] },
@@ -142,7 +143,9 @@ export function primitiveGeometrySchema(type, limits, required = false) {
     };
     return [key, { ...schema, default: value }];
   });
-  return object(Object.fromEntries(fields), required ? fields.map(([key]) => key) : []);
+  // Older saved cones predate configurable tessellation.
+  const legacyOptional = type === 'cone' ? 'radialSegments' : null;
+  return object(Object.fromEntries(fields), required ? fields.map(([key]) => key).filter(key => key !== legacyOptional) : []);
 }
 
 export function geometryIssue(type, geometry) {
@@ -275,6 +278,7 @@ export function sceneOperations(limits) {
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
     key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, pressable: id, anchor: summaryAnchor,
     from: summaryAnchor, to: summaryAnchor, set: id, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
+    cast: object({ from: summaryAnchor, to: summaryAnchor, set: id, volume: id }, ['from', 'to', 'set', 'volume']),
   }, ['type']);
   return {
     createMaterial: operation('material.create', 'Create shared material properties.', object({ name, material: object(materialProperties) }, ['material']), shared),

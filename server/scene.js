@@ -132,7 +132,8 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
       const targets = ['collision', 'spatial'].includes(source.type) ? spatialTargets(source).filter(target => anchorExists(target.anchor)) : [];
-      const hasSource = source.type === 'lineOfSight' ? anchorExists(source.from) && anchorExists(source.to)
+      const hasSource = source.cast ? anchorExists(source.cast.from) && anchorExists(source.cast.to) && volume.has(source.cast.volume)
+        : source.type === 'lineOfSight' ? anchorExists(source.from) && anchorExists(source.to)
         : source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
         : source.type === 'pressable' ? pressable.has(source.pressable)
         : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
@@ -684,6 +685,15 @@ export function createSceneState(limits, {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded volume.');
         }
       }
+      if (source.cast) {
+        const { from, to, volume, set } = source.cast;
+        for (const anchor of [from, to]) if (anchor.kind === 'entity') lookup(anchor.id, entities);
+        const member = definitions.volume.get(volume);
+        if (!member) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown cast filter volume.');
+        if (!member.definition.querySets?.includes(set)) {
+          throw new OperationError('INVALID_PARAMETERS', 'The cast filter volume must belong to its query set.');
+        }
+      }
       validateStateThreshold(source, definitions.state);
       const issue = matchedTargetIssue(definition);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
@@ -747,6 +757,14 @@ export function createSceneState(limits, {
     async function write(id, definition, signal) {
       if (definition && kind === 'trigger') definition = { ...definition, actions: definition.actions.map(resolveSeat) };
       if (definition) definition = validateBehavior(kind, id, definition);
+      if (kind === 'volume' && definition) {
+        for (const { definition: trigger } of behaviors.trigger.values()) {
+          const cast = trigger.source.cast;
+          if (cast?.volume === id && !definition.querySets?.includes(cast.set)) {
+            throw new OperationError('INVALID_PARAMETERS', 'A controller cast filter still uses this volume in its query set.');
+          }
+        }
+      }
       const row = { id, definition };
       const next = new Map(behaviors[kind]);
       if (definition) next.set(id, row);

@@ -42,7 +42,8 @@ const source = choices(
   tagged('type', 'controller', {
     hand: { enum: ['left', 'right'] }, event: { enum: ['press', 'release'] },
     button: { enum: ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'] },
-  }),
+    cast: object({ from: anchor, to: anchor, set: id, volume: id }, ['from', 'to', 'set', 'volume']),
+  }, ['cast']),
   tagged('type', 'thumbstick', {
     hand: { enum: ['left', 'right'] }, direction: { enum: stickDirections }, event: { enum: ['enter', 'exit'] },
   }),
@@ -211,7 +212,15 @@ const batchResult = object({
   remaining: { type: 'integer', minimum: 0 },
   error: object({ index: { type: 'integer', minimum: 0 }, code: id, message: { type: 'string' } }, ['index', 'code', 'message']),
 }, ['completed', 'actionMs', 'remaining']);
+const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
+const count = { type: 'integer', minimum: 0 };
+const castHit = object({ id, anchor, position: tuple(3), distance: time }, ['id', 'anchor', 'position', 'distance']);
+const castResult = object({
+  source: { enum: ['runtime'] }, members: count, tested: count, boundsUpdated: count, unavailable: queryResultRows,
+  hit: choices({ type: 'null' }, castHit),
+}, ['source', 'members', 'tested', 'boundsUpdated', 'unavailable', 'hit']);
 const match = choices(
+  castHit,
   collisionMatch,
   object({ index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['enter', 'exit'] } }, ['index', 'anchor', 'event']),
   object({ key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling'] }, previous: { type: 'number' }, value: { type: 'number' } },
@@ -221,10 +230,8 @@ const fired = object({ ...batchResult.properties, fired: { enum: [true] }, match
 const invocation = choices(fired, object({ fired: { enum: [false] } }, ['fired']));
 const triggerStatus = object({
   id, enabled: boolean, consumed: boolean, overlap: choices(boolean, { type: 'null' }),
-  last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
+  lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
 }, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
-const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
-const count = { type: 'integer', minimum: 0 };
 export const behaviorLiveOperations = {
   inspectAttachment: operation('player.inspectAttachment', 'Inspect the live rider binding and optional drive track.',
     object(), object({
@@ -246,11 +253,7 @@ export const behaviorLiveOperations = {
       }, ['source', 'available', 'support', 'footY', 'displayY', 'slopeDegrees', 'candidates', 'lastBlocked']))),
   cast: operation('spatial.cast', 'Cast a closed world segment against query volumes. Exclude volume IDs. Equal distances use saved order.',
     object({ set: id, from: worldPosition, to: worldPosition, exclude: exclusions }, ['set', 'from', 'to']),
-    object({
-      source: { enum: ['runtime'] }, members: count, tested: count, boundsUpdated: count, unavailable: queryResultRows,
-      hit: choices({ type: 'null' }, object({ id, anchor, position: tuple(3), distance: { type: 'number', minimum: 0 } },
-        ['id', 'anchor', 'position', 'distance'])),
-    }, ['source', 'members', 'tested', 'boundsUpdated', 'unavailable', 'hit'])),
+    castResult),
   spatialQuery: operation('spatial.query', 'Find saved query volumes overlapping a world-space box or sphere in the viewer.',
     object({ set: id, position: worldPosition, shape: queryShape }, ['set', 'position', 'shape']),
     object({
@@ -270,7 +273,7 @@ export const behaviorLiveOperations = {
     object({ id, value: scalar }, ['id', 'value']), controlState),
   batch: operation('action.executeBatch', 'Run ordered temporary actions together. Stop at the first failure.',
     object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
-  invoke: operation('trigger.invoke', 'Fire an enabled trigger in the viewer, subject to one-shot and cooldown rules.', byId, invocation),
+  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Controller cast filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, object({ id, consumed: { enum: [false] } }, ['id', 'consumed'])),
   inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, triggerStatus),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,

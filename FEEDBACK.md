@@ -1,34 +1,31 @@
-# Prism | VRBridge 0.2.65
+# Duck gallery | VRBridge 0.2.94
 
-[Saved game](examples/prism/scene-data/scene.json) · December 13, 2026
+[Saved gallery](examples/duck-gallery/scene-data/scene.json) · December 14, 2026
 
 ## Play
 
-The local scene-data directory is ready. On another checkout, stop the bridge, back up any existing scene-data directory and copy examples/prism/scene-data into the project root as scene-data. Run `./start.sh`, open the printed URL on Quest and enter VR in Default mode.
+The local startup scene is ready. Run `./start.sh`, open the printed URL on Quest and enter VR in Default mode. On a fresh checkout, copy `examples/duck-gallery/scene-data` to the repository root as `scene-data` before starting. Back up any existing startup scene before replacing it.
 
-Press right A to serve. Tilt the left stick to slide the paddle. Tilt farther to move faster and release to stop in place. Catch the white ball and clear all 24 prisms. Hit the center to send it straight up. Aim toward either edge for a wider angle, up to 60° from vertical. Mint lights count hits and pink bars show remaining lives. After a miss press A again. The paddle disappears on victory or after three misses. Reload the viewer for a new round.
+The toy starts in your right hand. Both toy assemblies pitch 45 degrees down from the controller grip. The muzzle, tracer and collision segment inherit the same tilt. Pull the trigger on the other hand to take it, then pull again to fire. Five ducks cross the back of the booth. A hit tips a duck down while its carriage keeps moving. Each duck returns upright behind the left housing and re-enters on its next lap.
 
-## What worked
+The conveyor and knockdown arrangement draw on [Ohio Art's mechanical duck gallery](https://toytales.ca/carnival-shooting-gallery-from-ohio-art-co-1960s/) and this [motorized carnival gallery with targets that reset every revolution](https://www.1stdibs.com/furniture/folk-art/carnival-art/motorized-carnival-shooting-gallery/id-f_3042312/).
 
-Prism uses only public operations. Its saved scene needs no external assets or helper process. One motion drives the ball. Each brick has a one-shot collision trigger that reflects the ball, hides the brick and increments the score. Thresholds light the score strip and stop play on victory. The paddle uses [contact mapping](API.md#mapping-contact-position-to-actions) to set the return angle without changing ball speed. The drain resets the motion and costs one life.
+## API changes
 
-## Suggested improvements in priority order
+- **Controller cast filters.** A saved controller trigger can now specify `source.cast` with `from`, `to`, `set`, and `volume`. It fires only when that volume is the nearest available hit on the segment. The gallery shares a cast across the active hand's five filters. The side housings and lower shield are occluders in the same query set. See [segment casts](API.md#segment-casts-and-line-of-sight).
+- **Cast diagnostics and relationships.** `trigger.inspect.lastCast` records the latest evaluated cast, including a miss or unavailable endpoint. Successful hits also appear in `last.match`. `scene.summary` and `scene.dependencies` expose the saved links. Editing a referenced volume to remove its required set is rejected. Deleting the referenced volume or an endpoint removes dependent filters.
+- **Four-sided cones.** `cone.geometry.radialSegments` accepts 3–96. The default remains 24, including for old scenes. The gallery uses 4 to draw a very thin square-pyramid tracer. Collision uses its centerline against authored query volumes.
 
-1. **Contact response implemented in 0.2.63.** [Kinematic motion and collision events](API.md#kinematic-motion-and-collision-events) replace four nested translations and their direction switches. The contact normal distinguishes side, face and corner strikes. The same API supports sensors, sliding and stopping. The sweep assumes linear target translation and samples orientation once per frame.
-2. **Continuous control implemented in 0.2.62.** One [bounded control](API.md#bounded-controls-and-reversible-playback) replaces the four lane triggers. The paddle starts centered, ignores the first 15% of left stick X deflection and moves at up to 2 m/s. Its center stops at ±0.805 m so the edges meet the rails.
-3. **Per-target consumption and reset.** Support once per target on ordered spatial lists and a local action to rearm a named set of triggers. Matched visibility already works, but list-wide consumption cannot count each brick once. A replay binding also needs to restore visibility, state and playheads. Keep consumption viewer-local and inspectable per target.
-4. **Authoring and diagnostics.** Document the full definition wrapper for trigger.update with an example. Add a compact relationship query showing trigger names and resolved target names alongside IDs. Validation accepted a rail bound to a lane marker and a loss action bound to the wrong trigger. Both were valid references. A named summary would make these mistakes easier to spot.
+## Authoring feedback
 
-Keep extensions optional, server-validated and serializable with existing defaults. Run them in the viewer without connectivity. Preserve authored ordering on reload and separate live diagnostics from saved configuration.
+A saved one-shot carriage track can restart itself on completion and reset its hinge in the same action list. Staggered startup timers establish the spacing. Trigger visibility and enablement let two grip-mounted copies act as one transferable toy. Both techniques run entirely in the viewer and the saved scene has no external asset dependencies.
 
-## Verification and limits
+A viewer-local pose snapshot action would let short-lived effects stay exactly on their sampled firing line. The 80 ms tracer currently follows the grip while visible. The hit test samples the barrel pose at the trigger event. A generic nearest-hit dispatch with a result binding could also replace one filter per target and drive visuals such as a tracer that ends at the contact point.
 
-After a bridge restart, headless Chrome restored one motion, one paddle track and 57 triggers. A right-side paddle placement and a serve through the API produced two brick hits with three lives remaining. The latest contact reported a downward normal and no step limit was reached.
+Keep future extensions declarative, optional and validated. Preserve saved ordering for ties and expose configured links through scene queries and evaluated results through runtime diagnostics.
 
-In 0.2.64, seven paddle positions produced the expected return angles with unchanged speed. Mapping tests also covered moving, rotated, scaled and offset targets. Automated play with simulated thumbstick input at 90 Hz cleared all 24 bricks on one serve without reaching the contact budget. A separate centered-paddle run missed the first return and verified life loss and serve reset. A frame-boundary regression test guards against counting a pass-through twice.
+## Verification
 
-On Apple M2 with Node.js 24.22.3, 128 controls with one bound track each and alternating ±0.6 deflection took 1.87 µs median and 1.99 µs p95 per update across 100 batch averages of 1,000 updates after warmup. This measures integration and playhead writes only, excluding XR sampling, transform evaluation and rendering.
+The gallery was validated and saved in one public API batch. A headless viewer restored the saved scene and simulated transfer, a hit, a miss, flash timing, hinged knockdown, recycling, another hit and unavailable tracking without a bridge connection. The enabled filters share one segment query per press against nine volumes. The author tested the gallery on Quest and reported satisfactory results. No numerical Quest frame times or input-to-flash latency figures were recorded here.
 
-On Apple M2 with Node.js 24.22.3, a simulated 90 Hz winning round measured 6.21 µs median and 11.63 µs p95 for 10,058 viewer ticks after the first 1,000 ticks. This includes scene evaluation, controls, collision tests and trigger actions. It excludes GPU rendering, WebXR sampling and display latency.
-
-On Quest 3, verify physical controls and disconnected play. Compare idle and active frame times, missed frames and stick-to-paddle latency with 24 bricks, then repeat with denser targets and simultaneous contacts.
+On December 14, 2026, the [controller cast benchmark](benchmarks/controller-casts.js) measured 0.0045 ms median and 0.0070 ms p95 CPU time per synthetic release on Apple M2 with Node 24.22.3. After 300 warmups, 1,000 releases each evaluated five filters against nine spheres, five moving. The benchmark verified one shared cast and one action per release. It excludes rendering, tracking and display latency. Run `node benchmarks/controller-casts.js` to repeat it.

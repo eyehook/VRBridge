@@ -188,13 +188,22 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
 
   function evaluate(events, spatial, pressables, animationCompleted) {
     const time = now();
+    const controllerCasts = events.length ? new Map() : null;
     if (spatial) timers.collect(time);
     for (const trigger of triggers.values()) {
       if (!trigger.enabled || trigger.consumed) continue;
       const { source } = trigger.definition;
       if (source.type === 'controller' && events.some(event =>
         event.hand === source.hand && event.event === source.event && buttons[event.button] === source.button)) {
-        pending.push({ trigger });
+        if (!source.cast) pending.push({ trigger });
+        else if (time >= trigger.nextTime) {
+          const { from, to, set, volume } = source.cast;
+          const key = JSON.stringify([from, to, set]);
+          if (!controllerCasts.has(key)) controllerCasts.set(key, queries.castBetween({ from, to, set }));
+          const cast = controllerCasts.get(key);
+          trigger.lastCast = cast;
+          if (cast?.hit?.id === volume && cast.unavailable.length === 0) pending.push({ trigger, match: cast.hit });
+        }
       }
       if (source.type === 'thumbstick' && events.some(event =>
         event.hand === source.hand && event.event === source.event && event.direction === source.direction)) {
@@ -261,8 +270,8 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => {
       const trigger = get(id);
-      if (trigger.definition.actions.some(action => usesMatchedTarget(action) || needsContact(action))) {
-        throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a spatial or collision match.');
+      if (trigger.definition.source.cast || trigger.definition.actions.some(action => usesMatchedTarget(action) || needsContact(action))) {
+        throw new OperationError('INVALID_PARAMETERS', 'This trigger requires an evaluated spatial, cast, or collision match.');
       }
       return fire(trigger, now());
     });
@@ -275,10 +284,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       return { id, consumed: false };
     });
     registry.registerDefinition(inspect, ({ id }) => {
-      const { enabled, consumed, overlap, last, nextTime, random: streams } = get(id);
+      const { enabled, consumed, overlap, last, lastCast, nextTime, random: streams } = get(id);
       const random = inspectRandom(streams);
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
-        ...(random.length ? { random } : {}) };
+        ...(lastCast !== undefined ? { lastCast } : {}), ...(random.length ? { random } : {}) };
     });
   }
 

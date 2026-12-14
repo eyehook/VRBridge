@@ -105,13 +105,17 @@ export function createSpatialQueries(resolve, overlap) {
     return result;
   }
 
-  function sight(source) {
+  function castBetween(source, excludeEndpoints = false) {
     const from = resolve(source.from)?.elements.slice(12, 15);
     const to = resolve(source.to)?.elements.slice(12, 15);
     if (!from || !to) return null;
-    const result = cast({ ...source, from, to }, source);
-    return result.hit ? false : result.unavailable.length ? null : true;
+    return cast({ ...source, from, to }, excludeEndpoints ? source : undefined);
   }
 
-  return { sync, query, cast, sight };
+  function sight(source) {
+    const result = castBetween(source, true);
+    return result?.hit ? false : !result || result.unavailable.length ? null : true;
+  }
+
+  return { sync, query, cast, castBetween, sight };
 }

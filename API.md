@@ -255,7 +255,6 @@ Object IDs persist across viewer reloads and bridge restarts. Names are optional
 | `box` | `width: 0.3, height: 0.3, depth: 0.3` | Width along X, height along Y, depth along Z. |
 | `sphere` | `radius: 0.15` | Centered on the origin. |
 | `cylinder` | `radiusTop: 0.15, radiusBottom: 0.15, height: 0.3` | Axis along Y, top at positive Y. Either radius can be zero if the other is positive. |
-| `cone` | `radius: 0.15, height: 0.3` | Axis along Y, tip at positive Y. |
 | `plane` | `width: 0.3, height: 0.3` | Double-sided XY plane, normal along positive Z. |
 
 ### Configurable primitive tessellation
@@ -264,6 +263,7 @@ Pass the fields below inside `geometry` to override defaults. Segment counts and
 
 | Type | Dimensions in meters and defaults | Tessellation defaults and accepted ranges |
 | --- | --- | --- |
+| `cone` | `radius: 0.15, height: 0.3` | `radialSegments: 24` (3–96). The tip points along positive Y. Use 4 for a square pyramid. |
 | `circle` | `radius: 0.15` | `segments: 24` (3–96) |
 | `ring` | `innerRadius: 0.08, outerRadius: 0.15` | `segments: 24` (3–96) |
 | `capsule` | `radius: 0.12, height: 0.3` between cap centers | `capSegments: 4` (1–12), `radialSegments: 12` (3–48) |
@@ -446,10 +446,10 @@ Use the returned volume ID in a spatial trigger.
 - The first valid sample establishes a baseline for each target. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make their pair inactive until it is valid again. Same-frame matches within a trigger run in target declaration order. Enablement, `once`, and cooldown apply to the trigger across all its targets. Deleting an entity removes its target entries and removes the trigger if its source loses all targets.
 - For a spatial firing, `trigger.inspect` reports the latest match in `last.match` with a zero-based `index`, its `anchor`, and the `event`. The top-level `overlap` is true when any target overlaps, false when at least one target has a valid sample and none overlap, and null when there is no valid sample.
 - To use the matched entity in a visibility action, use `{"type":"entity.setVisible","target":{"ref":"matchedTarget"},"value":false}`. All spatial targets of that trigger must be managed entities. Use an explicit target ID for direct actions or manual trigger invocation.
-- A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin or losing an input source sends releases for outstanding Default-mode presses. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
+- A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin, losing an input source, or ending a session sends releases for outstanding Default-mode presses. A [cast filter](#segment-casts-and-line-of-sight) evaluates again at release. Use an unfiltered release for cleanup that must run even if tracking or the hit changes. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use a [thumbstick direction source](#thumbstick-movement-and-input) for stick enter and exit events.
 - Use `{"type":"animation","animation":"<animation ID>","event":"complete"}` to run actions on the frame a finite, one-shot animation naturally reaches its end. This works for translations, paths, and keyframes. Pausing, seeking to the endpoint, and scrubbing with a physical control do not emit completion. Looping and indefinite tracks have no completion event. Playing a completed track starts a new run that can emit completion again. Completion shares the controller and spatial event phase and runs in trigger creation order.
-- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Triggers without matched-target actions can also be invoked manually, subject to enablement, one-shot consumption, and cooldown.
+- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. It also works for other trigger sources unless the source has a controller cast filter or an action requires a matched target or contact.
 - Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
 - Use a [state threshold source](#state-threshold-triggers) to fire when a numeric state value reaches or crosses a boundary.
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
@@ -597,6 +597,14 @@ The closed segment uses world meters and the same box and sphere membership, cac
 Use managed IDs for the beacon and indicator. The viewer casts between the current anchor origins each frame, automatically excluding volumes on either endpoint. Optional additional `exclude` IDs must exist when saved. Deleting an excluded volume removes its exclusion. Deleting an endpoint removes the trigger. `scene.dependencies` exposes these links.
 
 `trigger.inspect.overlap` is true for clear, false for blocked, and null for unavailable endpoints or an inconclusive miss. Any known hit establishes blocking. The first known sample after startup or lost information establishes a baseline. Only transitions fire the specified `clear` or `blocked` event. Trigger creation is atomic. Saved definitions survive restart, while samples and action effects are temporary and continue locally after disconnect.
+
+Use an optional `cast` on a controller source to require that a segment's nearest hit is a particular saved volume. Its `from` and `to` anchors specify evaluated pivot positions and can be tracked references or managed entities. The volume must belong to the named query set. Other members of the set can occlude it.
+
+```json
+{"source":{"type":"controller","hand":"right","button":"trigger","event":"press","cast":{"from":{"kind":"entity","id":"object-1"},"to":{"kind":"entity","id":"object-2"},"set":"targets","volume":"volume-target"}},"actions":[{"type":"animation.play","target":"animation-response"}]}
+```
+
+The viewer samples enabled filters during the controller event phase before executing the phase's queued actions. Identical endpoint and set combinations share a cast within that phase. Hits use the same distance and saved order rules as `spatial.cast`. If either endpoint or any query member is unavailable, the filter does not fire. `trigger.inspect` returns `lastCast` for the latest evaluated filter, including misses, or null when an endpoint was unavailable. A successful filter also reports the nearest hit in `last.match`. Cast-filtered triggers require the controller event and cannot be invoked manually. They execute locally after a bridge disconnect.
 
 ### Random numeric expressions
 
