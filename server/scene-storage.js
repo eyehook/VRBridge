@@ -212,5 +212,12 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
     }
   }
 
-  return { initial, save };
+  async function readMap(row, signal) {
+    const path = join(mapDirectory, row.file);
+    if (!mapFiles.has(row.file) || (await stat(path)).size !== row.summary.byteLength) {
+      throw new Error('Missing map or incorrect payload size.');
+    }
+    return readFile(path, { signal });
+  }
+  return { initial, save, readMap };
 }

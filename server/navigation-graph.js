@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { crossings } from './navigation-crossing.js';
+import { crossings } from '../client/navigation-crossing.js';
 import { checkLimit, dimensions, format } from './navigation.js';
 
 // Iterative Kosaraju avoids a call stack proportional to the number of
@@ -43,7 +43,7 @@ function regions(nodes) {
   return count;
 }
 
-export function bakeGraph(geometry, settings, fingerprint) {
+export function bakeGraph(geometry, settings, fingerprint, source) {
   const { width, depth } = dimensions(settings);
   const { resolution, bounds: { min } } = settings;
   const { heights, valid, path } = crossings(geometry, settings);
@@ -83,7 +83,7 @@ export function bakeGraph(geometry, settings, fingerprint) {
   }
   const regionCount = regions(nodes);
   const layers = nodes.map(({ column, point, region, edges }) => [column, point.y, region, edges]);
-  const bytes = new TextEncoder().encode(JSON.stringify({ format, fingerprint, width, depth, layers }));
+  const bytes = new TextEncoder().encode(JSON.stringify({ format, fingerprint, width, depth, layers, source }));
   checkLimit('bytes', bytes.length);
   return { bytes, counts: { columnCount: columns.length, layerCount: nodes.length, edgeCount, regionCount, byteLength: bytes.length } };
 }

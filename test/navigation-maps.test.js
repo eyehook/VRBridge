@@ -24,9 +24,9 @@ async function fixture(t) {
 }
 
 async function open(directory) {
-  const { initial, save } = await openSceneStorage(directory);
+  const { initial, save, readMap } = await openSceneStorage(directory);
   const changes = [];
-  const state = createSceneState(limits, { initial, save, publish: msg => changes.push(msg) });
+  const state = createSceneState(limits, { initial, save, readMap, publish: msg => changes.push(msg) });
   async function call(operation, params = {}) {
     const result = await state.execute(operation, params);
     assert.ok(result.success, JSON.stringify(result.error));

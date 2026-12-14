@@ -1,0 +1,235 @@
+import { Matrix4, Vector3 } from 'three';
+import { decodeMesh } from './mesh-format.js';
+import { checkLimit } from './navigation-format.js';
+import { createNavigationGeometry } from './navigation-geometry.js';
+import { crossings } from './navigation-crossing.js';
+import { OperationError } from './operations.js';
+
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const inside = (p, bounds) => p.every((v, i) => v >= bounds.min[i] && v <= bounds.max[i]);
+const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+const budgets = {
+  expansions: 65536, edges: 524288, segments: 1048576, waypoints: 4096,
+  candidates: 8192, connectors: 256, columns: 1024, layers: 2048, crossings: 8192,
+};
+
+function budget(key, n) {
+  if (n > budgets[key]) throw new OperationError('NAVIGATION_BUDGET',
+    'Navigation ' + key + ' exceeded ' + budgets[key] + '. Reduce snap distance, query bounds or map density.');
+}
+
+function connectorGeometry({ rows, meshes, field }) {
+  const surfaces = rows.map(({ matrix, ...object }) => ({ object, matrix: new Matrix4().fromArray(matrix) }));
+  const terrain = field && { terrainId: 'grid', origin: field.origin };
+  const terrainAsset = field && { id: 'grid', manifest: field.manifest };
+  let triangles = 0;
+  return createNavigationGeometry({ terrain, terrainAsset }, {
+    prepared: { surfaces, blockers: [] },
+    meshes: new Map(meshes.map(([id, data]) => [id, decodeMesh(decode(data))])),
+    terrainBytes: field && decode(field.bytes),
+    reserve(count) { checkLimit('triangles', triangles += count); },
+  });
+}
+
+// Stable ordering by estimate then baked node index. A cheaper entry
+// supersedes its predecessor without mutating heap keys.
+function frontier() {
+  const heap = [];
+  const before = (a, b) => a.f < b.f || (a.f === b.f && a.id < b.id);
+  return {
+    push(item) {
+      let i = heap.length;
+      while (i) {
+        const parent = (i - 1) >> 1;
+        if (!before(item, heap[parent])) break;
+        heap[i] = heap[parent];
+        i = parent;
+      }
+      heap[i] = item;
+    },
+    pop() {
+      const first = heap[0], last = heap.pop();
+      if (heap.length) {
+        let i = 0;
+        while (2 * i + 1 < heap.length) {
+          let child = 2 * i + 1;
+          if (child + 1 < heap.length && before(heap[child + 1], heap[child])) child++;
+          if (!before(heap[child], last)) break;
+          heap[i] = heap[child];
+          i = child;
+        }
+        heap[i] = last;
+      }
+      return first;
+    },
+  };
+}
+
+export function createRouter(summary, graph) {
+  const { width, depth, layers } = graph;
+  const { bounds, resolution, mapId, generation } = summary;
+  const geometry = connectorGeometry(graph.source);
+  const test = crossings(geometry, summary);
+  const columns = new Array(width * depth);
+  const points = layers.map(([column, y], id) => {
+    (columns[column] ??= []).push(id);
+    return [bounds.min[0] + (column % width) * resolution, y,
+      bounds.min[2] + Math.floor(column / width) * resolution];
+  });
+  const range = (axis, lo, hi) => [
+    Math.max(0, Math.ceil((lo - bounds.min[axis]) / resolution - 1e-9)),
+    Math.min((axis === 0 ? width : depth) - 1, Math.floor((hi - bounds.min[axis]) / resolution + 1e-9)),
+  ];
+
+  // Choose each endpoint before exploring the graph. Reachability never
+  // influences this choice. The destination connector runs in reverse.
+  function resolve(request, snap, destination) {
+    if (!inside(request, bounds)) return { reason: 'outsideBounds' };
+    const [x, y, z] = request;
+    const heights = test.heights(x, z).filter(h => Math.abs(h - y) <= snap + 1e-7 &&
+      h >= bounds.min[1] - 1e-7 && h <= bounds.max[1] + 1e-7);
+    if (!heights.length) return { reason: 'noSupport' };
+    heights.sort((a, b) => Math.abs(a - y) - Math.abs(b - y) || a - b);
+    const foot = new Vector3(x, heights[0], z);
+    const low = [x, Math.min(foot.y, y), z];
+    if (!test.valid(foot) || (Math.abs(foot.y - y) > 1e-6 && geometry.horizontalBlocker(low, low,
+      { radius: summary.profile.radius, height: Math.abs(foot.y - y) }))) return { reason: 'insufficientClearance' };
+    const candidates = [];
+    const [left, right] = range(0, x - snap, x + snap);
+    const [top, bottom] = range(2, z - snap, z + snap);
+    for (let j = top; j <= bottom; j++) for (let i = left; i <= right; i++) {
+      for (const id of columns[j * width + i] ?? []) {
+        const p = points[id], d = distance(request, p);
+        if (d > snap + 1e-7) continue;
+        candidates.push({ id, d, p });
+        budget('candidates', candidates.length);
+      }
+    }
+    candidates.sort((a, b) => a.d - b.d || a.p[0] - b.p[0] || a.p[2] - b.p[2] || a.p[1] - b.p[1]);
+    let attempts = 0;
+    for (const { id, p } of candidates) {
+      budget('connectors', ++attempts);
+      const node = new Vector3().fromArray(p);
+      if (x === p[0] && z === p[2] && Math.abs(node.y - foot.y) > 1e-6) continue;
+      const [a, b] = destination ? [node, foot] : [foot, node];
+      const bends = a.equals(b) ? [] : test.path(a, b);
+      if (bends) return { id, connector: [a.toArray(), ...bends, b.toArray()] };
+    }
+    return { reason: candidates.length ? 'insufficientClearance' : 'noSupport' };
+  }
+
+  function search(start, goal) {
+    const open = frontier(), cost = new Float64Array(layers.length).fill(Infinity);
+    const previous = new Array(layers.length);
+    let expanded = 0, scanned = 0, segments = 0;
+    cost[start] = 0;
+    open.push({ id: start, g: 0, f: distance(points[start], points[goal]) });
+    for (let item; (item = open.pop());) {
+      const { id, g } = item;
+      if (cost[id] !== g) continue;
+      budget('expansions', ++expanded);
+      if (id === goal) {
+        const steps = [];
+        for (let i = goal; i !== start;) {
+          const { parent, edge } = previous[i];
+          steps.push(points[i]);
+          for (let j = edge.length - 1; j > 0; j--) steps.push(edge[j]);
+          budget('waypoints', steps.length);
+          i = parent;
+        }
+        return steps.reverse();
+      }
+      for (const edge of layers[id][3]) {
+        budget('edges', ++scanned);
+        budget('segments', segments += edge.length);
+        const next = edge[0];
+        let tentative = g, p = points[id];
+        for (let j = 1; j < edge.length; j++) {
+          tentative += distance(p, edge[j]);
+          p = edge[j];
+        }
+        tentative += distance(p, points[next]);
+        if (tentative >= cost[next]) continue;
+        cost[next] = tentative;
+        previous[next] = { parent: id, edge };
+        open.push({ id: next, g: tentative, f: tentative + distance(points[next], points[goal]) });
+      }
+    }
+    return null;
+  }
+
+  function reachable(start) {
+    const visited = new Set();
+    let scanned = 0;
+    if (start !== undefined) visited.add(start);
+    for (const id of visited) {
+      budget('expansions', visited.size);
+      for (const [next] of layers[id][3]) {
+        budget('edges', ++scanned);
+        visited.add(next);
+      }
+    }
+    return visited;
+  }
+
+  function inspect(region, start, chooseFirst = true) {
+    const { min, max } = region;
+    if (min.some((v, i) => v >= max[i])) throw new OperationError('INVALID_PARAMETERS', 'Supply increasing diagnostic XYZ bounds.');
+    const [left, right] = range(0, min[0], max[0]), [top, bottom] = range(2, min[2], max[2]);
+    budget('columns', Math.max(0, right - left + 1) * Math.max(0, bottom - top + 1));
+    const selected = new Set(), blocked = [], links = [];
+    for (let z = top; z <= bottom; z++) for (let x = left; x <= right; x++) {
+      const ids = columns[z * width + x] ?? [];
+      for (const id of ids) if (inside(points[id], region)) {
+        selected.add(id);
+        budget('layers', selected.size);
+      }
+      const px = bounds.min[0] + x * resolution, pz = bounds.min[2] + z * resolution;
+      for (const y of test.heights(px, pz)) {
+        if (y < min[1] || y > max[1] || y < bounds.min[1] || y > bounds.max[1]) continue;
+        if (!ids.some(id => points[id][1] === y)) blocked.push([px, y, pz]);
+        budget('layers', selected.size + blocked.length);
+      }
+    }
+    const seen = reachable(chooseFirst ? selected.values().next().value : start);
+    const samples = [];
+    for (const id of selected) {
+      const [column, , regionId, edges] = layers[id];
+      samples.push({ position: points[id], region: regionId, reachable: seen.has(id) });
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        if ((!dx && !dz) || column % width + dx < left || column % width + dx > right) continue;
+        for (const j of columns[column + dz * width + dx] ?? []) {
+          if (!selected.has(j)) continue;
+          links.push({ from: points[id], to: points[j], allowed: edges.some(([next]) => next === j) });
+          budget('crossings', links.length);
+        }
+      }
+    }
+    return { bounds: region, layers: samples, crossings: links, blocked };
+  }
+
+  function find({ start, destination, snapDistance = resolution, diagnostics }) {
+    const a = resolve(start, snapDistance, false), b = resolve(destination, snapDistance, true);
+    const result = { mapId, generation, start, destination, found: false };
+    if (!a.reason) result.resolvedStart = points[a.id];
+    if (!b.reason) result.resolvedDestination = points[b.id];
+    if (diagnostics) result.diagnostics = inspect(diagnostics, a.id, false);
+    if (a.reason || b.reason) return { ...result, reason: a.reason ?? b.reason };
+    if (distance(a.connector[0], b.connector.at(-1)) === 0 && a.id === b.id) {
+      return { ...result, found: true, waypoints: [a.connector[0]], length: 0 };
+    }
+    const steps = search(a.id, b.id);
+    if (!steps) return { ...result, reason: 'noRoute' };
+    const waypoints = [];
+    let length = 0;
+    for (const p of [...a.connector, ...steps, ...b.connector]) {
+      const delta = waypoints.length ? distance(waypoints.at(-1), p) : 0;
+      if (waypoints.length && !delta) continue;
+      waypoints.push(p);
+      budget('waypoints', waypoints.length);
+      length += delta;
+    }
+    return { ...result, found: true, waypoints, length };
+  }
+  return { find, inspect };
+}

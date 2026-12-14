@@ -1,8 +1,9 @@
+import { validateGraph } from '../client/navigation-format.js';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { invalid, object } from '../client/operations.js';
 import { navigationSummary } from '../client/navigation-schema.js';
-import { checkLimit, dimensions, digest, format, refreshMaps, settingsOf, stale } from './navigation.js';
+import { checkLimit, digest, refreshMaps, stale } from './navigation.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { meshDirectory } from './scene-paths.js';
 
@@ -18,31 +19,10 @@ const schema = object(fields, Object.keys(fields));
 
 export function verifyPayload(row, bytes) {
   const { summary, checksum, fingerprint } = row;
-  const { width, depth } = dimensions(settingsOf(summary));
   if (bytes.length !== summary.byteLength || digest(bytes) !== checksum) throw new Error('Checksum mismatch');
-  const graph = JSON.parse(bytes.toString('utf8'));
-  const { layers } = graph;
-  if (graph.format !== format || graph.fingerprint !== fingerprint || graph.width !== width || graph.depth !== depth ||
-      summary.columnCount !== width * depth || !Array.isArray(layers) || layers.length !== summary.layerCount) {
-    throw new Error('Invalid graph header');
-  }
-  checkLimit('layers', layers.length);
-  let count = 0;
-  const regions = new Set();
-  const index = (i, size) => Number.isInteger(i) && i >= 0 && i < size;
-  for (const [i, [column, y, region, edges]] of layers.entries()) {
-    if (!index(column, summary.columnCount) || !Number.isFinite(y) || y < summary.bounds.min[1] - 1e-6 ||
-        y > summary.bounds.max[1] + 1e-6 || !index(region, summary.regionCount) || !Array.isArray(edges)) {
-      throw new Error('Invalid graph layer');
-    }
-    regions.add(region);
-    for (const [id, ...points] of edges) {
-      checkLimit('edges', ++count);
-      if (!index(id, layers.length) || id === i || points.some(p => !Array.isArray(p) || p.length !== 3 ||
-          !p.every(Number.isFinite))) throw new Error('Invalid graph edge');
-    }
-  }
-  if (count !== summary.edgeCount || regions.size !== summary.regionCount) throw new Error('Invalid graph counts');
+  const graph = JSON.parse(new TextDecoder().decode(bytes));
+  validateGraph(graph, summary, fingerprint);
+  return graph;
 }
 
 export async function loadMaps(directory, rows, snapshot) {
@@ -57,8 +37,8 @@ export async function loadMaps(directory, rows, snapshot) {
       const path = join(directory, row.file);
       checkLimit('bytes', (await stat(path)).size);
       verifyPayload(row, await readFile(path));
-    } catch {
-      maps.push(stale(row, 'invalidPayload'));
+    } catch (error) {
+      maps.push(stale(row, error.message === 'Legacy graph' ? 'rebakeRequired' : 'invalidPayload'));
       continue;
     }
     try {

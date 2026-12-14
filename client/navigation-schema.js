@@ -16,7 +16,36 @@ export const navigationSummary = required({
   columnCount: count, layerCount: count, edgeCount: count, regionCount: count, byteLength: count,
 });
 const byId = required({ mapId: text });
+const flag = { type: 'boolean' };
+const region = settings.bounds;
+const list = items => ({ type: 'array', items });
+const query = { mapId: text, start: point, destination: point, snapDistance: distance };
+const diagnostics = required({
+  bounds: region, layers: list(required({ position: point, region: count, reachable: flag })),
+  crossings: list(required({ from: point, to: point, allowed: flag })), blocked: list(point),
+});
+const route = object({
+  mapId: text, generation: count, start: point, destination: point, found: flag,
+  resolvedStart: point, resolvedDestination: point, waypoints: list(point), length: distance,
+  reason: { enum: ['outsideBounds', 'noSupport', 'insufficientClearance', 'noRoute'] },
+  diagnostics,
+}, ['mapId', 'generation', 'start', 'destination', 'found']);
+export const debugResult = object({
+  enabled: flag, mapId: text, generation: count, layerCount: count, rejectedCount: count,
+  route,
+}, ['enabled']);
 export const navigationOperations = {
+  find: {
+    name: 'navigation.findPath', description: 'Query a saved fresh map without a viewer. Optionally include connectivity inside diagnostics bounds.',
+    parameters: object({ ...query, diagnostics: region }, ['mapId', 'start', 'destination']), response: route,
+  },
+  debug: {
+    name: 'navigation.debug', description: 'Show a temporary viewer overlay for a map region and optional route. Disable with enabled:false.',
+    parameters: { oneOf: [required({ enabled: { enum: [false] } }),
+      object({ enabled: { enum: [true] }, mapId: text, bounds: region }, ['enabled', 'mapId']),
+      object({ enabled: { enum: [true] }, ...query, bounds: region }, ['enabled', 'mapId', 'start', 'destination'])] },
+    response: debugResult,
+  },
   bake: {
     name: 'navigation.bake', description: 'Bake static navigation in world meters, or replace mapId using complete settings. Standalone only.',
     parameters: object({ ...settings, mapId: text }, Object.keys(settings)), response: navigationSummary,

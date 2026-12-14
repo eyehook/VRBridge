@@ -1,6 +1,6 @@
 import { Box3, Vector3 } from 'three';
-import { permitsRise } from '../client/navigation-geometry.js';
-import { checkLimit } from './navigation.js';
+import { permitsRise } from './navigation-geometry.js';
+import { checkLimit } from './navigation-format.js';
 
 const eps = 1e-6;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -190,5 +190,5 @@ export function crossings(geometry, { profile, bounds }) {
     if (!move(b, true)) return null;
     return bends.filter((p, i) => !i || p.some((v, j) => Math.abs(v - bends[i - 1][j]) > eps));
   }
-  return { heights, valid, path };
+  return { heights, valid, path, clear };
 }

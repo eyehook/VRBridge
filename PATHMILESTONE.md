@@ -1,6 +1,6 @@
 # Group navigation implementation milestones
 
-December 14, 2026 · Milestones 1 and 2 complete · VRBridge 0.2.104
+December 14, 2026 · Milestones 1–3 complete · VRBridge 0.2.105
 
 [PATHAPI.md](PATHAPI.md) defines the proposed public contract. See the [map API](API.md#navigation-maps) for available operations. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
 
@@ -65,6 +65,19 @@ The limits in [API.md](API.md#navigation-maps) are initial resource guards. Host
 - Render the selected route, endpoint connectors, reachable layers and rejected crossings on demand. Limit geometry to the selected region and release it when disabled.
 
 **Exit test** — Compare ordered results in server and disconnected viewer across reloads, including symmetric detours, an isolated island, a one-way drop, vertically aligned decks and a destination across a thin wall. A failed snap cannot silently move to another reachable layer. Verify route length against the reported segments.
+
+### Milestone 3 verification
+
+Run `node --test` for the [route and overlay regression tests](test/navigation-route.test.js) and HTTP integration tests. Run `node benchmarks/navigation-geometry.js` to compare eight ordered results between Node and headless Chrome. Chrome disables further fetches after loading the map. All eight matched, including the symmetric detour, directed drop, isolated deck and thin wall. The Node tests also compare results after storage reload, check gaps, verify summed waypoint lengths, exhaust work and output budgets, and verify overlay disposal.
+
+Run `node benchmarks/navigation-route.js` for a loaded-map solver benchmark. On Apple M2 with Node v24.24.0, the layered 20 × 20 m courtyard at 0.25 m resolution encoded to 478,675 bytes with connector geometry. Verification and router construction took 16.45 ms. After five warmups, 100 solves per request produced the following results. These measurements exclude HTTP, disk reads and overlay creation.
+
+| Route | Waypoints | Length | Median | p95 | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Across courtyard, off-grid endpoints | 88 | 29.201 m | 0.509 ms | 0.843 ms | 1.056 ms |
+| Stairs and ramp to upper deck | 40 | 9.164 m | 0.107 ms | 0.258 ms | 2.166 ms |
+
+Version 0.2.104 maps require explicit replacement to supply connector geometry. [API.md](API.md#navigation-route-queries) covers snapping, limits, errors and the debug overlay. Quest latency, frame impact and visual inspection in the headset remain open.
 
 ## 4. Bind a group and move it offline
 

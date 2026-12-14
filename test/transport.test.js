@@ -351,7 +351,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
-    'navigation.bake', 'navigation.getMap', 'navigation.listMaps', 'navigation.deleteMap',
+    'navigation.findPath', 'navigation.debug', 'navigation.bake', 'navigation.getMap', 'navigation.listMaps', 'navigation.deleteMap',
     'sound.upload', 'sound.list', 'sound.delete',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
     'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
@@ -1087,10 +1087,20 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     base = await startBridge(4096);
     assert.deepEqual((await call('environment.get')).result.terrain, terrain);
     assert.deepEqual((await call('navigation.listMaps')).result, [baked.result]);
+    const query = { mapId: baked.result.mapId, start: [10.25,0.75,20.25], destination: [10.75,2.25,20.75] };
+    const route = await call('navigation.findPath', query);
+    assert.equal(route.result?.found, true, JSON.stringify(route));
+    assert.ok(Math.abs(route.result.length - Math.hypot(0.5,1.5,0.5)) < 1e-6);
+    assert.equal((await call('navigation.debug', { ...query, enabled: true })).error.code, 'DISCONNECTED');
+    const { navigationMaps } = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json')));
+    const assetUrl = base + '/navigation/assets/' + navigationMaps[0].checksum;
+    assert.equal((await (await fetch(assetUrl)).arrayBuffer()).byteLength, baked.result.byteLength);
     assert.equal((await call('scene.dependencies', { id: arch.id })).result.inbound[0].from.id, baked.result.mapId);
     await call('scene.delete', { id: arch.id });
     const key = { mapId: baked.result.mapId };
     assert.equal((await call('navigation.getMap', key)).result.fresh, false);
+    assert.equal((await call('navigation.findPath', query)).error.code, 'NAVIGATION_STALE');
+    assert.equal((await fetch(assetUrl)).status, 404);
     assert.deepEqual((await call('navigation.deleteMap', key)).result, key);
     const sample = { x: 10.5, z: 20.5 };
     assert.deepEqual(await state(), { connected: false });

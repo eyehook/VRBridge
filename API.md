@@ -40,8 +40,8 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
 | 403 | `FORBIDDEN` |
 | 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND`, `TEXTURE_NOT_FOUND`, `PATH_NOT_FOUND` |
-| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS`, `NAVIGATION_CONFLICT`, `NAVIGATION_UNAVAILABLE` |
-| 413 | `PAYLOAD_TOO_LARGE`, `NAVIGATION_LIMIT` |
+| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS`, `NAVIGATION_CONFLICT`, `NAVIGATION_UNAVAILABLE`, `NAVIGATION_STALE` |
+| 413 | `PAYLOAD_TOO_LARGE`, `NAVIGATION_LIMIT`, `NAVIGATION_BUDGET` |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
 | 500 | `EXECUTION_FAILED`, `INTERNAL_ERROR` |
 | 502 | `INVALID_RESPONSE` |
@@ -359,7 +359,7 @@ Use `input.getMode` without parameters to read the controller mode. Use `input.s
 
 ## Navigation maps
 
-Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. This release provides map authoring and inspection. Route queries and group travel are planned in [PATHMILESTONE.md](PATHMILESTONE.md).
+Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. Use [route queries](#navigation-route-queries) to test connectivity and [viewer diagnostics](#navigation-diagnostics-and-overlay) to inspect the result. Group travel is planned in [PATHMILESTONE.md](PATHMILESTONE.md).
 
 ```json
 {
@@ -394,6 +394,54 @@ Moving or action-controlled support fails with `NAVIGATION_UNAVAILABLE` and the 
 Relevant edits mark maps stale atomically. Changes to static world geometry, terrain placement, support flags or blocker classification can invalidate a map. Color changes, live blocker motion and normal restarts preserve freshness. The source revision records when inputs were captured. The bridge compares fingerprints before publishing. Conflicting edits during a bake return `NAVIGATION_CONFLICT`. Failed replacements preserve the previous generation. Batch previews leave maps untouched. Applied batches consider the final scene. `scene.clear` removes maps.
 
 Copy all of `scene-data/`, including `navigation/`, with the bridge stopped. Missing or corrupt payloads leave a readable summary with `fresh:false` and `staleReason:"invalidPayload"`. Other reasons include `inputsChanged`, `assetUnavailable` and a detailed `inputsUnavailable` message. Restore required assets and explicitly rebake with the same ID to refresh a stale map.
+
+### Navigation route queries
+
+Use `navigation.findPath` without a viewer. Supply the saved map ID, start and destination in world meters at foot level. For example, query the courtyard above after replacing the placeholder ID.
+
+```json
+{
+  "operation": "navigation.findPath",
+  "params": {
+    "mapId": "<map ID>",
+    "start": [0, 0, 0],
+    "destination": [4, 0, -6],
+    "snapDistance": 0.35
+  }
+}
+```
+
+The result echoes `mapId`, `generation`, `start` and `destination`. Each resolved graph anchor appears as `resolvedStart` or `resolvedDestination`. On success, `found:true` includes ordered world XYZ `waypoints` and `length` in meters. The polyline starts and ends at supported foot positions, including the validated connectors between those positions and the graph anchors. Projection from an off-surface request to foot height adds no travel distance. The same foot position needs one waypoint and zero travel.
+
+- `snapDistance` is a nonnegative 3D distance, defaulting to one map resolution. Both requests must be inside the bounds. The sampler checks local support at each requested X/Z, then tests nearby anchors by distance, breaking ties by X, Z and Y. A connector must pass footprint, solid clearance, step and drop checks in its direction of travel. Endpoints resolve independently before graph search. An unreachable deck stays selected.
+- Directed A* minimizes total 3D segment length between anchors. It uses straight-line distance as a lower bound, fixed neighbor order and stable node order for ties. Waypoints preserve validated bends, including vertical steps. Live obstacles do not affect this saved-map query.
+- `found:false` includes a `reason`. Check `outsideBounds` for out-of-range points, `noSupport` for absent support or samples beyond snapping distance, `insufficientClearance` for invalid foot poses or blocked connectors, and `noRoute` for disconnected anchors. If both endpoints fail, the start reason takes precedence.
+- An unknown ID returns `OBJECT_NOT_FOUND`. A stale map returns `NAVIGATION_STALE`. A failed payload read or verification returns `NAVIGATION_UNAVAILABLE`. Maps baked before 0.2.105 lack connector geometry and show `staleReason:"rebakeRequired"`. Rebake with complete settings and the same ID.
+- `NAVIGATION_BUDGET` means the query exceeded a limit. Reachability remains unproven. Per endpoint, at most 8,192 candidates and 256 connector attempts are considered. Search allows 65,536 expanded layers, 524,288 directed edge visits, 1,048,576 edge segments and 4,096 output waypoints. Try smaller maps, a coarser bake or a shorter snap distance.
+
+### Navigation diagnostics and overlay
+
+Add `"diagnostics":{"min":[-1,-1,-7],"max":[5,3,1]}` to the query parameters for local connectivity details. The result's `diagnostics` contains `bounds`, `layers` with world `position`, map-local `region` number and directed `reachable` flag from the resolved start, `crossings` with `from`, `to` and `allowed`, and `blocked` positions where candidate support failed the bake checks. Reachability considers the entire graph. Only samples and neighbor pairs in the requested box are returned. Diagnostics allow 1,024 horizontal columns, 2,048 displayed samples including blocked points and 8,192 directed crossings. Reachability uses the same layer and edge visit budgets as search. Reduce the box for dense maps.
+
+For a temporary viewer overlay, send the following request. Omit both endpoints for a connectivity view from the first displayed layer. Omit `bounds` only when the entire map fits the diagnostics limits.
+
+```json
+{
+  "operation": "navigation.debug",
+  "params": {
+    "enabled": true,
+    "mapId": "<map ID>",
+    "bounds": { "min": [-1, -1, -7], "max": [5, 3, 1] },
+    "start": [0, 0, 0],
+    "destination": [4, 0, -6],
+    "snapDistance": 0.35
+  }
+}
+```
+
+Green crosses indicate reachable layers and gray crosses indicate other layers. Red crosses show rejected samples. Short red marks point from a layer toward a rejected neighbor. Blue-gray lines show permitted travel. The route is yellow, connectors and snapped anchors are cyan, and requested endpoints are white. The viewer returns `layerCount`, `rejectedCount` for directed crossings, map ID and generation, and the local `route` result when endpoints were supplied.
+
+A connected viewer is required to issue debug commands. The viewer downloads and verifies the selected generation on demand. The displayed overlay and loaded solver can operate locally after disconnect. Send `{"operation":"navigation.debug","params":{"enabled":false}}` to release the overlay and its map. Replacement, invalidation, deletion or clearing the scene also removes it. Debug selections and query results are temporary.
 
 ## Walkable surfaces
 

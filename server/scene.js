@@ -1,5 +1,7 @@
+import { createRouter } from '../client/navigation-route.js';
+import { verifyPayload } from './navigation-storage.js';
 import { navigationOperations } from '../client/navigation-schema.js';
-import { capture, checkLimit, dimensions, refreshMaps, runBake, settingsOf } from './navigation.js';
+import { capture, checkLimit, digest, dimensions, refreshMaps, runBake, settingsOf } from './navigation.js';
 import { actionNodes, conditionKeys, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
 import { planClone } from './scene-clone.js';
@@ -35,7 +37,7 @@ import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.j
 import { lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
 
 export async function openScene(limits, transport) {
-  const { initial, save } = await openSceneStorage();
+  const { initial, save, readMap } = await openSceneStorage();
   const checks = new Map();
   async function check(kind, id, component, fallback, read) {
     if (!id) return null;
@@ -67,7 +69,7 @@ export async function openScene(limits, transport) {
   await check('texture', initial.sky?.textureId, 'sky', 'The default sky will be used.', checkTexture);
   const terrainAsset = await check('terrain', initial.terrain?.terrainId, 'active terrain', 'The flat floor will be used.', checkTerrainAsset);
   return createSceneState(limits, {
-    initial, save, sounds: await loadSounds(), terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
+    initial, save, readMap, sounds: await loadSounds(), terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
   });
 }
@@ -165,7 +167,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
 }
 
 export function createSceneState(limits, {
-  initial, save: persist, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
+  initial, save: persist, readMap, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
   validationTracks, sounds = new Map(),
 }) {
   let { nextId, floor = null, floorVisible = true, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
@@ -175,10 +177,11 @@ export function createSceneState(limits, {
   async function save(data, signal) {
     await persist(data, signal);
     navigationMaps = (data.navigationMaps ?? []).map(row => {
-      if (!row.bytes) return row;
+      if (!row.bytes || !readMap) return row;
       const { bytes, ...record } = row;
       return record;
     });
+    if (cachedRoute && !navigationMaps.includes(cachedRoute.row)) cachedRoute = undefined;
     revision = randomUUID();
   }
   let terrainSampler;
@@ -594,6 +597,8 @@ export function createSceneState(limits, {
   const summaries = () => navigationMaps.map(row => row.summary);
   const mapSnapshot = () => ({
     navigationMaps: summaries(),
+    navigationAssets: navigationMaps.filter(row => row.summary.fresh).map(({ summary, checksum, fingerprint }) =>
+      ({ mapId: summary.mapId, checksum, fingerprint })),
     bakedSupport: [...new Set(navigationMaps.flatMap(row => row.summary.fresh ? row.inputs.support : []))],
   });
   const mapChange = () => ({ type: 'scene.navigationMaps', ...mapSnapshot() });
@@ -603,8 +608,51 @@ export function createSceneState(limits, {
     return row;
   }
 
+  let cachedRoute;
+  function freshMap(mapId) {
+    const row = findMap(mapId);
+    if (!row.summary.fresh) throw new OperationError('NAVIGATION_STALE',
+      'Map ' + mapId + ' requires a rebake: ' + row.summary.staleReason);
+    return row;
+  }
+
+  async function mapBytes(row, signal) {
+    try {
+      const bytes = row.bytes ?? await readMap(row, signal);
+      if (!navigationMaps.includes(row) || bytes.length !== row.summary.byteLength || digest(bytes) !== row.checksum) {
+        throw new Error('Map changed or failed checksum verification.');
+      }
+      return bytes;
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new OperationError('NAVIGATION_UNAVAILABLE', 'Unable to read navigation map. Reload or rebake. ' + error.message);
+    }
+  }
+
   if (!validationTracks) {
     operations.push(...Object.values(navigationOperations));
+    registry.registerDefinition(navigationOperations.find, async (params, signal) => {
+      const row = freshMap(params.mapId);
+      const bytes = await mapBytes(row, signal);
+      if (cachedRoute?.row !== row) {
+        try {
+          cachedRoute = { row, router: createRouter(row.summary, verifyPayload(row, bytes)) };
+        } catch (error) {
+          throw new OperationError('NAVIGATION_UNAVAILABLE', 'Invalid map. Rebake before querying. ' + error.message);
+        }
+      }
+      return cachedRoute.router.find(params);
+    });
+    registry.registerDefinition(navigationOperations.debug, async (params, signal) => {
+      const row = params.enabled && freshMap(params.mapId);
+      if (!queryViewer) throw new OperationError('DISCONNECTED', 'Connect a viewer to display navigation.');
+      const reply = await queryViewer(navigationOperations.debug.name, params, signal);
+      if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
+      if (invalid(reply.result, navigationOperations.debug.response) || reply.result.enabled !== params.enabled ||
+          (row && (reply.result.mapId !== params.mapId || reply.result.generation !== row.summary.generation ||
+            !navigationMaps.includes(row)))) throw new OperationError('INVALID_RESPONSE', 'Viewer map state differs. Retry after sync.');
+      return reply.result;
+    });
     registry.registerDefinition(navigationOperations.list, summaries);
     registry.registerDefinition(navigationOperations.get, ({ mapId }) => findMap(mapId).summary);
     mutate(navigationOperations.delete, async ({ mapId }, signal) => {
@@ -1604,6 +1652,10 @@ export function createSceneState(limits, {
       };
     },
     authoredGeometry,
+    async navigationAsset(checksum) {
+      const row = navigationMaps.find(item => item.summary.fresh && item.checksum === checksum);
+      return row && mapBytes(row);
+    },
     *snapshot() {
       const unavailableScatter = [];
       for (const [id, collection] of collections) {

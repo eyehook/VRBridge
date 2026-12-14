@@ -1,3 +1,5 @@
+import { createNavigationDebug } from './navigation-debug.js';
+import { navigationOperations } from './navigation-schema.js';
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
@@ -44,6 +46,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let sampleTime = 0;
 
   const visibility = new Map();
+  const navigation = createNavigationDebug(scene);
   const bakedSupport = new Set();
   function syncBakedSupport(ids = []) {
     bakedSupport.clear();
@@ -749,6 +752,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         await transaction(message, signal);
         break;
       case 'scene.navigationMaps':
+        navigation.sync(message);
         syncBakedSupport(message.bakedSupport);
         break;
       case 'scene.path':
@@ -819,6 +823,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           if (authoredParticlePlayback.get(object.id) !== signature) entry.particles.playback(authored, freshSession);
           authoredParticlePlayback.set(object.id, signature);
         }
+        navigation.sync(message);
         syncBakedSupport(message.bakedSupport);
         syncBehaviors(message.behaviors, freshSession);
         floorVisible = message.floorVisible ?? true;
@@ -933,6 +938,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        navigation.sync({});
         bakedSupport.clear();
         sound.reset();
         ridePaths.clear();
@@ -977,6 +983,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     },
     readiness: () => ({ sceneLoaded, lastError: syncFailure ?? null }),
     registerDiagnostics(registry) {
+      registry.registerDefinition(navigationOperations.debug, navigation.debug);
       registry.registerDefinition(sceneLoadOperation, sceneLoad);
       registry.registerDefinition(inspectTransformOperation, inspectTransform);
     },

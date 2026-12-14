@@ -2,35 +2,12 @@ import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { Box3, Vector3 } from 'three';
 import { navigationInputs } from '../client/navigation-geometry.js';
-import { navigationOperations } from '../client/navigation-schema.js';
 import { primitive } from '../client/primitive.js';
-import { invalid, OperationError } from '../client/operations.js';
+import { OperationError } from '../client/operations.js';
 import { readMeshBounds } from './meshes.js';
 
-export const format = 1;
-export const limits = { columns: 131072, layers: 262144, edges: 1600000, bytes: 32 * 1024 * 1024, maps: 32, triangles: 300000 };
-
-export function checkLimit(key, value) {
-  if (value > limits[key]) throw new OperationError('NAVIGATION_LIMIT',
-    'Navigation ' + key + ' limit ' + limits[key] + ' exceeded. ' +
-    (key === 'maps' ? 'Delete an unused map.' : 'Use a coarser resolution, smaller region or simpler geometry.'));
-}
-
-export function dimensions(settings) {
-  const error = invalid(settings, navigationOperations.bake.parameters);
-  if (error) throw new OperationError('INVALID_PARAMETERS', error);
-  const { bounds: { min, max }, resolution, profile, name } = settings;
-  if (!name.trim() || min.some((v, i) => v >= max[i]) || profile.maxSlopeDegrees >= 90) {
-    throw new OperationError('INVALID_PARAMETERS', 'Supply a nonblank name, increasing XYZ bounds and slope below 90 degrees.');
-  }
-  const samples = i => Math.floor((max[i] - min[i]) / resolution + 1e-10) + 1;
-  const width = samples(0), depth = samples(2);
-  checkLimit('columns', width * depth);
-  if ([0, 2].some(i => min[i] + resolution === min[i])) {
-    throw new OperationError('INVALID_PARAMETERS', 'Resolution is below coordinate precision.');
-  }
-  return { width, depth };
-}
+import { format, checkLimit } from '../client/navigation-format.js';
+export { format, checkLimit, dimensions } from '../client/navigation-format.js';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const canonical = value => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)

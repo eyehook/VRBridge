@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { applicationFiles } from '../server/application.js';
 import { createSceneState } from '../server/scene.js';
+import { fixtures } from './navigation-cases.js';
 import { objects, sample, verify } from '../test/navigation-fixtures.js';
 
 const scene = createSceneState({ maxObjects: 128, maxDimension: 20, maxScale: 20 },
@@ -27,6 +28,17 @@ function measure(geometry) {
 const node = measure(sample(snapshot));
 console.log(cpus()[0].model, process.version, node);
 
+const bridge = createSceneState({ maxObjects: 128, maxDimension: 20, maxScale: 20 },
+  { initial: { objects: [], nextId: 0 }, async save() {}, publish() {} });
+async function call(operation, params) {
+  const reply = await bridge.execute(operation, params);
+  if (!reply.success) throw new Error(reply.error.message);
+  return reply.result;
+}
+const queries = await fixtures(call);
+const expected = await Promise.all(queries.map(query => call('navigation.findPath', query)));
+const [routeSnapshot] = bridge.snapshot().next().value;
+
 const page = await applicationFiles.get('/').load('test');
 const imports = page.match(/<script type="importmap">.*?<\/script>/)[0];
 const server = createServer(async ({ url }, res) => {
@@ -34,10 +46,31 @@ const server = createServer(async ({ url }, res) => {
     res.setHeader('Content-Type', 'text/html');
     return res.end(`${imports}<body><script type="module">
       import { verify, sample } from '/navigation-fixtures.js';
+      import { Scene } from 'three';
+      import { createNavigationDebug } from '/navigation-debug.js';
       const snapshot = ${JSON.stringify(snapshot)};
       verify(snapshot);
-      document.body.textContent = 'PASS ' + JSON.stringify((${measure})(sample(snapshot)));
+      const counts = (${measure})(sample(snapshot));
+      const scene = new Scene(), viewer = createNavigationDebug(scene);
+      const queries = ${JSON.stringify(queries)}, expected = ${JSON.stringify(expected)};
+      viewer.sync(${JSON.stringify(routeSnapshot)});
+      try {
+        await viewer.debug({ enabled: true, mapId: queries[0].mapId });
+        globalThis.fetch = async () => { throw new Error('offline'); };
+        for (const [i, params] of queries.entries()) {
+          const { route } = await viewer.debug({ enabled: true, ...params });
+          if (JSON.stringify(route) !== JSON.stringify(expected[i])) throw new Error('Different route ' + i);
+        }
+        await viewer.debug({ enabled: false });
+        if (scene.children.length) throw new Error('Overlay remains');
+        document.body.textContent = 'PASS ' + JSON.stringify({ ...counts, offlineRoutes: queries.length });
+      } catch (error) {
+        document.body.textContent = 'Failed: ' + error.message;
+      }
     </script>`);
+  }
+  if (url.startsWith('/navigation/assets/')) {
+    return res.end(await bridge.navigationAsset(url.split('/').pop()));
   }
   if (url === '/navigation-fixtures.js') {
     res.setHeader('Content-Type', 'text/javascript');
@@ -53,7 +86,7 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { stdout } = await promisify(execFile)(
     process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    ['--headless', '--disable-background-networking', '--user-data-dir=' + profile, '--dump-dom',
+    ['--headless', '--virtual-time-budget=10000', '--disable-background-networking', '--user-data-dir=' + profile, '--dump-dom',
       'http://127.0.0.1:' + server.address().port + '/'], { timeout: 30000 });
   const result = stdout.match(/<body>PASS (.*?)<\/body>/);
   if (!result) throw new Error('Viewer geometry fixtures failed. ' + stdout.slice(0, 500));
