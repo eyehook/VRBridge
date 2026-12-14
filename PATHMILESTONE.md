@@ -1,8 +1,8 @@
 # Group navigation implementation milestones
 
-December 14, 2026 · Milestone 1 complete · VRBridge 0.2.103
+December 14, 2026 · Milestones 1 and 2 complete · VRBridge 0.2.104
 
-[PATHAPI.md](PATHAPI.md) defines the proposed public contract. No navigation operation ships with this document. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
+[PATHAPI.md](PATHAPI.md) defines the proposed public contract. See the [map API](API.md#navigation-maps) for available operations. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
 
 ## Review and scope
 
@@ -42,6 +42,19 @@ On Apple M2, one 20 × 20 m pass at 0.25 m spacing ran 6,561 height queries and 
 - Integrate with `server/scene-storage.js`, scene snapshots and dependency reporting. Mark affected maps stale in the same transaction as a relevant edit, including newly introduced geometry. Treat batch previews as read-only. Keep expensive bakes outside edit batches in v1.
 
 **Exit test** — Reload a copied scene on a clean installation. Compare map identity and counts. Inject a failed write, a concurrent geometry edit and a corrupt payload. No partial replacement becomes usable. Moving a wall into the region invalidates the map. A material color edit, a runtime blocker move and a restart leave it usable.
+
+### Milestone 2 verification
+
+Run `node --test` for the regression suite. [Map tests](test/navigation-maps.test.js) cover the copied-scene restart, failed publication, invalidation, conflicting edit, corrupted payload, visibility and traversal cases. [Transport tests](test/transport.test.js) exercise discovery, an uploaded mesh, active terrain and a bridge restart. The sampler now indexes dense triangles, tests enclosed bodies using outward winding and checks 16 footprint rim probes. Very small holes between probes and inconsistent mesh winding remain limitations.
+
+Run `node benchmarks/navigation-bake.js` for the host benchmark. One Apple M2 run with Node v24.24.0 covered 20 × 20 m at 0.25 m resolution with a 0.1 m radius, 1.2 m height and 35° slope limit. Measurements include input capture, worker startup, graph construction and encoding. They exclude disk publication.
+
+| Scene | Columns | Layers | Directed edges | Regions | Bytes | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Implicit ground | 6,561 | 6,561 | 51,520 | 1 | 436,667 | 93.7 ms |
+| Stairs, ramp and decks | 6,561 | 6,877 | 53,662 | 1 | 477,811 | 749.6 ms |
+
+The limits in [API.md](API.md#navigation-maps) are initial resource guards. Host peak memory, larger scenes and Quest measurements remain open for qualification.
 
 ## 3. Prove route queries before movement
 

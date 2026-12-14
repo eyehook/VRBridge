@@ -34,13 +34,19 @@ export async function checkTerrainAsset(id) {
   return asset;
 }
 
-export async function readTerrainGrid({ id, manifest }) {
+export async function readTerrainGrid({ id, manifest }, verify = false) {
   const size = manifest.columns * manifest.rows * 2;
   if (!validId.test(id) || !Number.isSafeInteger(size) || size <= 0 || size > maxTerrainSamples * 2) {
     throw new OperationError('INVALID_PARAMETERS', 'The saved terrain manifest is invalid.');
   }
   try {
     const compressed = await readFile(join(directory, id, 'height.u16.gz'));
+    if (verify) {
+      const canonical = Object.fromEntries(Object.entries(manifest).sort(([a], [b]) => a.localeCompare(b)));
+      if (createHash('sha256').update(JSON.stringify(canonical)).update(compressed).digest('hex') !== id) {
+        throw new Error('Terrain checksum mismatch.');
+      }
+    }
     const grid = await decompress(compressed, { maxOutputLength: size });
     if (grid.length === size) return grid;
   } catch (error) {

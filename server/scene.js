@@ -1,3 +1,5 @@
+import { navigationOperations } from '../client/navigation-schema.js';
+import { capture, checkLimit, dimensions, refreshMaps, runBake, settingsOf } from './navigation.js';
 import { actionNodes, conditionKeys, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
 import { planClone } from './scene-clone.js';
@@ -169,8 +171,14 @@ export function createSceneState(limits, {
   let { nextId, floor = null, floorVisible = true, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
   let materials = new Map((initial.materials ?? []).map(row => [row.id, row]));
   let revision = randomUUID();
+  let navigationMaps = initial.navigationMaps ?? [], clearEpoch = 0;
   async function save(data, signal) {
     await persist(data, signal);
+    navigationMaps = (data.navigationMaps ?? []).map(row => {
+      if (!row.bytes) return row;
+      const { bytes, ...record } = row;
+      return record;
+    });
     revision = randomUUID();
   }
   let terrainSampler;
@@ -530,8 +538,19 @@ export function createSceneState(limits, {
     const { floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain } = settings;
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
-    await save({ materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
+    const previousMaps = navigationMaps;
+    const maps = cleared ? [] : options.navigationMaps ?? (validationTracks ? navigationMaps :
+      await refreshMaps(navigationMaps, { objects: nextObjects, animations: [...nextTracks.values()],
+        behaviors: savedBehaviors, terrain: nextTerrain }));
+    await save({ navigationMaps: maps, materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
       animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
+    if (cleared) clearEpoch++;
+    if (!validationTracks && !cleared && maps !== previousMaps) {
+      if (!change) change = mapChange();
+      else if (change.type === 'scene.transaction') change.changes.push(mapChange());
+      else if (binary) publish(mapChange());
+      else change = { type: 'scene.transaction', changes: [change, mapChange()] };
+    }
     materials = nextMaterials;
     locomotion = nextLocomotion;
     terrain = nextTerrain;
@@ -559,14 +578,85 @@ export function createSceneState(limits, {
     if (change) publish(change.type === 'scene.transaction' ? { ...change, revision } : change, binary);
   }
 
+  function enqueue(task) {
+    const pending = queue.then(task);
+    queue = pending.catch(() => {});
+    return pending;
+  }
+
   function mutate(definition, handler) {
-    registry.registerDefinition(definition, (params, signal) => {
-      const task = queue.then(() => {
-        signal?.throwIfAborted();
-        return handler(params, signal);
-      });
-      queue = task.catch(() => {});
-      return task;
+    registry.registerDefinition(definition, (params, signal) => enqueue(() => {
+      signal?.throwIfAborted();
+      return handler(params, signal);
+    }));
+  }
+
+  const summaries = () => navigationMaps.map(row => row.summary);
+  const mapSnapshot = () => ({
+    navigationMaps: summaries(),
+    bakedSupport: [...new Set(navigationMaps.flatMap(row => row.summary.fresh ? row.inputs.support : []))],
+  });
+  const mapChange = () => ({ type: 'scene.navigationMaps', ...mapSnapshot() });
+  function findMap(id) {
+    const row = navigationMaps.find(row => row.summary.mapId === id);
+    if (!row) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown navigation map. Use navigation.listMaps.');
+    return row;
+  }
+
+  if (!validationTracks) {
+    operations.push(...Object.values(navigationOperations));
+    registry.registerDefinition(navigationOperations.list, summaries);
+    registry.registerDefinition(navigationOperations.get, ({ mapId }) => findMap(mapId).summary);
+    mutate(navigationOperations.delete, async ({ mapId }, signal) => {
+      const row = findMap(mapId);
+      const maps = navigationMaps.filter(item => item !== row);
+      await commit(objects, nextId, null, signal, { navigationMaps: maps });
+      return { mapId };
+    });
+
+    let baking = false;
+    registry.registerDefinition(navigationOperations.bake, async (params, signal) => {
+      dimensions(params);
+      if (baking) throw new OperationError('BUSY', 'Another navigation bake is running.');
+      const previous = params.mapId ? findMap(params.mapId) : null;
+      if (!previous) checkLimit('maps', navigationMaps.length + 1);
+      const settings = structuredClone(settingsOf(params));
+      const sourceRevision = revision, epoch = clearEpoch;
+      const { objects: entities, animations, behaviors: definitions, terrain: selection } = authoredGeometry();
+      const snapshot = structuredClone({ objects: entities, animations, behaviors: definitions, terrain: selection });
+      baking = true;
+      try {
+        let input;
+        try {
+          input = await capture(snapshot, settings);
+        } catch (error) {
+          throw new OperationError('NAVIGATION_UNAVAILABLE', error.message);
+        }
+        const { bytes, checksum, counts } = await runBake({ ...input, settings }, signal);
+        return await enqueue(async () => {
+          signal?.throwIfAborted();
+          const summary = { ...settings, mapId: params.mapId ?? 'navigation-map-' + randomUUID(),
+            generation: (previous?.summary.generation ?? 0) + 1, sourceRevision,
+            fresh: true, staleReason: null, ...counts };
+          const row = { summary, bytes, checksum, file: 'map-' + randomUUID() + '.json',
+            inputs: input.inputs, fingerprint: input.fingerprint };
+          const [checked] = await refreshMaps([row], authoredGeometry());
+          if (!checked.summary.fresh || (previous && !navigationMaps.includes(previous)) || clearEpoch !== epoch) {
+            throw new OperationError('NAVIGATION_CONFLICT', 'Scene inputs or map changed during bake. Retry with the current scene.');
+          }
+          const maps = previous ? navigationMaps.map(item => item === previous ? row : item) : [...navigationMaps, row];
+          try {
+            await commit(objects, nextId, null, signal, { navigationMaps: maps });
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (error instanceof OperationError) throw error;
+            throw new OperationError('EXECUTION_FAILED', 'Could not publish the navigation map. Check scene storage. ' + error.message);
+          }
+          return summary;
+        });
+      } finally {
+        baking = false;
+      }
     });
   }
 
@@ -847,6 +937,12 @@ export function createSceneState(limits, {
         const actions = single ? [params] : params.actions;
         validateFlow(actions, undefined, actionSchema, key => initialStateValue(behaviors.state, key));
         const resolved = actions.map(resolveSeat);
+        for (const action of leaves(resolved)) {
+          if (action.type !== 'entity.setVisible') continue;
+          const map = navigationMaps.find(row => row.summary.fresh && row.inputs.support.includes(action.target));
+          if (map) throw new OperationError('NAVIGATION_CONFLICT',
+            'Cannot change visibility of baked support for ' + map.summary.mapId + '. Edit the authored scene instead.');
+        }
         for (const action of resolved) {
           if (action.type === 'flow.if') validateActions([action], undefined, tracks, behaviors, objects);
           else {
@@ -1256,7 +1352,7 @@ export function createSceneState(limits, {
       id, ...(definition.name !== undefined ? { name: definition.name } : {}), ...fields(definition),
     }));
     return {
-      source: 'savedScene', objectCount: objects.size, entities,
+      source: 'savedScene', ...(navigationMaps.length ? { navigationMaps: summaries() } : {}), objectCount: objects.size, entities,
       motions: links('motion', ({ target }) => ({ target })),
       volumes: links('volume', ({ anchor, querySets }) => ({ anchor, ...(querySets?.length ? { querySets } : {}) })),
       pressables: links('pressable', ({ target }) => ({ target })),
@@ -1435,7 +1531,7 @@ export function createSceneState(limits, {
   });
 
   function current() {
-    return { objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
+    return { navigationMaps, objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
   }
 
   async function transaction(operations, signal, apply) {
@@ -1464,7 +1560,12 @@ export function createSceneState(limits, {
       checkHierarchy(next.objects);
       const { changes, binary } = collector.finish(current(), next);
       signal?.throwIfAborted();
+      const previousMaps = navigationMaps;
+      const cleared = changes.some(change => change.type === 'scene.clear');
+      saved.navigationMaps = cleared ? [] : await refreshMaps(navigationMaps, saved);
       await save(saved, signal);
+      if (cleared) clearEpoch++;
+      else if (previousMaps !== saved.navigationMaps) changes.push(mapChange());
       ({ objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
       terrainSampler = undefined;
       for (const id of particlePlayback.keys()) if (!objects.has(id)) particlePlayback.delete(id);
@@ -1477,6 +1578,11 @@ export function createSceneState(limits, {
     operations.push(validateBatchOperation, applyBatchOperation);
     mutate(validateBatchOperation, ({ operations }, signal) => transaction(operations, signal, false));
     mutate(applyBatchOperation, ({ operations }, signal) => transaction(operations, signal, true));
+  }
+
+  function authoredGeometry() {
+    return { objects, collections, terrain, terrainAsset, revision, floor: floorVisible ? floor : null,
+      animations: [...tracks.values()], behaviors: serializeBehaviors() };
   }
 
   return {
@@ -1497,16 +1603,13 @@ export function createSceneState(limits, {
         maxBatchActions: behaviorLiveOperations.batch.parameters.properties.actions.maxItems,
       };
     },
-    authoredGeometry() {
-      return { objects, collections, terrain, terrainAsset, revision, floor: floorVisible ? floor : null,
-        animations: [...tracks.values()], behaviors: serializeBehaviors() };
-    },
+    authoredGeometry,
     *snapshot() {
       const unavailableScatter = [];
       for (const [id, collection] of collections) {
         if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
       }
-      yield [{ type: 'scene.snapshot', objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
+      yield [{ type: 'scene.snapshot', ...(navigationMaps.length ? mapSnapshot() : {}), objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
         ...(sounds.size ? { sounds: [...sounds.keys()] } : {}),
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),

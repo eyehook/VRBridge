@@ -44,6 +44,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let sampleTime = 0;
 
   const visibility = new Map();
+  const bakedSupport = new Set();
+  function syncBakedSupport(ids = []) {
+    bakedSupport.clear();
+    for (const id of ids) {
+      bakedSupport.add(id);
+      const entry = managed.get(id);
+      if (visibility.delete(id) && entry) entry.mesh.visible = entry.data.visible;
+    }
+  }
   const emission = new Map();
   const runtimePlayback = new Map();
   const authoredPlayback = new Map();
@@ -177,6 +186,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       throw new OperationError('OBJECT_NOT_FOUND', 'The action target is unavailable or has the wrong type.');
     }
     if (kind === 'entity') {
+      if (bakedSupport.has(target)) throw new OperationError('NAVIGATION_CONFLICT',
+        'Visibility of baked navigation support cannot change at runtime.');
       visibility.set(target, value);
       entry.mesh.visible = value;
     } else if (operation === 'burst') {
@@ -737,6 +748,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       case 'scene.transaction':
         await transaction(message, signal);
         break;
+      case 'scene.navigationMaps':
+        syncBakedSupport(message.bakedSupport);
+        break;
       case 'scene.path':
         if (message.added) ridePaths.set(message.added.id, message.added);
         if (message.deleted) ridePaths.delete(message.deleted);
@@ -805,6 +819,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           if (authoredParticlePlayback.get(object.id) !== signature) entry.particles.playback(authored, freshSession);
           authoredParticlePlayback.set(object.id, signature);
         }
+        syncBakedSupport(message.bakedSupport);
         syncBehaviors(message.behaviors, freshSession);
         floorVisible = message.floorVisible ?? true;
         ground?.setVisible(floorVisible);
@@ -918,6 +933,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        bakedSupport.clear();
         sound.reset();
         ridePaths.clear();
         unavailableScatter.clear();

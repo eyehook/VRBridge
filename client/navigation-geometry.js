@@ -2,6 +2,7 @@ import { Box3, Matrix4, Ray, Triangle, Vector3 } from 'three';
 import { createTransformEvaluator, entityMatrix } from './animation.js';
 import { spatialTargets, usesMatchedTarget } from './behavior-schema.js';
 import { leaves } from './conditions.js';
+import { buildIndex } from './detection.js';
 import { createHeightfield } from './heightfield.js';
 import { createParentFrame } from './parenting.js';
 import { primitive } from './primitive.js';
@@ -57,22 +58,65 @@ export function navigationInputs({ objects, animations = [], behaviors = {} }, e
   return { surfaces, blockers };
 }
 
-function worldTriangles({ object, matrix }, meshes) {
+function select(node, region, result) {
+  if (!node.bounds.intersectsBox(region)) return;
+  if (node.left) {
+    select(node.left, region, result);
+    select(node.right, region, result);
+  } else result.push(node);
+}
+
+function worldTriangles({ object, matrix }, meshes, reserve) {
   const geometry = object.meshId ? null : primitive[object.type](object.geometry);
   const data = geometry ? { positions: geometry.attributes.position.array, indices: geometry.index?.array }
     : meshes.get(object.meshId);
   if (!data) throw new Error('Missing navigation mesh ' + object.meshId + ' for ' + object.id);
   const { positions, indices } = data;
+  reserve?.((indices?.length ?? positions.length / 3) / 3);
   const triangles = [], bounds = new Box3();
   const vertex = i => new Vector3().fromArray(positions, 3 * (indices ? indices[i] : i)).applyMatrix4(matrix);
   for (let i = 0; i < (indices?.length ?? positions.length / 3); i += 3) {
     const t = new Triangle(vertex(i), vertex(i + 1), vertex(i + 2));
     bounds.expandByPoint(t.a).expandByPoint(t.b).expandByPoint(t.c);
-    triangles.push(t);
+    triangles.push({ t, normal: t.getNormal(new Vector3()), bounds: new Box3().setFromPoints([t.a, t.b, t.c]) });
   }
-  // A cylinder fully inside a thick box never intersects its boundary.
+  const index = triangles.length > 64 ? buildIndex(triangles.slice()) : null;
+  function query(region) {
+    if (!index) return triangles;
+    const results = [];
+    select(index, region, results);
+    return results;
+  }
+  // A fully enclosed cylinder never intersects the boundary. For a
+  // consistently wound solid, both rays from an interior point exit first.
   const inverse = object.type === 'box' ? matrix.clone().invert() : null;
-  return { object, bounds, triangles, inverse };
+  function contains(center) {
+    if (!bounds.containsPoint(center)) return false;
+    if (inverse) {
+      const p = center.clone().applyMatrix4(inverse), g = object.geometry;
+      return Math.abs(p.x) < g.width / 2 && Math.abs(p.y) < g.height / 2 && Math.abs(p.z) < g.depth / 2;
+    }
+    const column = bounds.clone();
+    column.min.x = column.max.x = center.x;
+    column.min.z = column.max.z = center.z;
+    const candidates = query(column);
+    const ray = new Ray(center), hit = new Vector3();
+    for (const sign of [-1, 1]) {
+      ray.direction.set(0, sign, 0);
+      let nearest = Infinity, exiting = false;
+      for (const { t, normal } of candidates) {
+        if (!ray.intersectTriangle(t.a, t.b, t.c, false, hit)) continue;
+        const distance = Math.abs(hit.y - center.y);
+        if (distance < nearest) {
+          nearest = distance;
+          exiting = sign * normal.y > 0;
+        }
+      }
+      if (!exiting) return false;
+    }
+    return true;
+  }
+  return { object, bounds, query, contains };
 }
 
 // Clip to the open body slab before projecting. A floor touching the feet
@@ -126,27 +170,29 @@ export function permitsRise(delta, { maxStep, maxDrop }) {
 
 // meshes holds decoded mesh-format data. Terrain bytes are the uncompressed
 // little-endian grid belonging to the selected asset.
-export function createNavigationGeometry(snapshot, { meshes = new Map(), terrainBytes, excludeGroupId } = {}) {
-  const { surfaces, blockers } = navigationInputs(snapshot, excludeGroupId);
+export function createNavigationGeometry(snapshot, { meshes = new Map(), terrainBytes, excludeGroupId, prepared, reserve } = {}) {
+  const { surfaces, blockers } = prepared ?? navigationInputs(snapshot, excludeGroupId);
   const { terrain, terrainAsset } = snapshot;
   if (terrain && (!terrainBytes || terrainAsset?.id !== terrain.terrainId)) {
     throw new Error('Missing navigation terrain ' + terrain.terrainId);
   }
   const field = terrain && createHeightfield(terrainAsset.manifest, terrain.origin, terrainBytes);
-  const rows = surfaces.map(row => worldTriangles(row, meshes));
-  const ray = new Ray(new Vector3(), new Vector3(0, -1, 0)), hit = new Vector3(), normal = new Vector3();
+  const rows = surfaces.map(row => worldTriangles(row, meshes, reserve));
+  const ray = new Ray(new Vector3(), new Vector3(0, -1, 0)), hit = new Vector3(), column = new Box3();
   return {
-    blockers,
+    blockers, rows, field,
     heights(x, z, maxSlopeDegrees = 90) {
       const values = [];
       const ground = field ? field.height(x, z, Math.tan(maxSlopeDegrees * Math.PI / 180) + epsilon) : 0;
       if (ground !== null) values.push(ground);
       const minimum = Math.cos(maxSlopeDegrees * Math.PI / 180) - epsilon;
-      for (const { object, bounds, triangles } of rows) {
+      for (const { object, bounds, query } of rows) {
         if (!object.walkable || x < bounds.min.x || x > bounds.max.x || z < bounds.min.z || z > bounds.max.z) continue;
         ray.origin.set(x, bounds.max.y + 1, z);
-        for (const t of triangles) {
-          if (ray.intersectTriangle(t.a, t.b, t.c, true, hit) && t.getNormal(normal).y >= minimum) values.push(hit.y);
+        column.min.set(x, bounds.min.y, z);
+        column.max.set(x, bounds.max.y, z);
+        for (const { t, normal } of query(column)) {
+          if (ray.intersectTriangle(t.a, t.b, t.c, true, hit) && normal.y >= minimum) values.push(hit.y);
         }
       }
       values.sort((a, b) => a - b);
@@ -159,17 +205,10 @@ export function createNavigationGeometry(snapshot, { meshes = new Map(), terrain
       if (from.y !== to.y) throw new Error('Horizontal clearance requires equal foot heights.');
       const region = new Box3().setFromPoints([from, to]).expandByVector(new Vector3(radius, 0, radius));
       region.max.y += height;
-      for (const { object, bounds, triangles, inverse } of rows) {
+      for (const { object, bounds, query, contains } of rows) {
         if (!object.collidable || !bounds.intersectsBox(region)) continue;
-        if (inverse) {
-          const center = from.clone();
-          center.y += height / 2;
-          center.applyMatrix4(inverse);
-          const g = object.geometry;
-          if (Math.abs(center.x) < g.width / 2 && Math.abs(center.y) < g.height / 2 &&
-              Math.abs(center.z) < g.depth / 2) return object.id;
-        }
-        if (triangles.some(t => intersectsBody(t, from, to, radius, height))) return object.id;
+        if (contains(new Vector3(from.x, from.y + height / 2, from.z))) return object.id;
+        if (query(region).some(({ t }) => intersectsBody(t, from, to, radius, height))) return object.id;
       }
       return null;
     },

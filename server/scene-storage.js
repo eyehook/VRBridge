@@ -1,3 +1,4 @@
+import { loadMaps, stageMaps } from './navigation-storage.js';
 import { bindMaterial, storedObject } from './materials.js';
 import { createHeightfield } from '../client/heightfield.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
@@ -15,13 +16,12 @@ import { invalid } from '../client/operations.js';
 
 import { join } from 'node:path';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
-import { instanceDirectory, instanceFilename, sceneDirectory } from './scene-paths.js';
+import { instanceFilename, sceneDirectory } from './scene-paths.js';
 
-const file = join(sceneDirectory, 'scene.json');
 const definitions = sceneOperations({ maxDimension: 1000, maxScale: 1000 });
 const recipeSchema = definitions.createInstances.parameters.properties.recipe;
 const rowSchema = definitions.getInstances.response.properties.instances.items;
-const binaryUrl = name => join(instanceDirectory, name);
+
 
 function withDefaultLights(objects, nextId) {
   const defaults = [
@@ -35,7 +35,12 @@ function withDefaultLights(objects, nextId) {
   }))];
 }
 
-export async function openSceneStorage() {
+export async function openSceneStorage(directory = sceneDirectory, writeManifest = writeFile) {
+  const file = join(directory, 'scene.json');
+  const instanceDirectory = join(directory, 'instances');
+  const binaryUrl = name => join(instanceDirectory, name);
+  const mapDirectory = join(directory, 'navigation');
+  let mapFiles = new Set();
   let assets = new Map();
   const initial = await load();
 
@@ -51,7 +56,7 @@ export async function openSceneStorage() {
       throw error;
     }
     try {
-      const { format, nextId, objects, materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], paths = [], behaviors = {}, floor = null, floorVisible = true, sky = null, terrain = null, locomotion } = JSON.parse(bytes);
+      const { format, nextId, objects, navigationMaps = [], materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], paths = [], behaviors = {}, floor = null, floorVisible = true, sky = null, terrain = null, locomotion } = JSON.parse(bytes);
       if (invalid(materials, definitions.listMaterials.response) || new Set(materials.map(m => m.id)).size !== materials.length) {
         throw new Error('Invalid saved materials.');
       }
@@ -64,7 +69,7 @@ export async function openSceneStorage() {
           bindMaterial(o, {}, library);
         } else if (o.overrides !== undefined) throw new Error('Orphaned material overrides.');
       }
-      if ((format !== 5 && format !== 6 && format !== 7) || !Number.isSafeInteger(nextId) || nextId < 0 ||
+      if ((format !== 5 && format !== 6 && format !== 7 && format !== 8) || !Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, { type: 'array', items: definitions.get.response }) || invalid(floor, floorSchema) || typeof floorVisible !== 'boolean' || invalid(sky, skySchema) || invalid(terrain, terrainSelection) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
           objects.some(({ type, geometry }) => geometry && geometryIssue(type, geometry)) ||
@@ -149,23 +154,25 @@ export async function openSceneStorage() {
           throw new Error(`Invalid saved ${kind} definitions or duplicate IDs.`);
         }
       }
+      const maps = await loadMaps(mapDirectory, navigationMaps, { objects, animations, behaviors, terrain });
+      mapFiles = new Set(maps.map(row => row.file));
       // Cross-references are validated after animation restoration in createSceneState.
       return {
         nextId: format === 5 ? nextId + 2 : nextId, objects: format === 5 ? withDefaultLights(objects, nextId) : objects,
-        collections, materials, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion,
+        navigationMaps: maps, collections, materials, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion,
       };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
   }
 
-  async function save({ objects, materials = [], nextId, collections, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion }, signal) {
-    const temporary = join(sceneDirectory, `scene-${randomUUID()}.tmp`);
+  async function save({ objects, navigationMaps = [], materials = [], nextId, collections, animations, paths, behaviors, floor, floorVisible, sky, terrain, locomotion }, signal) {
+    const temporary = join(directory, `scene-${randomUUID()}.tmp`);
     const nextAssets = new Map();
     const staged = [];
     let committed = false;
     try {
-      await mkdir(sceneDirectory, { recursive: true });
+      await mkdir(directory, { recursive: true });
       const scatterRecipes = {};
       const scatterTerrainFrames = {};
       for (const [id, collection] of collections) {
@@ -186,11 +193,16 @@ export async function openSceneStorage() {
         await writeFile(url, packInstances(collection.rows), { flag: 'wx', signal });
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
+      const maps = await stageMaps(mapDirectory, navigationMaps, mapFiles, staged, signal);
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeFile(temporary, JSON.stringify({ format: 7, objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      await writeManifest(temporary, JSON.stringify({ format: maps.length ? 8 : 7, ...(maps.length ? { navigationMaps: maps } : {}), objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;
+      const previousFiles = mapFiles;
+      mapFiles = new Set(maps.map(row => row.file));
+      await Promise.all([...previousFiles].filter(name => !mapFiles.has(name))
+        .map(name => rm(join(mapDirectory, name), { force: true }).catch(() => {})));
       const obsolete = [...assets].filter(([id, asset]) => nextAssets.get(id) !== asset);
       assets = nextAssets;
       await Promise.all(obsolete.map(([, asset]) => rm(binaryUrl(asset.file), { force: true }).catch(() => {})));

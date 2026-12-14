@@ -78,7 +78,7 @@ export function visitBehavior(kind, d, visit) {
   walk(actions, 'actions');
 }
 
-export function relationships({ objects, tracks, paths, behaviors, materials, collections, floor, sky, terrain }) {
+export function relationships({ navigationMaps = [], objects, tracks, paths, behaviors, materials, collections, floor, sky, terrain }) {
   const edges = [], nodes = new Map();
   function node(kind, id) {
     if (!nodes.has(kind)) nodes.set(kind, new Set());
@@ -103,6 +103,13 @@ export function relationships({ objects, tracks, paths, behaviors, materials, co
     link('entity', track.targetId, 'targetId');
     link('path', track.pathId, 'pathId');
     link('sync', track.syncId, 'syncId');
+  }
+  for (const { summary, inputs } of navigationMaps) {
+    const link = node('navigationMap', summary.mapId);
+    for (const id of inputs.entities) link('entity', id, 'inputs.entities');
+    for (const id of inputs.blockers) link('entity', id, 'inputs.blockers');
+    for (const id of inputs.meshes) link('mesh', id, 'inputs.meshes');
+    if (inputs.terrainId) link('terrain', inputs.terrainId, 'inputs.terrainId');
   }
   const env = node('environment', 'environment');
   env('texture', floor?.textureId, 'floor.textureId');

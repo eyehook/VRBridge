@@ -1,3 +1,4 @@
+import { navigationSummary } from './navigation-schema.js';
 import { terrainSelection, terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
@@ -288,7 +289,7 @@ export function sceneOperations(limits) {
     deleteMaterial: operation('material.delete', 'Reject referenced materials unless inline is true.', object({ id, inline: boolean }, ['id']), object({ id, detached: array(id) }, ['id', 'detached'])),
     dependencies: operation('scene.dependencies', 'Read direct saved links in both directions with field paths.',
       object({ id: reference, kind: { enum: ['entity', 'material', 'animation', 'path', 'trigger', 'volume', 'motion',
-        'control', 'pressable', 'timer', 'state', 'mesh', 'texture', 'sound', 'terrain', 'environment', 'sync'] } }, ['id']),
+        'control', 'pressable', 'timer', 'state', 'mesh', 'texture', 'sound', 'terrain', 'environment', 'sync', 'navigationMap'] } }, ['id']),
       object({ inbound: array(record), outbound: array(record) }, ['inbound', 'outbound'])),
     clone: operation('scene.clone', 'Copy a subtree with a world offset. Share assets, optionally copy tracks and dependent behaviors.',
       object({ id: reference, label, offset: position, animations: boolean, behaviors: { enum: ['none', 'internal'] },
@@ -298,7 +299,7 @@ export function sceneOperations(limits) {
       object(), object({
         source: { enum: ['savedScene'] },
         objectCount: nonnegativeInteger,
-        entities: array(object(summaryEntity, ['id', 'type'])),
+        navigationMaps: array(navigationSummary), entities: array(object(summaryEntity, ['id', 'type'])),
         motions: behaviorLink({ target: id }),
         volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
         pressables: behaviorLink({ target: id }),

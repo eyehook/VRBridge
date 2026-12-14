@@ -351,6 +351,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
+    'navigation.bake', 'navigation.getMap', 'navigation.listMaps', 'navigation.deleteMap',
     'sound.upload', 'sound.list', 'sound.delete',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
     'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
@@ -1072,9 +1073,25 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('environment.update', { terrain: { ...terrain, spawn: [0, 0] } })).error.code, 'INVALID_PARAMETERS');
     assert.deepEqual((await call('environment.update', { terrain })).result.terrain, terrain);
     await call('scene.clear');
+    const uploaded = (await call('mesh.list')).result[0];
+    const arch = (await call('scene.create', { type: 'mesh', meshId: uploaded.meshId,
+      position: [10.5, 3, 20.5], collidable: true })).result;
+    const baked = await call('navigation.bake', {
+      name: 'Terrain', bounds: { min: [10.25,0,20.25], max: [10.75,5,20.75] }, resolution: 0.25,
+      profile: { radius: 0.05, height: 1, maxSlopeDegrees: 70, maxStep: 0.15, maxDrop: 0.2 },
+    });
+    assert.equal(baked.success, true, JSON.stringify(baked.error));
+    assert.equal(baked.result.layerCount, 9);
+    assert.equal(baked.result.regionCount, 1);
     await stopBridge();
     base = await startBridge(4096);
     assert.deepEqual((await call('environment.get')).result.terrain, terrain);
+    assert.deepEqual((await call('navigation.listMaps')).result, [baked.result]);
+    assert.equal((await call('scene.dependencies', { id: arch.id })).result.inbound[0].from.id, baked.result.mapId);
+    await call('scene.delete', { id: arch.id });
+    const key = { mapId: baked.result.mapId };
+    assert.equal((await call('navigation.getMap', key)).result.fresh, false);
+    assert.deepEqual((await call('navigation.deleteMap', key)).result, key);
     const sample = { x: 10.5, z: 20.5 };
     assert.deepEqual(await state(), { connected: false });
     const heights = await Promise.all([call('terrain.getHeight', sample), call('terrain.getHeight', sample)]);

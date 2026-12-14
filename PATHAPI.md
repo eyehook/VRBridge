@@ -1,8 +1,8 @@
 # Proposed navigation API
 
-December 14, 2026 · VRBridge 0.2.102 · Design proposal only
+December 14, 2026 · VRBridge 0.2.104 · Map authoring implemented
 
-See [implementation milestones](PATHMILESTONE.md) for sequencing and acceptance tests. These operations are proposed and unavailable in the current runtime.
+See [implementation milestones](PATHMILESTONE.md) for sequencing and acceptance tests. The [map operations](API.md#navigation-maps) ship in 0.2.104. Routing, debug overlays, bindings and movement remain proposals.
 
 A managed group can move toward a destination at an authored speed. The viewer finds a traversable route and follows it locally. Existing path animations remain the tool for authored routes and timing, such as a banked coaster circuit.
 

@@ -40,8 +40,8 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
 | 403 | `FORBIDDEN` |
 | 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND`, `TEXTURE_NOT_FOUND`, `PATH_NOT_FOUND` |
-| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS` |
-| 413 | `PAYLOAD_TOO_LARGE` |
+| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS`, `NAVIGATION_CONFLICT`, `NAVIGATION_UNAVAILABLE` |
+| 413 | `PAYLOAD_TOO_LARGE`, `NAVIGATION_LIMIT` |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
 | 500 | `EXECUTION_FAILED`, `INTERNAL_ERROR` |
 | 502 | `INVALID_RESPONSE` |
@@ -202,7 +202,7 @@ By default no tracks or behaviors copy. `animations:true` starts copied tracks f
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
 | `scene.inspectTransform` | Takes an ID or group label in `id`. Samples the viewer's latest world pivot and matrix after queued scene edits. Requires a connected viewer. |
 | `scene.delete` | Takes `id`, removes a managed entity from the saved scene, and returns `{id, deleted: true}`. |
-| `scene.clear` | Saves an empty scene, including removal of lights and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
+| `scene.clear` | Saves an empty scene, including removal of lights, navigation maps and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
 
 ### Transform ownership and frame order
 
@@ -356,6 +356,44 @@ For a star field or cloud panorama, upload a seamless 360° equirectangular imag
 ## Controller input modes
 
 Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes Admin Settings and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
+
+## Navigation maps
+
+Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. This release provides map authoring and inspection. Route queries and group travel are planned in [PATHMILESTONE.md](PATHMILESTONE.md).
+
+```json
+{
+  "operation": "navigation.bake",
+  "params": {
+    "name": "Courtyard",
+    "bounds": { "min": [-10, -1, -10], "max": [10, 7, 10] },
+    "resolution": 0.25,
+    "profile": {
+      "radius": 0.3, "height": 1.2, "maxSlopeDegrees": 30,
+      "maxStep": 0.2, "maxDrop": 0.3
+    }
+  }
+}
+```
+
+| Operation | Parameters and result |
+| --- | --- |
+| `navigation.bake` | Supply all settings above. Omit `mapId` for a new map. Include an existing `mapId` for an atomic replacement with the same ID and incremented generation. Returns the saved summary. |
+| `navigation.getMap` | Send `{"mapId":"<map ID>"}` to read a summary, including stale maps. |
+| `navigation.listMaps` | Send `{}` for summaries in creation order. |
+| `navigation.deleteMap` | Send `{"mapId":"<map ID>"}` to remove the saved map and return its `mapId`. |
+
+Each summary includes settings, `mapId`, `generation`, `sourceRevision`, `fresh`, `staleReason`, `columnCount`, `layerCount`, `edgeCount`, `regionCount` and `byteLength`. Columns start at minimum X/Z and include the maximum when aligned. Bounds limit foot positions. Each eligible height in a column contributes one layer. Edges are directed. Regions count mutually reachable layers, so a one-way drop may connect separate regions. An empty map has zero layers and regions. Use `scene.summary` for saved maps and `scene.dependencies` with `{"kind":"navigationMap","id":"<map ID>"}` for bake inputs. Stale dependencies describe the last bake.
+
+All numbers must be finite. Supply increasing bounds on all axes, positive resolution, radius and height, slope from 0 inclusive to 90 exclusive in degrees, and nonnegative step and drop in meters. Use a nonblank name up to 128 characters. Limits are 32 maps per scene and 131,072 columns, 262,144 layers, 1,600,000 edges, 300,000 input triangles and 32 MiB encoded per map. A `NAVIGATION_LIMIT` error identifies the limit. Try a smaller area, coarser resolution or simpler geometry. Only one bake runs at a time. A second returns `BUSY`. Map operations are standalone.
+
+The bake uses terrain or implicit ground at Y = 0 even with a hidden grid. Visible static `walkable` primitives and meshes supply extra heights. Static `collidable` surfaces constrain an upright cylinder. Geometry near the bounds can affect clearance even when its pivot lies outside. The sampler checks the center and 16 rim probes for support, sweeps the body along slopes and steps, and requires both adjacent cardinal passages for diagonal travel. Very small footprint holes between probes can be missed. Use consistently wound closed meshes for solid interiors.
+
+Moving or action-controlled support fails with `NAVIGATION_UNAVAILABLE` and the affected IDs. Transform tracks, motion, pressables, tracked parenting and visibility actions also apply through ancestors. Movable solids are recorded as live blockers and excluded from static clearance. A fresh bake restores the authored visibility of its support and ancestors. Runtime visibility actions on them return `NAVIGATION_CONFLICT`.
+
+Relevant edits mark maps stale atomically. Changes to static world geometry, terrain placement, support flags or blocker classification can invalidate a map. Color changes, live blocker motion and normal restarts preserve freshness. The source revision records when inputs were captured. The bridge compares fingerprints before publishing. Conflicting edits during a bake return `NAVIGATION_CONFLICT`. Failed replacements preserve the previous generation. Batch previews leave maps untouched. Applied batches consider the final scene. `scene.clear` removes maps.
+
+Copy all of `scene-data/`, including `navigation/`, with the bridge stopped. Missing or corrupt payloads leave a readable summary with `fresh:false` and `staleReason:"invalidPayload"`. Other reasons include `inputsChanged`, `assetUnavailable` and a detailed `inputsUnavailable` message. Restore required assets and explicitly rebake with the same ID to refresh a stale map.
 
 ## Walkable surfaces
 
