@@ -166,3 +166,63 @@ test('thresholds sample final state values, preserve trigger order, and defer ca
   tick(6);
   assert.equal(await read('status'), 'Ready A B C B');
 });
+
+const compare = (op, left, right) => ({ op, left, right });
+const guard = compare('eq', ref('active'), literal(true));
+const branch = (condition, ...steps) => ({ type: 'flow.if', condition, then: steps });
+
+test('guard rejection preserves once and cooldown, and offline branches use live state and independent draws', async () => {
+  const { definitions, runtime, run, read, execute, tick } = viewer();
+  const random = action('set', 'bonus', { ref: 'random', seed: 0 });
+  const choice = branch({ op: 'all', conditions: [guard, { op: 'not', condition: compare('lt', ref('score'), ref('bonus')) }] },
+    action('toggle', 'active'), { ...branch(guard, random), else: [action('add', 'score', literal(1))] });
+  definitions.trigger[0].definition = { ...definitions.trigger[0].definition, condition: guard, once: true, cooldown: 10, actions: [choice] };
+  runtime.sync(definitions, true);
+  const inspect = () => run('trigger.inspect', { id: 'count' });
+  tick(0);
+  const skipped = await inspect();
+  assert.equal(skipped.lastCondition.result, false);
+  assert.equal(skipped.last, null);
+  assert.equal(skipped.consumed, false);
+  assert.equal(skipped.cooldownRemaining, 0);
+  await execute(action('toggle', 'active'));
+  tick(1);
+  const fired = await inspect();
+  assert.equal(fired.consumed, true);
+  assert.equal(fired.lastCondition.result, true);
+  assert.deepEqual(fired.last.branches.map(b => b.selected), ['then', 'else']);
+  assert.equal(fired.random[0].draws, 0);
+  assert.equal(fired.random[0].path, '/then/1/then/0/operand');
+  assert.equal(await read('score'), 101);
+});
+
+test('conditional batches stop on nested failure and report the full path', async () => {
+  const { run, read, execute } = viewer();
+  const toggle = action('toggle', 'active');
+  assert.equal((await execute(branch(guard, toggle))).branches[0].selected, 'none');
+  const check = { op: 'any', conditions: [guard, compare('ne', ref('status'), literal('Ready'))] };
+  const result = await run('action.executeBatch', { actions: [toggle, branch(check,
+    action('set', 'bonus', literal(0)), branch(guard, action('divide', 'score', ref('bonus'))), toggle), toggle] });
+  assert.equal(result.error.path, '/actions/1/then/1/then/0');
+  assert.equal(result.completed, 1);
+  assert.equal(result.remaining, 1);
+  assert.equal(await read('bonus'), 0);
+  assert.equal(await read('active'), true);
+});
+
+test('flow limits and types apply before any effects, even in skipped branches', async () => {
+  const { call, read } = viewer();
+  const toggle = action('toggle', 'active');
+  let nested = toggle, deep = guard;
+  for (let i = 0; i < 5; i++) nested = branch(guard, nested);
+  for (let i = 0; i < 8; i++) deep = { op: 'not', condition: deep };
+  for (const invalid of [nested, branch(deep, toggle), branch(guard, ...Array(31).fill(toggle)),
+    branch({ op: 'any', conditions: Array(64).fill(guard) }, toggle),
+    branch(compare('gt', ref('active'), literal(false)), toggle),
+    branch(compare('eq', ref('score'), literal('100')), toggle),
+    branch(guard, { type: 'unknown' }), branch(guard, branch({ op: 'not', condition: {} }, toggle))]) {
+    const reply = await call('action.executeBatch', { actions: [toggle, invalid] });
+    assert.equal(reply.error.code, 'INVALID_PARAMETERS');
+    assert.equal(await read('active'), false);
+  }
+});

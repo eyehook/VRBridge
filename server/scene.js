@@ -1,3 +1,4 @@
+import { actionNodes, conditionKeys, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
 import { planClone } from './scene-clone.js';
 import { defaults, bindMaterial, resolveMaterial } from './materials.js';
@@ -10,7 +11,7 @@ import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
-import { uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
+import { actionSchema, triggerAction, uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
 import { burstIssue, maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
@@ -115,6 +116,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
   }
   function hasTarget(action) {
+    if (action.type === 'flow.if') return leaves([action]).every(hasTarget);
     const { type, target } = action;
     if (type === 'sound.play') return !action.anchor || anchorExists(action.anchor);
     if (type === 'sound.stop') return true;
@@ -520,7 +522,7 @@ export function createSceneState(limits, {
       : hasDeletion && !options.behaviors ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
     // Reparenting, scale edits and control bindings can invalidate existing seats.
     for (const { definition } of nextBehaviors.trigger.values()) {
-      for (const action of definition.actions) {
+      for (const action of leaves(definition.actions)) {
         if (action.type === 'player.attach') checkSeat(action, nextObjects, nextTracks, nextBehaviors);
       }
     }
@@ -581,7 +583,7 @@ export function createSceneState(limits, {
     mutate(soundOperations.delete, async ({ soundId }) => {
       if (!sounds.has(soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Unknown sound ID.');
       for (const { id, definition } of behaviors.trigger.values()) {
-        if (definition.actions.some(a => a.soundId === soundId)) {
+        if (leaves(definition.actions).some(a => a.soundId === soundId)) {
           throw new OperationError('SOUND_IN_USE', 'Remove the sound reference from trigger ' + id + ' first.');
         }
       }
@@ -624,7 +626,9 @@ export function createSceneState(limits, {
     for (const { id, definition } of behaviors.trigger.values()) {
       const { source, actions } = definition;
       if ((source.type === 'stateThreshold' && source.key === key) ||
-          actions.some(action => isStateAction(action.type) && stateActionKeys(action).includes(key))) {
+          conditionKeys(definition.condition).includes(key) ||
+          actionNodes(actions).some(action => action.type === 'flow.if' ? conditionKeys(action.condition).includes(key)
+            : isStateAction(action.type) && stateActionKeys(action).includes(key))) {
         throw new OperationError('INVALID_PARAMETERS', `State key ${JSON.stringify(key)} is referenced by trigger ${id}. Edit or delete the trigger first.`);
       }
     }
@@ -647,7 +651,49 @@ export function createSceneState(limits, {
   }
 
   function resolveSeat(action) {
+    if (action.type === 'flow.if') return { ...action, then: action.then.map(resolveSeat),
+      ...(action.else && { else: action.else.map(resolveSeat) }) };
     return action.type === 'player.attach' ? { ...action, targetId: reference(action.targetId).id } : action;
+  }
+
+  function validateActions(actions, id, availableTracks, definitions, entities) {
+    for (const action of leaves(actions)) {
+      validateRandomAction(action);
+      if (action.type === 'sound.stop') continue;
+      if (action.type === 'sound.play') {
+        if (!sounds.has(action.soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Use a soundId from sound.list.');
+        if (action.anchor?.kind === 'entity') lookup(action.anchor.id, entities);
+        continue;
+      }
+      if (usesMatchedTarget(action)) continue;
+      if (action.type === 'player.attach') checkSeat(action, entities, availableTracks, definitions);
+      else if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
+      else if (isStateAction(action.type)) validateStateAction(action, definitions.state);
+      else if (isTimerAction(action.type)) {
+        if (targetsSavedTimer(action) && !definitions.timer.has(action.target)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
+        }
+      }
+      else if (action.type.startsWith('motion.')) {
+        if (!definitions.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
+      }
+      else if (action.type.startsWith('animation.')) {
+        const track = availableTracks.get(action.target);
+        if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
+        if (action.type === 'animation.seek' &&
+            (action.time?.ref === 'random' ? (action.time.range?.[1] ?? 1) : action.time) > (track.duration ?? Infinity)) {
+          throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
+        }
+      } else if (action.type.startsWith('particles.')) {
+        const config = emitter(action.target, entities);
+        if (action.type === 'particles.burst') checkBurst(config, action.count);
+      }
+      else if (action.type === 'trigger.setEnabled') {
+        if (action.target !== id && !definitions.trigger.has(action.target)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown trigger ID.');
+        }
+      } else lookup(action.target, entities);
+    }
   }
 
   function validateBehavior(kind, id, definition, availableTracks = tracks, definitions = behaviors, entities = objects) {
@@ -722,7 +768,8 @@ export function createSceneState(limits, {
         }
       }
       validateStateThreshold(source, definitions.state);
-      const issue = matchedTargetIssue(definition);
+      validateFlow(actions, definition.condition, triggerAction, key => initialStateValue(definitions.state, key));
+      const issue = matchedTargetIssue({ source, actions: leaves(actions) });
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
       if (source.type === 'spatial' || source.type === 'collision') {
         if (source.type === 'collision' && !definitions.motion.has(source.motion)) {
@@ -742,43 +789,7 @@ export function createSceneState(limits, {
       if (source.type === 'animation' && !availableTracks.has(source.animation)) {
         throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown source animation.');
       }
-      for (const action of actions) {
-        validateRandomAction(action);
-        if (action.type === 'sound.stop') continue;
-        if (action.type === 'sound.play') {
-          if (!sounds.has(action.soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Use a soundId from sound.list.');
-          if (action.anchor?.kind === 'entity') lookup(action.anchor.id, entities);
-          continue;
-        }
-        if (usesMatchedTarget(action)) continue;
-        if (action.type === 'player.attach') checkSeat(action, entities, availableTracks, definitions);
-        else if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
-        else if (isStateAction(action.type)) validateStateAction(action, definitions.state);
-        else if (isTimerAction(action.type)) {
-          if (targetsSavedTimer(action) && !definitions.timer.has(action.target)) {
-            throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
-          }
-        }
-        else if (action.type.startsWith('motion.')) {
-          if (!definitions.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
-        }
-        else if (action.type.startsWith('animation.')) {
-          const track = availableTracks.get(action.target);
-          if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
-          if (action.type === 'animation.seek' &&
-              (action.time?.ref === 'random' ? (action.time.range?.[1] ?? 1) : action.time) > (track.duration ?? Infinity)) {
-            throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
-          }
-        } else if (action.type.startsWith('particles.')) {
-          const config = emitter(action.target, entities);
-          if (action.type === 'particles.burst') checkBurst(config, action.count);
-        }
-        else if (action.type === 'trigger.setEnabled') {
-          if (action.target !== id && !definitions.trigger.has(action.target)) {
-            throw new OperationError('OBJECT_NOT_FOUND', 'Unknown trigger ID.');
-          }
-        } else lookup(action.target, entities);
-      }
+      validateActions(actions, id, availableTracks, definitions, entities);
     }
     return definition;
   }
@@ -791,7 +802,10 @@ export function createSceneState(limits, {
       return row;
     }
     async function write(id, definition, signal) {
-      if (definition && kind === 'trigger') definition = { ...definition, actions: definition.actions.map(resolveSeat) };
+      if (definition && kind === 'trigger') {
+        validateFlow(definition.actions, definition.condition, triggerAction, key => initialStateValue(behaviors.state, key));
+        definition = { ...definition, actions: definition.actions.map(resolveSeat) };
+      }
       if (definition) definition = validateBehavior(kind, id, definition);
       if (kind === 'volume' && definition) {
         for (const { definition: trigger } of behaviors.trigger.values()) {
@@ -828,14 +842,20 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
-      if (definition === behaviorLiveOperations.execute) params = resolveSeat(params);
-      if (definition === behaviorLiveOperations.batch) params = { ...params, actions: params.actions.map(resolveSeat) };
-      const actions = definition === behaviorLiveOperations.execute ? [params]
-        : definition === behaviorLiveOperations.batch ? params.actions : [];
-      for (const action of actions) {
-        validateRandomAction(action);
-        if (action.type === 'player.attach') checkSeat(action, objects, tracks, behaviors);
-        validatePlayerAction(action, paths);
+      const single = definition === behaviorLiveOperations.execute;
+      if (single || definition === behaviorLiveOperations.batch) {
+        const actions = single ? [params] : params.actions;
+        validateFlow(actions, undefined, actionSchema, key => initialStateValue(behaviors.state, key));
+        const resolved = actions.map(resolveSeat);
+        for (const action of resolved) {
+          if (action.type === 'flow.if') validateActions([action], undefined, tracks, behaviors, objects);
+          else {
+            validateRandomAction(action);
+            if (action.type === 'player.attach') checkSeat(action, objects, tracks, behaviors);
+            validatePlayerAction(action, paths);
+          }
+        }
+        params = single ? resolved[0] : { actions: resolved };
       }
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
@@ -867,7 +887,7 @@ export function createSceneState(limits, {
     getPaths: () => paths,
     commitPaths(next, signal) {
       for (const { definition } of behaviors.trigger.values()) {
-        if (definition.actions.some(action => action.pathId && !next.has(action.pathId))) {
+        if (leaves(definition.actions).some(action => action.pathId && !next.has(action.pathId))) {
           throw new OperationError('INVALID_PARAMETERS', 'The path is still used by a player ride trigger.');
         }
       }
@@ -883,7 +903,7 @@ export function createSceneState(limits, {
       }
       if (upsert.length) {
         for (const { id, definition } of behaviors.trigger.values()) {
-          if (definition.actions.some(action => action.type === 'animation.seek' && upsert.some(t => t.id === action.target))) {
+          if (leaves(definition.actions).some(action => action.type === 'animation.seek' && upsert.some(t => t.id === action.target))) {
             validateBehavior('trigger', id, definition, next);
           }
         }
@@ -1164,7 +1184,7 @@ export function createSceneState(limits, {
       checkParticles(data);
       if ('capacity' in particles || 'simulationSpace' in particles) {
         for (const { definition } of behaviors.trigger.values()) {
-          for (const action of definition.actions) {
+          for (const action of leaves(definition.actions)) {
             if (action.type === 'particles.burst' && action.target === data.id) checkBurst(data.particles, action.count);
           }
         }
@@ -1240,10 +1260,16 @@ export function createSceneState(limits, {
       motions: links('motion', ({ target }) => ({ target })),
       volumes: links('volume', ({ anchor, querySets }) => ({ anchor, ...(querySets?.length ? { querySets } : {}) })),
       pressables: links('pressable', ({ target }) => ({ target })),
-      triggers: links('trigger', ({ source: { target, targets, ...source }, actions }) => ({
+      triggers: links('trigger', ({ source: { target, targets, ...source }, actions, condition }) => ({
+        ...(condition && { conditionKeys: [...new Set(conditionKeys(condition))] }),
         source: { ...source, ...(targets ? { targetCount: targets.length } : {}), ...(target ? { anchor: target.anchor } : {}) },
         actions: actions.map(action => {
           const { type, target, scope } = action;
+          if (type === 'flow.if') {
+            const nodes = actionNodes([action]);
+            return { type, conditionalCount: nodes.filter(a => a.type === 'flow.if').length,
+              stateKeys: [...new Set(nodes.flatMap(a => a.condition ? conditionKeys(a.condition) : isStateAction(a.type) ? stateActionKeys(a) : []))] };
+          }
           return { type, ...(action.soundId ? { soundId: action.soundId } : {}),
             ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
             ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),

@@ -1527,6 +1527,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const trigger = await run('trigger.create', { source, actions });
     const randomAction = { type: 'state.set', key: 'score', operand: { ref: 'random', seed: 0, range: [0, 10] } };
     const randomTrigger = await run('trigger.create', { source, actions: [randomAction] });
+    const condition = { op: 'gte', left: { state: 'score' }, right: { state: 'bonus' } };
+    const flow = { type: 'flow.if', condition, then: [{ type: 'state.reset', key: 'score' }], else: [randomAction] };
+    const guarded = await run('trigger.create', { source, condition, actions: [flow] });
+    const badFlow = { ...flow, else: [{ type: 'state.reset', key: 'missing' }] };
+    assert.equal((await call('trigger.replace', { id: guarded.id, definition: { source, actions: [badFlow] } })).error.code, 'OBJECT_NOT_FOUND');
+    assert.equal((await call('action.execute', badFlow)).error.code, 'OBJECT_NOT_FOUND');
     const badRandom = { ...randomAction, operand: { ref: 'random', range: [5, 5] } };
     assert.equal((await call('trigger.replace', {
       id: randomTrigger.id, definition: { source, actions: [badRandom] },
@@ -1562,6 +1568,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(await run('trigger.get', { id: trigger.id }), trigger);
     assert.deepEqual(await run('trigger.get', { id: threshold.id }), threshold);
     assert.deepEqual(await run('trigger.get', { id: randomTrigger.id }), randomTrigger);
+    assert.deepEqual(await run('trigger.get', { id: guarded.id }), guarded);
     assert.equal((await call('state.inspect', { key: 'score' })).error.code, 'DISCONNECTED');
     assert.equal((await call('state.inspectAll')).error.code, 'DISCONNECTED');
 
@@ -1593,6 +1600,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await usingViewer(async () => {
       assert.deepEqual(await inspect(), { source: 'runtime', key: 'score', value: 100 });
       assert.equal((await call('state.inspect', { key: 'unknown' })).error.code, 'OBJECT_NOT_FOUND');
+      assert.equal((await run('trigger.invoke', { id: guarded.id })).branches[0].selected, 'then');
+      assert.equal((await run('trigger.inspect', { id: guarded.id })).lastCondition.result, true);
+      assert.equal((await run('action.execute', flow)).branches[0].selected, 'then');
       assert.equal((await run('trigger.invoke', { id: trigger.id })).completed, 2);
       assert.equal((await inspect()).value, 300);
       assert.deepEqual(await run('state.get', { key: 'score' }), score);
@@ -1613,6 +1623,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await usingViewer(async () => {
       assert.equal((await inspect()).value, 75);
       await run('trigger.delete', { id: trigger.id });
+      assert.equal((await call('state.delete', { key: 'bonus' })).error.code, 'INVALID_PARAMETERS');
+      await run('trigger.delete', { id: guarded.id });
       await run('state.delete', { key: 'bonus' });
       assert.equal((await call('state.inspect', { key: 'bonus' })).error.code, 'OBJECT_NOT_FOUND');
       await run('scene.clear');

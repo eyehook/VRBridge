@@ -732,6 +732,36 @@ For example, with `score` initially 100 and `bonus` initially 50, the following 
 
 Bind an existing timer expiration or pressable event the same way. To restore the initial values from a reset button, use `[{ "type": "state.resetAll" }]` as that trigger's action list.
 
+### Conditional actions and trigger conditions
+
+Use a trigger's optional `condition` to decide whether an event fires it. Use a `flow.if` action to choose what happens partway through a list. Both run locally, even after disconnect. For example, declare boolean `powerOn` and numeric `credits` and `price` keys and a boolean `declined` key, then use these `trigger.create` parameters.
+
+```json
+{
+  "source": { "type": "controller", "hand": "right", "button": "trigger", "event": "press" },
+  "condition": { "op": "eq", "left": { "state": "powerOn" }, "right": { "literal": true } },
+  "actions": [{
+    "type": "flow.if",
+    "condition": { "op": "gte", "left": { "state": "credits" }, "right": { "state": "price" } },
+    "then": [
+      { "type": "state.subtract", "key": "credits", "operand": { "state": "price" } },
+      { "type": "state.set", "key": "declined", "operand": { "literal": false } }
+    ],
+    "else": [{ "type": "state.set", "key": "declined", "operand": { "literal": true } }]
+  }]
+}
+```
+
+With power off, the press is discarded. With power on, the example deducts the price only when credits suffice and records whether the purchase was declined.
+
+- Use `eq` or `ne` for equality or inequality between two values of the same type. Strings are case-sensitive. Use `lt`, `lte`, `gt`, or `gte` for numeric ordering. Each operand is a literal or declared state key as shown above.
+- Combine tests with `{"op":"all","conditions":[...]}` or `{"op":"any","conditions":[...]}`. Both require a nonempty list and stop left to right when the answer is known. Invert one test with `{"op":"not","condition":{...}}`.
+- After checking enablement, consumption and cooldown, each eligible trigger reads live state immediately before firing in normal dispatch order. False skips the event without consuming `once` or starting cooldown. A later state change never replays it. The same rule applies to eligible manual invocations.
+- A `flow.if` reads live state once when reached, including earlier effects. It runs only the selected list in order with the original event context and batch clock. Skipped branches consume no random draws. Execution resumes after the conditional, including when false with no `else`. A failure stops the entire list and keeps earlier effects. A fired trigger keeps its usual consumption and cooldown.
+- Supply a nonempty `then` and, if present, a nonempty `else`. Both branches must validate, including target references and event requirements. Each trigger or immediate request allows 32 actions total counting conditional nodes and both branches, four nested conditionals, 64 condition nodes including the trigger condition, and eight levels per condition tree. A comparison counts as one node.
+- Use `action.execute` with the conditional itself or `action.executeBatch` with an action list. Batch counts and indexes refer to top-level actions. Results and `trigger.inspect.last` include `branches` in execution order with `result`, `selected` (`then`, `else` or `none`) and a JSON Pointer `path`. Nested errors and bursts identify the step, e.g. `/actions/0/then/2`. Single execution uses index zero and includes the failure path in its error message. Random sample paths remain relative to the indexed action.
+- For guarded triggers, `trigger.inspect.lastCondition` is null before evaluation and then reports `result` and viewer `actionMs`, even on rejection. `last` still describes the last actual firing. Use `scene.summary` for guard keys, conditional counts and referenced state keys, `trigger.get` for the saved tree and `scene.dependencies` for links. Preview deletions with `scene.delete` and `preview:true`. Losing a required target removes its entire enclosing top-level conditional, and removing the last action removes the trigger.
+
 ### State threshold triggers
 
 Use a numeric state key in a `trigger.create` source. This example dismisses an indicator when the number of remaining bricks reaches zero or below.

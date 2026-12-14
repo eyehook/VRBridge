@@ -35,7 +35,7 @@ export function invalid(value, schema, path = 'params') {
     if (matches === 1) return null;
     if (matches > 1) return `${path} matches multiple allowed forms. Supply one unambiguous form.`;
     if (record(value)) {
-      for (const key of ['type', 'kind', 'ref', 'relativeTo']) {
+      for (const key of ['type', 'kind', 'ref', 'relativeTo', 'op']) {
         if (!Object.hasOwn(value, key) || !schema.oneOf.every(o => o.properties?.[key]?.enum)) continue;
         const candidates = schema.oneOf.flatMap((o, i) => o.properties[key].enum.includes(value[key]) ? [i] : []);
         if (!candidates.length) return `${path}.${key} has an unsupported value.`;

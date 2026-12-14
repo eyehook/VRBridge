@@ -1,8 +1,9 @@
+import { evaluateCondition, leaves, validateFlow } from './conditions.js';
 import { createSpatialQueries } from './spatial-query.js';
 import { createRandomAction, validateRandomAction } from './random-expression.js';
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
 import { createMotions } from './motion.js';
-import { contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
+import { actionSchema, contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
 import { OperationError, wasEdited } from './operations.js';
 import { createSceneStateStore, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
@@ -11,9 +12,21 @@ const pressableEvents = ['cancel', 'release', 'contact', 'press'];
 const buttons = ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'];
 const unknown = id => new OperationError('OBJECT_NOT_FOUND', `No runtime target has ID ${id}.`);
 
-const randomActions = actions => actions.map(action => createRandomAction(action, isStateAction(action.type)));
-const inspectRandom = streams => streams.flatMap((stream, index) =>
-  stream?.inspect().map(sample => ({ index, ...sample })) ?? []);
+function randomActions(actions) {
+  return actions.map(action => action.type === 'flow.if'
+    ? { then: randomActions(action.then), else: randomActions(action.else ?? []) }
+    : createRandomAction(action, isStateAction(action.type)));
+}
+
+function inspectRandom(streams, root, prefix = '') {
+  return streams.flatMap((stream, i) => {
+    const index = root ?? i;
+    const path = prefix ? prefix + i : '';
+    if (stream?.then) return ['then', 'else'].flatMap(key =>
+      inspectRandom(stream[key], index, path + '/' + key + '/'));
+    return stream?.inspect().map(sample => ({ index, ...sample, path: path + sample.path })) ?? [];
+  });
+}
 
 export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000) {
   const motions = createMotions(resolve);
@@ -128,15 +141,27 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function executeBatch(actions, match, streams) {
     const last = { completed: 0, remaining: 0, actionMs: performance.now() };
     const time = now();
+    let currentPath;
+    function step(definition, stream, index, path) {
+      currentPath = path;
+      if (definition.type === 'flow.if') {
+        const result = evaluateCondition(definition.condition, state.read);
+        const selected = result ? 'then' : definition.else ? 'else' : 'none';
+        (last.branches ??= []).push({ path, result, selected });
+        definition[selected]?.forEach((child, i) => step(child, stream[selected][i], index, path + '/' + selected + '/' + i));
+        return;
+      }
+      const action = stream?.resolve() ?? definition;
+      const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
+      const result = execute(resolved, last.actionMs, time, match);
+      if (resolved.type === 'particles.burst') (last.bursts ??= []).push({ index, ...(path && { path }), target: resolved.target, ...result });
+    }
     for (const [index, definition] of actions.entries()) {
       try {
-        const action = streams[index]?.resolve() ?? definition;
-        const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
-        const result = execute(resolved, last.actionMs, time, match);
-        if (resolved.type === 'particles.burst') (last.bursts ??= []).push({ index, target: resolved.target, ...result });
+        step(definition, streams[index], index, definition.type === 'flow.if' ? '/actions/' + index : undefined);
         last.completed++;
       } catch (error) {
-        last.error = { index, code: error instanceof OperationError ? error.code : 'EXECUTION_FAILED', message: error.message };
+        last.error = { index, ...(currentPath && { path: currentPath }), code: error instanceof OperationError ? error.code : 'EXECUTION_FAILED', message: error.message };
         last.remaining = actions.length - index - 1;
         break;
       }
@@ -146,6 +171,11 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
 
   function fire(trigger, time, match) {
     if (!trigger.enabled || trigger.consumed || time < trigger.nextTime) return { fired: false };
+    if (trigger.definition.condition) {
+      const result = evaluateCondition(trigger.definition.condition, state.read);
+      trigger.lastCondition = { result, actionMs: performance.now() };
+      if (!result) return { fired: false };
+    }
     trigger.nextTime = time + (trigger.definition.cooldown ?? 0);
     trigger.consumed = trigger.definition.once ?? false;
     const last = { fired: true, ...executeBatch(trigger.definition.actions, match, trigger.random) };
@@ -256,13 +286,20 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(behaviorLiveOperations.cast, queries.cast);
     registry.registerDefinition(behaviorLiveOperations.spatialQuery, queries.query);
     function run(actions, single = false) {
-      actions.forEach(validateRandomAction);
+      validateFlow(actions, undefined, actionSchema, state.read);
+      leaves(actions).forEach(validateRandomAction);
       const streams = randomActions(actions);
       const batch = executeBatch(actions, undefined, streams);
-      if (single && batch.error) throw new OperationError(batch.error.code, batch.error.message);
+      if (single && batch.error) {
+        const { code, path, message } = batch.error;
+        throw new OperationError(code, path ? `${path}: ${message}` : message);
+      }
       const random = inspectRandom(streams);
       const result = single ? { applied: true } : batch;
-      if (single && batch.bursts) {
+      if (single && batch.branches) {
+        result.branches = batch.branches;
+        if (batch.bursts) result.bursts = batch.bursts;
+      } else if (single && batch.bursts) {
         const { position, requested, spawned, skipped } = batch.bursts[0];
         result.burst = { position, requested, spawned, skipped };
       }
@@ -275,7 +312,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => {
       const trigger = get(id);
-      if (trigger.definition.source.cast || trigger.definition.actions.some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
+      if (trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires an evaluated spatial, cast, or collision match.');
       }
       return fire(trigger, now());
@@ -289,9 +326,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       return { id, consumed: false };
     });
     registry.registerDefinition(inspect, ({ id }) => {
-      const { enabled, consumed, overlap, last, lastCast, nextTime, random: streams } = get(id);
+      const { definition, lastCondition, enabled, consumed, overlap, last, lastCast, nextTime, random: streams } = get(id);
       const random = inspectRandom(streams);
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
+        ...(definition.condition && { lastCondition: lastCondition ?? null }),
         ...(lastCast !== undefined ? { lastCast } : {}), ...(random.length ? { random } : {}) };
     });
   }

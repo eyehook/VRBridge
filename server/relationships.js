@@ -1,3 +1,4 @@
+import { conditionKeys } from '../client/conditions.js';
 import { isTimerAction, targetsSavedTimer } from '../client/behavior-schema.js';
 import { isStateAction, stateActionKeys } from '../client/scene-state.js';
 import { groupParentId } from './hierarchy.js';
@@ -46,24 +47,35 @@ export function visitBehavior(kind, d, visit) {
   source.exclude?.forEach((_, i) => visit('volume', source.exclude, i, `source.exclude[${i}]`));
   anchor(source.target?.anchor, 'source.target.anchor');
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
-  actions.forEach((action, i) => {
-    if (action.soundId) {
-      visit('sound', action, 'soundId', `actions[${i}].soundId`);
-      anchor(action.anchor, `actions[${i}].anchor`);
-    }
-    if (action.type === 'player.attach') {
-      visit('entity', action, 'targetId', `actions[${i}].targetId`);
-      if (action.suspendWithPlayer) visit('animation', action.suspendWithPlayer, 'animationId',
-        `actions[${i}].suspendWithPlayer.animationId`);
-    }
-    if (action.pathId) visit('path', action, 'pathId', `actions[${i}].pathId`);
-    if (isStateAction(action.type)) {
-      for (const id of stateActionKeys(action)) visit('state', { id }, 'id', `actions[${i}]`);
-    }
-    if (typeof action.target !== 'string' || (isTimerAction(action.type) && !targetsSavedTimer(action))) return;
-    const prefix = action.type.split('.')[0];
-    visit(prefix === 'particles' ? 'entity' : prefix, action, 'target', `actions[${i}].target`);
-  });
+  for (const id of conditionKeys(d.condition)) visit('state', { id }, 'id', 'condition');
+  function walk(list, base) {
+    list.forEach((action, i) => {
+      const path = base + '[' + i + ']';
+      if (action.type === 'flow.if') {
+        for (const id of conditionKeys(action.condition)) visit('state', { id }, 'id', path + '.condition');
+        walk(action.then, path + '.then');
+        if (action.else) walk(action.else, path + '.else');
+        return;
+      }
+      if (action.soundId) {
+        visit('sound', action, 'soundId', `${path}.soundId`);
+        anchor(action.anchor, `${path}.anchor`);
+      }
+      if (action.type === 'player.attach') {
+        visit('entity', action, 'targetId', `${path}.targetId`);
+        if (action.suspendWithPlayer) visit('animation', action.suspendWithPlayer, 'animationId',
+          `${path}.suspendWithPlayer.animationId`);
+      }
+      if (action.pathId) visit('path', action, 'pathId', `${path}.pathId`);
+      if (isStateAction(action.type)) {
+        for (const id of stateActionKeys(action)) visit('state', { id }, 'id', `${path}`);
+      }
+      if (typeof action.target !== 'string' || (isTimerAction(action.type) && !targetsSavedTimer(action))) return;
+      const prefix = action.type.split('.')[0];
+      visit(prefix === 'particles' ? 'entity' : prefix, action, 'target', `${path}.target`);
+    });
+  }
+  walk(actions, 'actions');
 }
 
 export function relationships({ objects, tracks, paths, behaviors, materials, collections, floor, sky, terrain }) {

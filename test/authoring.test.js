@@ -253,3 +253,28 @@ test('sight dependencies follow endpoint deletion and exclusion removal', async 
   await run('scene.delete', { id: from.id });
   assert.deepEqual(await run('trigger.list'), []);
 });
+
+test('conditions and both branches participate in authoring, cloning and deletion', async () => {
+  const { run, call } = fixture();
+  const box = await run('scene.create', operations[0].params);
+  await run('state.create', { key: 'ready', initial: false });
+  const condition = { op: 'eq', left: { state: 'ready' }, right: { literal: true } };
+  const source = { type: 'manual' };
+  const flow = { type: 'flow.if', condition, then: [{ type: 'state.resetAll' }],
+    else: [{ type: 'entity.setVisible', target: box.id, value: true }] };
+  const create = action => call('trigger.create', { source, actions: [action] });
+  assert.equal((await create({ ...flow, else: [{ ...flow.else[0], target: 'missing' }] })).success, false);
+  assert.equal((await create({ ...flow, else: [{ ...flow.else[0], target: { ref: 'matchedTarget' } }] })).success, false);
+  const { id } = await run('trigger.create', { source, condition, actions: [flow] });
+  assert.deepEqual((await run('scene.summary')).triggers[0].conditionKeys, ['ready']);
+  assert.equal((await call('state.delete', { key: 'ready' })).error.code, 'INVALID_PARAMETERS');
+  assert.deepEqual((await run('scene.summary')).triggers[0].actions[0],
+    { type: 'flow.if', conditionalCount: 1, stateKeys: ['ready'] });
+  assert.equal((await run('scene.dependencies', { kind: 'entity', id: box.id })).inbound[0].field, 'actions[0].else[0].target');
+  const copy = await run('scene.clone', { id: box.id, behaviors: 'internal' });
+  const cloned = await run('trigger.get', { id: copy.ids[id] });
+  assert.equal(cloned.definition.actions[0].else[0].target, copy.id);
+  await run('scene.delete', { id: box.id });
+  assert.equal((await call('trigger.get', { id })).success, false);
+  assert.deepEqual(await run('trigger.get', { id: copy.ids[id] }), cloned);
+});

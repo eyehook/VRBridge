@@ -303,8 +303,8 @@ export function sceneOperations(limits) {
         volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
-        }, ['type'])) }),
+          type: string, conditionalCount: nonnegativeInteger, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
+        }, ['type'])) }, { conditionKeys: array(string) }),
         state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
         controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean, thumbsticks: array(thumbstickAxis) }),

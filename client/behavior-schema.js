@@ -1,3 +1,4 @@
+import { conditionSchema, flowSchema } from './conditions.js';
 import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
 import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
@@ -75,6 +76,7 @@ export function contactValue(mapping, match) {
 
 const soundFields = { soundId: id, anchor, volume: { type: 'number', minimum: 0, maximum: 1 }, channel: id };
 export const actionSchema = choices(
+  flowSchema,
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [false] } }, ['anchor', 'volume', 'channel', 'loop']),
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [true] } }, ['anchor', 'volume']),
   tagged('type', 'sound.stop', { channel: id }),
@@ -140,7 +142,7 @@ export const matchedTargetIssue = ({ source, actions }) =>
   (!['spatial', 'collision'].includes(source.type) || spatialTargets(source).some(target => target.anchor.kind !== 'entity'))
     ? 'A matchedTarget action requires a spatial or collision source with managed entity targets.' : null;
 
-const triggerAction = choices(...actionSchema.oneOf,
+export const triggerAction = choices(...actionSchema.oneOf,
   tagged('type', 'particles.burst', { target: id, count: burstCount, position: tagged('ref', 'contactPosition') }),
   tagged('type', 'motion.setDirection', {
     target: id, direction: tuple(3, factor), axis: tuple(3, factor),
@@ -154,7 +156,7 @@ const triggerAction = choices(...actionSchema.oneOf,
     target: tagged('ref', 'matchedTarget'), value: boolean,
   }));
 const trigger = object({
-  name: id, source, actions: { ...list(triggerAction, 32), minItems: 1 },
+  name: id, source, condition: conditionSchema, actions: { ...list(triggerAction, 32), minItems: 1 },
   enabled: boolean, once: boolean, cooldown: time,
 }, ['source', 'actions']);
 const timer = object({ name: id, ...timerSchedule, autoStart: boolean }, ['delay']);
@@ -216,13 +218,16 @@ const randomSamples = { type: 'array', items: object({
   seed: { type: 'integer', minimum: 0, maximum: 0xffffffff },
   draws: { type: 'integer', minimum: 0 }, last: choices({ type: 'number' }, { type: 'null' }),
 }, ['index', 'path', 'seed', 'draws', 'last']) };
+const branches = list(object({ path: id, result: boolean, selected: { enum: ['then', 'else', 'none'] } },
+  ['path', 'result', 'selected']), 32);
 const batchResult = object({
-  bursts: list(object({ ...burstResult.properties, index: { type: 'integer', minimum: 0 }, target: id },
+  branches,
+  bursts: list(object({ ...burstResult.properties, path: id, index: { type: 'integer', minimum: 0 }, target: id },
     [...burstResult.required, 'index', 'target']), 32),
   random: randomSamples,
   completed: { type: 'integer', minimum: 0 }, actionMs: time,
   remaining: { type: 'integer', minimum: 0 },
-  error: object({ index: { type: 'integer', minimum: 0 }, code: id, message: { type: 'string' } }, ['index', 'code', 'message']),
+  error: object({ path: id, index: { type: 'integer', minimum: 0 }, code: id, message: { type: 'string' } }, ['index', 'code', 'message']),
 }, ['completed', 'actionMs', 'remaining']);
 const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
 const count = { type: 'integer', minimum: 0 };
@@ -241,6 +246,7 @@ const match = choices(
 const fired = object({ ...batchResult.properties, fired: { enum: [true] }, match }, ['fired', ...batchResult.required]);
 const invocation = choices(fired, object({ fired: { enum: [false] } }, ['fired']));
 const triggerStatus = object({
+  lastCondition: choices({ type: 'null' }, object({ result: boolean, actionMs: time }, ['result', 'actionMs'])),
   id, enabled: boolean, consumed: boolean, overlap: choices(boolean, { type: 'null' }),
   lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
 }, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
@@ -299,5 +305,5 @@ export const behaviorLiveOperations = {
     object({ id, timing: object(contactTiming, ['contactMs', 'activationMs']), enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
       lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },
     ['id', 'enabled', 'contact', 'activated', 'depression', 'lastCancellation'])),
-  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, object({ applied: boolean, burst: burstResult, random: randomSamples }, ['applied'])),
+  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, object({ applied: boolean, branches, bursts: batchResult.properties.bursts, burst: burstResult, random: randomSamples }, ['applied'])),
 };

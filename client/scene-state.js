@@ -42,7 +42,7 @@ const binary = {
   or: ['boolean', (value, operand) => value || operand],
   append: ['string', (value, operand) => value + operand],
 };
-const operandSchema = { oneOf: [
+export const operandSchema = { oneOf: [
   object({ literal: stateValue }, ['literal']),
   object({ state: stateKey }, ['state']),
 ] };
