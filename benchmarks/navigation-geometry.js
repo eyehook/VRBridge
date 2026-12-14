@@ -1,0 +1,66 @@
+// Run with node benchmarks/navigation-geometry.js. Set CHROME to override the Mac executable.
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir, cpus } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { applicationFiles } from '../server/application.js';
+import { createSceneState } from '../server/scene.js';
+import { objects, sample, verify } from '../test/navigation-fixtures.js';
+
+const scene = createSceneState({ maxObjects: 128, maxDimension: 20, maxScale: 20 },
+  { initial: { objects, nextId: 20, floorVisible: false } });
+verify(scene.authoredGeometry());
+const [snapshot] = scene.snapshot().next().value;
+function measure(geometry) {
+  const profile = { radius: 0.2, height: 1.2 };
+  const start = performance.now();
+  let layers = 0, blocked = 0;
+  for (let i = 0; i <= 80; i++) for (let j = 0; j <= 80; j++) {
+    const x = i / 4 - 4, z = j / 4 - 11;
+    layers += geometry.heights(x, z, 35).length;
+    if (geometry.horizontalBlocker([x, 0, z], [x, 0, z + 0.25], profile)) blocked++;
+  }
+  return { layers, blocked, ms: performance.now() - start };
+}
+const node = measure(sample(snapshot));
+console.log(cpus()[0].model, process.version, node);
+
+const page = await applicationFiles.get('/').load('test');
+const imports = page.match(/<script type="importmap">.*?<\/script>/)[0];
+const server = createServer(async ({ url }, res) => {
+  if (url === '/') {
+    res.setHeader('Content-Type', 'text/html');
+    return res.end(`${imports}<body><script type="module">
+      import { verify, sample } from '/navigation-fixtures.js';
+      const snapshot = ${JSON.stringify(snapshot)};
+      verify(snapshot);
+      document.body.textContent = 'PASS ' + JSON.stringify((${measure})(sample(snapshot)));
+    </script>`);
+  }
+  if (url === '/navigation-fixtures.js') {
+    res.setHeader('Content-Type', 'text/javascript');
+    return res.end(await readFile(new URL('../test/navigation-fixtures.js', import.meta.url)));
+  }
+  const file = applicationFiles.get(url.replace(/^\/client\//, '/'));
+  if (!file) return res.writeHead(404).end();
+  res.setHeader('Content-Type', file.type);
+  res.end(await file.load('test'));
+});
+const profile = await mkdtemp(join(tmpdir(), 'vrbridge-geometry-'));
+try {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { stdout } = await promisify(execFile)(
+    process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    ['--headless', '--disable-background-networking', '--user-data-dir=' + profile, '--dump-dom',
+      'http://127.0.0.1:' + server.address().port + '/'], { timeout: 30000 });
+  const result = stdout.match(/<body>PASS (.*?)<\/body>/);
+  if (!result) throw new Error('Viewer geometry fixtures failed. ' + stdout.slice(0, 500));
+  const chrome = JSON.parse(result[1]);
+  console.log('Chrome', chrome);
+  if (node.layers !== chrome.layers || node.blocked !== chrome.blocked) throw new Error('Probe counts differ.');
+} finally {
+  server.close();
+  await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+}

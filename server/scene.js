@@ -1498,7 +1498,8 @@ export function createSceneState(limits, {
       };
     },
     authoredGeometry() {
-      return { objects, collections, terrain, floor: floorVisible ? floor : null };
+      return { objects, collections, terrain, terrainAsset, revision, floor: floorVisible ? floor : null,
+        animations: [...tracks.values()], behaviors: serializeBehaviors() };
     },
     *snapshot() {
       const unavailableScatter = [];

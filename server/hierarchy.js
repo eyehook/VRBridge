@@ -1,3 +1,4 @@
+import { entityMatrix } from '../client/animation.js';
 import { createParentFrame } from '../client/parenting.js';
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { primitive } from '../client/primitive.js';
@@ -24,10 +25,7 @@ export function hierarchyIssue(objects) {
   }
 }
 
-export function entityMatrix(entity, evaluator, tracks, now, parentWorld) {
-  evaluator.evaluate(entity, tracks, now, parentWorld);
-  return new Matrix4().compose(evaluator.geometryPosition(entity.pivot), evaluator.rotation, evaluator.scale);
-}
+export { entityMatrix };
 
 export const groupParentId = entity => entity.parent?.kind === 'group' ? entity.parent.id : undefined;
 

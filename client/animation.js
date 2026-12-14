@@ -32,6 +32,11 @@ export function completedBetween(track, previousTime, now) {
   return previousTime < end && end <= now;
 }
 
+export function entityMatrix(entity, evaluator, tracks, now, parentWorld) {
+  evaluator.evaluate(entity, tracks, now, parentWorld);
+  return new Matrix4().compose(evaluator.geometryPosition(entity.pivot), evaluator.rotation, evaluator.scale);
+}
+
 export function createTransformEvaluator({ materialColor = false } = {}) {
   const position = new Vector3();
   const rotation = new Quaternion();
