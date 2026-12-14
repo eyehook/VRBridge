@@ -71,6 +71,7 @@ export function connectApplication({ version, registry, renderScene, onStatus })
         }).catch(error => {
           if (!session.signal.aborted) {
             renderScene.sceneSyncFailed(error);
+            if (command.type === 'scene.transaction') socket.close();
             console.error('VRBridge scene sync failed:', error);
             onStatus(true, 'Connected · scene could not load');
           }

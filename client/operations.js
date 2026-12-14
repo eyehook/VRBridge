@@ -1,5 +1,7 @@
 import { failure, operationName, record } from './protocol.js';
 
+export const wasEdited = (edited, id) => Array.isArray(edited) ? edited.includes(id) : edited === id;
+
 export class OperationError extends Error {
   constructor(code, message) {
     super(message);

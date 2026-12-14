@@ -9,7 +9,7 @@ export const validateBatchOperation = {
   name: 'scene.validateBatch',
   description: 'Dry-run ordered scene authoring operations against a copy of the current scene. Use as on creates and {"$ref":"alias"} in later parameters. Refer to API.md for supported operations.',
   parameters: object({
-    operations: { type: 'array', minItems: 1, maxItems: 64, items:
+    operations: { type: 'array', minItems: 1, maxItems: 256, items:
       object({ operation, params: { type: 'object' }, as: alias }, ['operation']) },
   }, ['operations']),
   response: object({
@@ -21,17 +21,24 @@ export const validateBatchOperation = {
   }, ['valid', 'results']),
 };
 
+export const applyBatchOperation = {
+  name: 'scene.applyBatch',
+  description: 'Commit ordered authoring edits atomically. References name earlier creates. Failure discards all edits.',
+  parameters: validateBatchOperation.parameters,
+  response: object({ aliases: { type: 'object' }, revision: { type: 'string' } }, ['aliases', 'revision']),
+};
+
 const idCreators = new Set([
-  'scene.create', 'light.create', 'group.create', 'instances.create', 'scatter.create',
+  'scene.clone', 'material.create', 'scene.create', 'group.create', 'instances.create',
   'path.create', 'animation.create', 'volume.create', 'trigger.create', 'pressable.create', 'control.create',
   'motion.create', 'timer.create',
 ]);
 const authoringOperations = new Set([
   ...idCreators,
-  'scene.update', 'scene.delete', 'scene.clear', 'scene.setFloor', 'scene.setFloorVisibility', 'scene.setSky', 'scene.setLocomotion',
-  'light.update', 'light.delete',
-  'group.ungroup', 'group.delete', 'parent.add', 'parent.remove', 'parent.update',
-  'instances.add', 'instances.update', 'instances.remove', 'scatter.replace', 'terrain.set',
+  'material.update', 'material.delete', 'scene.update', 'scene.delete', 'scene.clear', 'scene.setLocomotion',
+  'environment.update', 'environment.reset',
+  'group.ungroup', 'group.delete', 'parent.set',
+  'instances.add', 'instances.update', 'instances.remove', 'instances.replace',
   'path.delete', 'animation.follow', 'animation.update', 'animation.delete',
   'volume.replace', 'volume.delete', 'trigger.replace', 'trigger.delete', 'pressable.replace', 'pressable.delete', 'control.replace', 'control.delete',
   'motion.replace', 'motion.delete', 'timer.replace', 'timer.delete', 'state.create', 'state.update', 'state.delete',
@@ -53,13 +60,15 @@ function resolveAliases(value, aliases, depth = 0) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveAliases(item, aliases, depth + 1)]));
 }
 
-export async function validateBatch(operations, execute, signal) {
-  const aliases = new Map();
+export async function validateBatch(operations, execute, signal, aliases = new Map()) {
   const results = [];
   for (const [index, { operation, params = {}, as }] of operations.entries()) {
     signal?.throwIfAborted();
     const entry = { index, operation };
     try {
+      if (operation === 'scene.delete' && (params.preview !== undefined || params.revision !== undefined)) {
+        throw new OperationError('UNSUPPORTED_BATCH_OPERATION', 'Preview and revision checks require a standalone deletion.');
+      }
       if (!authoringOperations.has(operation)) {
         throw new OperationError('UNSUPPORTED_BATCH_OPERATION', 'This operation is unavailable in a scene authoring dry run.');
       }

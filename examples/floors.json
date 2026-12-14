@@ -1,0 +1,13 @@
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      {"operation":"material.create","as":"concrete","params":{"name":"Concrete","material":{"color":"#919190","roughness":0.9}}},
+      {"operation":"group.create","as":"building","params":{"label":"Building","position":[0,0,-4]}},
+      {"operation":"group.create","as":"floor","params":{"label":"First floor","parent":{"kind":"group","id":{"$ref":"building"}}}},
+      {"operation":"scene.create","as":"slab","params":{"type":"box","name":"Slab","walkable":true,"geometry":{"width":6,"height":0.2,"depth":6},"position":[0,-0.1,0],"materialId":{"$ref":"concrete"},"parent":{"kind":"group","id":{"$ref":"floor"}}}},
+      {"operation":"scene.create","params":{"type":"light","name":"Landing","position":[0,2.8,0],"light":{"kind":"point","color":"#ffe1b0","intensity":3,"range":4},"parent":{"kind":"group","id":{"$ref":"floor"}}}},
+      {"operation":"scene.clone","as":"upper","params":{"id":{"$ref":"floor"},"label":"Second floor","offset":[0,3.4,0]}}
+    ]
+  }
+}

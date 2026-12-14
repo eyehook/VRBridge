@@ -54,14 +54,14 @@ Use `id` to identify an existing resource, `key` for a state variable and `targe
 Changes in v0.2.75 affect API callers and dry-run payloads.
 
 - For `group.get`, `group.ungroup` and `group.delete`, change the request field `group` to `id`. The group read result still contains `group` and `children`.
-- Rename the former `.update` operation to `.replace` for volume, trigger, pressable, control, timer and motion definitions. Supply the full `{id, definition}`. Use `scatter.replace` with `{id, recipe}` for full recipe regeneration. Other update operations change selected fields.
+- Rename the former `.update` operation to `.replace` for volume, trigger, pressable, control, timer and motion definitions. Supply the full `{id, definition}`. Use `instances.replace` with `{id, recipe}` for full recipe regeneration. Other update operations change selected fields.
 - Saved definition shapes stay the same. Loading, dry runs and edits now check the same behavior relationships and constraints, including player paths, controls and seek ranges. Loading fails with the affected kind and ID for invalid relationships. Repair dangling references before retrying. Ordinary API deletions still prune dependent behavior.
 
 ### Discovery, limits and readiness
 
 `api.describe` accepts optional filters. Use `{"detail":"summary"}` for names and descriptions, `{"namespace":"scene"}` for one family or `{"operation":"scene.create"}` for one complete schema. Filters intersect. Unmatched filters give an empty list. The default detail is `full`. Validation errors identify invalid fields and numeric limits when the operation can identify a unique schema branch.
 
-`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
+`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation and apply) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
 
 `diagnostics.status` returns `serverVersion`, `connected`, `viewerVersion`, `sceneLoaded`, `immersive`, `trackingAvailable` and `lastError`. A response confirms server reachability. Disconnected viewer fields are null. With a connected viewer it samples current readiness without waiting for asset loading. Tracking describes headset pose availability during XR and is null before sampling or outside XR. Scene readiness means a snapshot was applied. Inspect individual resource failures through `diagnostics.sceneLoad`. A failed status probe records its error code in `lastError`. A scene synchronization failure records its reason there. Startup failures before connection appear on the page, including an explicit reload prompt on version mismatch.
 
@@ -107,9 +107,9 @@ The export omits animations, behaviors, lighting, particles, the environment and
 
 ### Lighting
 
-New scenes start with one hemisphere and one directional light. Format 5 scenes receive those same defaults when loaded. Lights are saved managed entities. Use `light.list` to discover IDs, `light.get` to read one light, `light.update` to patch its transform or the fields in its `light` object, and `light.delete` to remove it. A light’s kind is fixed after creation. `scene.clear` removes lights along with other managed entities. An empty light collection stays empty after restart.
+New scenes start with one hemisphere and one directional light. Format 5 scenes receive those same defaults when loaded. Lights are saved managed entities. Use `scene.list` with `{"filter":{"type":"light"}}` to discover IDs, `scene.get` to read one light, `scene.update` to patch its transform or the fields in its `light` object, and `scene.delete` to remove it. A light’s kind is fixed after creation. `scene.clear` removes lights along with other managed entities. An empty light collection stays empty after restart.
 
-Supply a `light` object to `light.create`.
+Supply `type:"light"` and a `light` object to `scene.create`.
 
 | Kind | Required fields |
 | --- | --- |
@@ -118,18 +118,18 @@ Supply a `light` object to `light.create`.
 | `point` | `color`, `intensity`, and a positive `range` in world meters. The light falls off with distance. |
 
 ```json
-{"operation":"light.create","params":{"name":"Cabin lamp","position":[0,1.4,-0.5],"light":{"kind":"point","color":"#ffe1b0","intensity":8,"range":4}}}
+{"operation":"scene.create","params":{"type":"light","name":"Cabin lamp","position":[0,1.4,-0.5],"light":{"kind":"point","color":"#ffe1b0","intensity":8,"range":4}}}
 ```
 
-Add the returned ID to a group through `group.create` or `parent.add`, or supply `parent` at creation. The evaluated transform moves the bulb with its group. Group scale changes its placement and leaves its intensity and range unchanged. A hidden light or hidden ancestor disables its illumination. Position on create is parent-local when parented. `light.update` uses world coordinates by default and accepts `positionSpace:"local"`.
+Add the returned ID to a group through `group.create` or `parent.set`, or supply `parent` at creation. The evaluated transform moves the bulb with its group. Group scale changes its placement and leaves its intensity and range unchanged. A hidden light or hidden ancestor disables its illumination. Position on create is parent-local when parented. `scene.update` uses world coordinates by default and accepts `positionSpace:"local"`.
 
 This milestone supports up to eight lights per scene. All three kinds are shadow-free.
 
 ### Validate a planned scene update
 
-Send `scene.validateBatch` with 1 to 64 ordered authoring operations under `params.operations`. The server runs them against a copy of the current scene with the same asset, hierarchy, animation, and capacity checks used by live writes. Successful operations accumulate in the copy, so later steps can depend on earlier ones. The saved scene and viewer stay untouched. The bridge can read tracking during validation when a placement needs it.
+Send `scene.validateBatch` with 1 to 256 ordered authoring operations under `params.operations`. The server runs them against a copy of the current scene with the same asset, hierarchy, animation, and capacity checks used by live writes. Successful operations accumulate in the copy, so later steps can depend on earlier ones. The saved scene and viewer stay untouched. The bridge can read tracking during validation when a placement needs it.
 
-Use `as` on a create operation that returns an ID. Refer to that earlier successful create by putting `{"$ref":"alias"}` anywhere its ID belongs in a later operation's parameters. Aliases are local to one dry run.
+Use `as` on a create operation that returns an ID. Refer to that earlier successful create by putting `{"$ref":"alias"}` anywhere its ID belongs in a later operation's parameters. Aliases are local to one batch.
 
 ```json
 {
@@ -146,21 +146,62 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover authored scene, light, group, parent, instance, scatter, terrain selection, path, animation, volume, trigger, pressable, control, and timer changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover scene edits (including cloning), material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control and timer changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
-When applying the plan, send its operations individually and replace each alias with the actual ID from the corresponding successful create. A valid result describes the scene and tracking at the time of the dry run. Live operations check the state again when applied.
+Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
+The bridge sends one transaction with any binary placements. The viewer preloads resources before applying changes together. A successful write confirms persistence. Check `diagnostics.sceneLoad` for asset failures. A lost connection recovers from a snapshot. Temporary `action.executeBatch` still allows ordered partial completion.
+
+### Assembly authoring
+
+See the [floor example](examples/floors.json) for a complete request. These operations use the saved definition and work offline unless a tracked transform is required. Manifest format 7 stores shared materials and their per-object overrides. Formats 5 and 6 can load and upgrade on the next save. Callers should migrate to the scene interface for lights, `environment` for appearance and terrain, `parent.set` for hierarchy changes and `instances` for both population modes.
+
+#### Shared materials
+
+Create a named resource with `material.create` using `{"name":"Concrete","material":{"color":"#919190"}}`. Read through `material.list` or `material.get` with an ID. Patch a name or selected properties with `material.update` using the same fields and `id`. A missing texture or incompatible mesh rejects the edit for all users.
+
+On a mesh, primitive or collection, pass `materialId` and optionally an inline `material`. Resolution applies defaults, shared properties and then inline overrides. Reads expose the resolved `material`, reference and `overrides`. A new binding starts a fresh override set. Patch only `material` to retain the current binding, including `textureId:null` to suppress a shared texture. Rebind to the same ID to reset overrides. Set `materialId:null` to keep the resolved appearance inline. `material.delete` takes `id` and rejects references unless `inline:true` detaches all users. GLB exports the resolved appearance. Clearing the scene removes the material library.
+
+#### Selective reads
+
+```json
+{"operation":"scene.list","params":{"subtree":"Building","recursive":true,"filter":{"walkable":true},"fields":["id","name","position"],"space":"world","limit":50}}
+```
+
+Without parameters the result is the original array. Any query returns `{items,source,space,revision,next?}`. The subtree excludes its root. Set `recursive:false` for direct children. Filter by exact `type`, `name` (label for groups), authored `visible`, `materialId`, resolved `material` properties, `meshId`, `walkable`, `collidable` or `behavior` (animation, motion, volume, trigger, pressable or control). Conditions combine with AND. Behavior matches follow references to participating entities. No placement rows expand. Missing selected fields are omitted.
+
+The default space is parent-local. World queries compose authored transforms including pivots, excluding runtime offsets and animation. Tracked ancestors have no fixed authored world pose and return `TRACKING_UNAVAILABLE`. Use `scene.inspectTransform` for live placement. Results follow saved insertion order. Limit defaults to 100 and ranges from 1 to 1000. Repeat the same query with `cursor` set to `next`. A revision change or restart invalidates the cursor.
+
+#### Relationships and deletion
+
+`scene.dependencies` takes `id` and optional `kind` (default `entity`). It reports direct `inbound` and `outbound` edges with typed endpoints and a field path. Groups use entity IDs or labels. Use `kind:"material"`, `"mesh"`, `"texture"`, `"terrain"`, `"path"`, `"animation"`, `"sync"` or the behavior kind for other resources. State uses the key as ID. The environment uses `environment` for both fields.
+
+```json
+{"operation":"scene.delete","params":{"id":"Second floor","preview":true}}
+```
+
+Inspect `report.removed` for deleted entities and definitions. Each entry in `report.rewritten` identifies a trigger, its deletion flag and the zero-based action and target indices removed. Shared resources remain. To apply, omit `preview`, pass the returned `revision` to reject intervening edits and include `cascade:true` for groups. Preview and revision checks are standalone only. `group.delete` uses the same cleanup.
+
+#### Cloning
+
+```json
+{"operation":"scene.clone","params":{"id":"First floor","label":"Second floor","offset":[0,3.4,0],"animations":true,"behaviors":"internal","externalReferences":"preserve"}}
+```
+
+The clone keeps the source parent, applies the world offset once to the root and preserves descendant local pivots. Omit the group label for an automatic unique label. The result has the new root `id`, a source-to-copy `ids` map and `external` behavior links. Meshes, textures, shared materials and saved paths stay shared. Placement edits are independent. Terrain-fitted copies keep the original fit until regeneration.
+
+By default no tracks or behaviors copy. `animations:true` starts copied tracks from their authored startup state with fresh synchronization IDs. Absolute world paths retain their original coordinates. `behaviors:"internal"` selects anchored volumes, motions, pressables, controls linked to copied tracks or pressables, triggers with copied source links and manual triggers targeting copied resources. Internal references are remapped in saved order. Other triggers remain on the source. State and saved timers remain shared. External behavior references are preserved by default. Use `externalReferences:"reject"` to fail on such links. Capacity violations, duplicate labels and conflicting controls abort the whole copy.
 
 | Operation | Parameters and result |
 | --- | --- |
 | `scene.create` | Requires `type`. Meshes require `meshId`. Primitives accept `geometry`. Particle emitters accept `particles`. Also accepts `name`, `position`, `rotation`, `scale`, `pivot`, `material`, and `visible`. Supply `parent` to author a local transform under a group or player reference. Returns the complete object. |
 | `scene.update` | Requires `id`. Patches any supplied name, transform, material fields, and visibility. Set `geometry` to patch a primitive or `meshId` to replace the uploaded mesh on an object or instance collection. Use `particles` to patch an emitter’s configuration. Returns the complete entity. Groups accept `label`, visibility, and transforms. |
 | `scene.get` | Takes an ID or group label in `id` and returns the entity with authored parent-local transforms. |
-| `scene.list` | Returns an array of managed objects with their authored transforms. |
+| `scene.list` | Returns an array without parameters. See [selective reads](#selective-reads) for filtered pages. |
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
 | `scene.inspectTransform` | Takes an ID or group label in `id`. Samples the viewer's latest world pivot and matrix after queued scene edits. Requires a connected viewer. |
-| `scene.delete` | Takes `id`, removes a mesh, instance collection, or emitter from the saved scene, and returns `{id, deleted: true}`. |
-| `scene.clear` | Saves an empty scene, including removal of its lights, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
+| `scene.delete` | Takes `id`, removes a managed entity from the saved scene, and returns `{id, deleted: true}`. |
+| `scene.clear` | Saves an empty scene, including removal of lights and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
 
 ### Comparing saved and live placement
 
@@ -238,7 +279,9 @@ Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,
 
 ## Flat floor appearance
 
-The scene starts with a one-meter grid at world Y = 0. Read its saved appearance with `scene.getFloor`. Use `scene.setFloor` with one of these payloads.
+Read `environment.get` for the saved `floor`, `floorVisible`, `terrain` and `sky`. `environment.update` replaces only supplied sections, together in one save. `environment.reset` restores the grid, visible floor, no terrain and default sky. Select specific sections with `{"sections":["sky","terrain"]}`. All four survive `scene.clear`.
+
+The scene starts with a one-meter grid at world Y = 0. Read its saved appearance with `environment.get`. Use `environment.update` with one of these payloads.
 
 | Parameters | Appearance |
 | --- | --- |
@@ -251,10 +294,10 @@ Textures use the existing upload API. Tile size is in meters and can range from 
 To hide the flat ground plane and its grid, send:
 
 ```json
-{"operation":"scene.setFloorVisibility","params":{"visible":false}}
+{"operation":"environment.update","params":{"floorVisible":false}}
 ```
 
-Use `visible:true` to show the flat floor with its saved appearance. `scene.getFloorVisibility` reads the saved preference, which defaults to true and survives `scene.clear`. An active heightmap displays its own surface and always covers the flat floor. The visibility setting affects rendering. Movement and spatial marking can still use the invisible flat surface at Y = 0.
+Use `floorVisible:true` to show the flat floor with its saved appearance. `environment.get` reads the saved preference, which defaults to true and survives `scene.clear`. An active heightmap displays its own surface and always covers the flat floor. The visibility setting affects rendering. Movement and spatial marking can still use the invisible flat surface at Y = 0.
 
 ## Heightmap terrain
 
@@ -267,10 +310,10 @@ Import a single gzip-compressed, row-major grid of little-endian unsigned 16-bit
 Select the asset with a world-space XYZ origin and a world-space XZ spawn inside the map. At a sample, world Y is `origin[1] + elevationOffsetMeters + sample × elevationScaleMeters`. The example subtracts the grid's elevation offset so the lowest representable sample is at world Y = 0.
 
 ```json
-{"operation":"terrain.set","params":{"terrain":{"terrainId":"<ID from terrain.list>","origin":[0,-542,0],"spawn":[2600,1900]}}}
+{"operation":"environment.update","params":{"terrain":{"terrainId":"<ID from terrain.list>","origin":[0,-542,0],"spawn":[2600,1900]}}}
 ```
 
-`terrain.get` returns the saved selection. The viewer keeps the current surface and player position while loading, then places the player at the new spawn. A load failure leaves the current surface in place and the viewer reports a loading error. Use `terrain.set` with `{"terrain":null}` to restore the flat floor. Existing scene objects keep their authored positions.
+`environment.get` returns the saved selection. The viewer keeps the current surface and player position while loading, then places the player at the new spawn. A load failure leaves the current surface in place and the viewer reports a loading error. Use `environment.update` with `{"terrain":null}` to restore the flat floor. Existing scene objects keep their authored positions.
 
 ```json
 {"operation":"terrain.getHeight","params":{"x":2600,"z":1900}}
@@ -280,10 +323,10 @@ The server returns `{"available":true,"y":42.5}`, `{"available":false,"reason":"
 
 ## Sky appearance
 
-Use `scene.getSky` to read the saved sky and `scene.setSky` to apply a color gradient or a static panorama.
+Use `environment.get` to read the saved sky and `environment.update` to apply a color gradient or a static panorama.
 
 ```json
-{"operation":"scene.setSky","params":{"sky":{"horizon":"#cad5de","overhead":"#18366f"}}}
+{"operation":"environment.update","params":{"sky":{"horizon":"#cad5de","overhead":"#18366f"}}}
 ```
 
 The sky blends from the horizon color when looking straight ahead horizontally to the overhead color straight up. Below the horizon, the background uses the horizon color. Use the same color for both fields for a solid sky, or pass `{"sky":null}` to restore the default blue-gray background. The sky is saved with the scene and survives `scene.clear`.
@@ -291,7 +334,7 @@ The sky blends from the horizon color when looking straight ahead horizontally t
 For a star field or cloud panorama, upload a seamless 360° equirectangular image with a 2:1 width-to-height ratio through the texture API. The center of the image faces the initial forward direction when yaw is zero. The optional yaw rotates the sky around world Y, in degrees from −360 to 360. The panorama stays fixed in world direction at infinite distance as you walk or turn.
 
 ```json
-{"operation":"scene.setSky","params":{"sky":{"textureId":"<ID from texture.list>","yaw":90}}}
+{"operation":"environment.update","params":{"sky":{"textureId":"<ID from texture.list>","yaw":90}}}
 ```
 
 ## Controller input modes
@@ -353,7 +396,7 @@ Directions are `left`, `right`, `up`, and `down`. Each direction independently e
 
 The bridge saves volume and trigger definitions with the rest of the scene. An ordered action list belongs to its trigger. The viewer evaluates triggers and executes actions locally. Action effects, cooldown progress, overlap history, and one-shot consumption exist only in the running viewer. Reloading the viewer restores authored defaults. `scene.clear` clears saved behaviors along with scene objects.
 
-Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes its pressable and any detection volume anchored to it. On load, the bridge applies the same cleanup to stale definitions from older scenes. Temporary tracking loss leaves definitions intact.
+Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes its pressable and any detection volume anchored to it. Loading rejects invalid saved relationships and identifies the affected definition. Temporary tracking loss leaves definitions intact.
 
 Use `volume.create` with an anchor and a shape. The following example attaches a two-meter cone to a managed entity's evaluated pivot.
 
@@ -741,7 +784,7 @@ The next activation requires a fresh contact cycle. After loading, cancellation,
 
 ### Three-button panel
 
-The [panel example](examples/pressable-panel.json) is a ready-to-submit `scene.validateBatch` request. To build it, execute the listed operations in order as individual requests, resolving each `$ref` with the ID returned by its earlier create. To repeat the example in one scene, give the groups unique labels.
+The [panel example](examples/pressable-panel.json) is a ready-to-submit `scene.validateBatch` request. To build it atomically, switch the outer operation to `scene.applyBatch`. To repeat the example in one scene, give the groups unique labels.
 
 The left indicator turns on at contact. The center and yawed right indicators require a full press. All three turn off on release or cancellation. Start in Default, approach from the front and try a partial press, a held press with a two-hand handoff, a side or rear brush, and an interruption through Admin. Animate the tilted mount to check that its resting box follows the parent. Toggle `debug` on a pressable to see its pressing surface, and use `pressable.inspect` to compare observed travel and event state.
 
@@ -877,15 +920,13 @@ A **parent relationship** gives one entity a local coordinate frame. A **root en
 | Group | `{"kind":"group","id":"Trainset","orientationInheritance":"full"}` |
 | Player reference | `{"kind":"reference","reference":"player","orientationInheritance":"none"}` |
 
-Group references accept an ID or label. The saved relationship uses the ID. `scene.get` and `scene.list` expose each entity’s optional `parent` and authored local transform. Accepting a parent at creation applies to `scene.create`, `group.create`, `instances.create`, and `scatter.create`. Position arrays on creation are local to the parent. Relative positions resolve to world coordinates once and then convert into that frame. In `scene.update`, position defaults to world space. Use `positionSpace: "local"` for local position arrays. Rotation, scale, and pivot edits are local.
+Group references accept an ID or label. The saved relationship uses the ID. `scene.get` and `scene.list` expose each entity’s optional `parent` and authored local transform. Accepting a parent at creation applies to `scene.create`, `group.create`, and `instances.create`. Position arrays on creation are local to the parent. Relative positions resolve to world coordinates once and then convert into that frame. In `scene.update`, position defaults to world space. Use `positionSpace: "local"` for local position arrays. Rotation, scale, and pivot edits are local.
 
 | Operation | Parameters and result |
 | --- | --- |
-| `parent.add` | Takes `parent` and distinct root `children`. Preserves current world placement by default. An optional `localTransform` object applies the supplied local position, rotation, scale, or pivot to all listed children. Omitted local fields retain their authored values. Returns updated entities. |
-| `parent.remove` | Takes `parent` and its distinct direct `children`. Detaches them to the root and preserves current world placement. Returns updated entities. |
-| `parent.update` | Takes a child `id` and `orientationInheritance`. Keeps authored local transforms and applies the new inheritance immediately. Returns the updated entity. |
+| `parent.set` | Supply distinct `children` and a destination `parent` or null for the root. Defaults to `preserve:"world"`. Use `preserve:"local"` to retain local values or provide a `localTransform` patch. Returns updated entities. |
 
-To switch parents, remove the child to the scene root and add it to the destination. World-preserving changes use the evaluated parent frames and current playhead, including for parent-space paths. Child playheads and descendant local transforms are retained. Missing required tracking fails the operation before the scene changes. Duplicate children and cycles reject the whole request.
+Move children directly between parents in one request. A world-preserving edit fails if the new local transform requires shear or unsupported scale. World-preserving changes use the evaluated parent frames and current playhead, including for parent-space paths. Child playheads and descendant local transforms are retained. Missing required tracking fails the operation before the scene changes. Duplicate children and cycles reject the whole request.
 
 ### Orientation inheritance
 
@@ -910,7 +951,7 @@ Create a sphere that stays ten meters above the locomotion frame when the player
 Attach an object just forward of the right controller’s grip.
 
 ```json
-{"operation":"parent.add","params":{"parent":{"kind":"reference","reference":"rightController"},"children":["object-7"],"localTransform":{"position":[0,0,-0.15],"rotation":[0,0,0,1]}}}
+{"operation":"parent.set","params":{"parent":{"kind":"reference","reference":"rightController"},"children":["object-7"],"localTransform":{"position":[0,0,-0.15],"rotation":[0,0,0,1]}}}
 ```
 
 For one-time placement, use `{"relativeTo":"player","offset":[0,2,0]}` or `{"relativeTo":"entity","id":"object-7","offset":[0,1,0]}`. An entity reference uses its evaluated world pivot and orientation. Offsets are in meters.
@@ -1178,7 +1219,7 @@ Use the ID with `scene.create` to place an independent instance, or with `scene.
 
 Replacement preserves the object's ID, transforms, visibility, name, and material unless the same update changes them. An invalid replacement leaves the saved object intact. If the viewer cannot load the saved replacement, it retains the currently rendered geometry and reports a scene loading error. Instances sharing the old geometry keep it. A color texture requires UVs. When replacing a textured mesh with geometry that has no UVs, include `"material":{"textureId":null}` in the same update.
 
-Vertex colors let one uploaded mesh carry several surface colors. The viewer multiplies them by the material color and any color texture. Use the default white material color to preserve the authored palette. The same mesh works with `scene.create`, `instances.create`, and `scatter.create`.
+Vertex colors let one uploaded mesh carry several surface colors. The viewer multiplies them by the material color and any color texture. Use the default white material color to preserve the authored palette. The same mesh works with `scene.create`, and `instances.create`.
 
 Use the `meshId` returned by `scene.get` or `scene.list` to download a mesh object's source geometry. Geometry stays in local coordinates. The scene object descriptor provides its transform and material separately.
 
@@ -1208,11 +1249,12 @@ The maximum upload is 4,083,600 bytes. Binary requests use a separate limit from
 
 Use `instances.create` with a registered `meshId` and optional `name`, `position`, `rotation`, `scale`, `material`, `visible`, and `instances`. The collection starts at the world origin by default and uses the same material fields as `scene.create`. Each instance uses that mesh and material. Ordinary mesh objects can use the same uploaded mesh and texture IDs. Deleting scene objects leaves uploaded assets available for reuse.
 
-Each instance accepts a local `position` in meters, a unit `rotation` quaternion in `[x,y,z,w]` order, and a positive `scale`. Omitted values default to the identity transform when creating or appending. Instance IDs are positive integers scoped to the collection. Assignment begins at 1 and proceeds in input order. The bridge preserves IDs across deletion of other instances, reconnects, and restarts. It never reuses a removed ID within the same collection.
+Each instance accepts a local `position` in meters, a unit `rotation` quaternion in `[x,y,z,w]` order, and a positive `scale`. Omitted values default to the identity transform when creating or appending. Instance IDs are positive integers scoped to the collection. Assignment begins at 1 and proceeds in input order. The bridge preserves IDs across deletion of other instances, reconnects, and restarts. A full population replacement restarts IDs at 1. Use either explicit `instances` or a seeded `recipe` at creation. Generated rows are read-only.
 
 | Operation | Parameters and result |
 | --- | --- |
 | `instances.create` | Requires `meshId`. Returns the managed collection descriptor with `type: "instanced"` and `instanceCount`. |
+| `instances.replace` | Supply `id` and either a full `recipe` or an `instances` array. This may switch population modes. |
 | `instances.add` | Requires collection `id` and an `instances` array of local transforms. Returns `id`, `instanceCount`, and the inclusive `firstId` and `lastId` of the assigned range. |
 | `instances.update` | Requires collection `id` and an `instances` array of patches, each with its own numeric `id`. Omitted fields keep their values. Returns the collection ID and count. |
 | `instances.remove` | Requires collection `id` and an `instanceIds` array. Returns the collection ID and remaining count. |
@@ -1241,11 +1283,11 @@ The scene manifest stores collection descriptors and binary asset references. Th
 
 ## Procedural scatter
 
-Use `scatter.create` with an uploaded `meshId`, a `recipe`, and optional collection name, world transform, material, or visibility. The mesh is scattered uniformly over a rectangle or circle centered on the collection's origin in its local XZ plane. Blades, rocks, and other meshes use the same operation. The collection starts at the world origin by default.
+Use `instances.create` with an uploaded `meshId`, a `recipe`, and optional collection name, world transform, material, or visibility. The mesh is scattered uniformly over a rectangle or circle centered on the collection's origin in its local XZ plane. Blades, rocks, and other meshes use the same operation. The collection starts at the world origin by default.
 
 ```json
 {
-  "operation": "scatter.create",
+  "operation": "instances.create",
   "params": {
     "name": "Meadow",
     "meshId": "<uploaded mesh ID>",
@@ -1272,9 +1314,9 @@ For a patch extending 10 meters around a point, center the collection there and 
 
 To fit a patch to terrain, add `"terrain":{"terrainId":"<ID from terrain.list>","origin":[0,-542,0]}` inside the recipe. Use the same XYZ origin as the terrain you want the patch to match. The server samples world-space X/Z in the uploaded grid and converts each elevation back to collection-local Y. The collection must be upright, and its entire footprint must fit inside the map. Yaw and scale are supported. Per-instance rotation still comes from the recipe.
 
-Fitting happens on `scatter.create` and `scatter.replace`. The saved recipe keeps its terrain reference and the transform used at fit time, so changing the selected scene terrain or restarting the server leaves the patch in place. If you move the collection and want it to follow the terrain at its new location, call `scatter.replace` with the recipe again.
+Fitting happens on `instances.create` and `instances.replace`. The saved recipe keeps its terrain reference and the transform used at fit time, so changing the selected scene terrain or restarting the server leaves the patch in place. If you move the collection and want it to follow the terrain at its new location, call `instances.replace` with the recipe again.
 
-Use `scatter.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `scatter.replace` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
+Use `instances.get` with the collection ID to read the full recipe. `scene.list` and `scene.get` return compact collection metadata including the generator version and instance count. Use `instances.get` to inspect selected generated transforms. IDs refer to generation order, so a recipe edit can change the transform associated with an ID. Use `instances.replace` with the collection ID and the full replacement recipe to regenerate the patch. Use `scene.update` for collection-level changes and `scene.delete` to remove it.
 
 The server stores the versioned recipe and regenerates the same layout on restart. It streams generated transforms in binary to the viewer on connection and after a recipe edit. A collection-only transform edit sends just the updated collection metadata. The recipe needs no instance file on disk. Each generated transform still uses 44 bytes on the wire, including its instance ID.
 

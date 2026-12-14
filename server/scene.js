@@ -1,3 +1,8 @@
+import { collectChanges } from './transaction.js';
+import { planClone } from './scene-clone.js';
+import { defaults, bindMaterial, resolveMaterial } from './materials.js';
+import { descendants, deletionReport, relationships } from './relationships.js';
+import { queryScene } from './scene-query.js';
 import { validateRandomAction } from '../client/random-expression.js';
 import { defaultLocomotion } from '../client/api-schema.js';
 import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
@@ -18,7 +23,7 @@ import { createRegistry, invalid, OperationError } from '../client/operations.js
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
 import { openSceneStorage } from './scene-storage.js';
-import { validateBatch, validateBatchOperation } from './scene-validation.js';
+import { applyBatchOperation, validateBatch, validateBatchOperation } from './scene-validation.js';
 import { prepareInstance, selectInstances } from './instances.js';
 import { readMeshBounds, readMeshMetadata } from './meshes.js';
 import { readTextureMetadata } from './textures.js';
@@ -46,6 +51,9 @@ export async function openScene(limits, transport) {
   async function checkTexture(id) {
     if (!await readTextureMetadata(id)) throw new Error('Texture metadata is missing.');
     await checkAssetFile(join(textureDirectory, id, 'image'));
+  }
+  for (const { id, material } of initial.materials ?? []) {
+    await check('texture', material.textureId, id, 'Users will fall back to their base colors.', checkTexture);
   }
   for (const { id, meshId, material } of initial.objects) {
     await check('mesh', meshId, id, 'Geometry will be omitted.', checkMesh);
@@ -144,10 +152,16 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
 }
 
 export function createSceneState(limits, {
-  initial, save, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
+  initial, save: persist, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
   validationTracks,
 }) {
   let { nextId, floor = null, floorVisible = true, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
+  let materials = new Map((initial.materials ?? []).map(row => [row.id, row]));
+  let revision = randomUUID();
+  async function save(data, signal) {
+    await persist(data, signal);
+    revision = randomUUID();
+  }
   let terrainSampler;
   let objects = new Map(initial.objects.map(object => [object.id, individual(object.type) ? { ...surfaceDefaults, ...object } : object]));
   let collections = initial.collections ?? new Map();
@@ -169,7 +183,7 @@ export function createSceneState(limits, {
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
-  const operations = [...Object.values(definitions), terrainOperations.get, terrainOperations.set, terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
+  const operations = [...Object.values(definitions), terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
   const behaviorKinds = [...Object.keys(behaviorCollections), 'state'];
   const emptyBehaviors = () => Object.fromEntries(behaviorKinds.map(kind => [kind, new Map()]));
   let behaviors = Object.fromEntries(behaviorKinds.map(kind =>
@@ -189,8 +203,8 @@ export function createSceneState(limits, {
   const particleSession = randomUUID();
   const particlePlayback = new Map();
 
-  function lookup(id) {
-    const object = objects.get(id);
+  function lookup(id, entities = objects) {
+    const object = entities.get(id);
     if (!object) throw new OperationError('OBJECT_NOT_FOUND', 'No managed object has that ID. Use scene.list to find IDs.');
     return object;
   }
@@ -263,13 +277,11 @@ export function createSceneState(limits, {
     if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
   }
 
-  function selectChildren(references, parent) {
+  function selectRoots(references) {
     const children = references.map(reference);
     if (new Set(children.map(child => child.id)).size !== children.length ||
-        children.some(child => child.parent?.kind !== parent?.kind ||
-          child.parent?.id !== parent?.id || child.parent?.reference !== parent?.reference)) {
-      throw new OperationError('INVALID_PARAMETERS', parent
-        ? 'Specify distinct direct children of this parent.' : 'Specify distinct root entities. Remove parented entities before adding them.');
+        children.some(child => child.parent)) {
+      throw new OperationError('INVALID_PARAMETERS', 'Specify distinct root entities. Use parent.set for existing children.');
     }
     return children;
   }
@@ -317,12 +329,12 @@ export function createSceneState(limits, {
       ? new Map([...tracks].filter(([, track]) => !ids.has(track.targetId))) : tracks;
     for (const track of animations) nextTracks.set(track.id, track);
     await commit(next, counter, { type: 'scene.hierarchy', objects: changed, deleted, animations }, signal,
-      nextCollections, undefined, nextTracks);
+      { collections: nextCollections, tracks: nextTracks });
   }
 
   mutate(definitions.createGroup, async ({ children: values = [], ...changes }, signal) => {
     if (objects.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
-    const children = selectChildren(values);
+    const children = selectRoots(values);
     const counter = nextId + 1;
     const data = prepare(changes, {
       id: `object-${counter}`, type: 'group', position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: 1, visible: true,
@@ -348,24 +360,25 @@ export function createSceneState(limits, {
     return { group, children: childrenOf(group.id).map(child => child.id) };
   });
 
-  mutate(definitions.addChildren, async ({ parent: input, children: values, localTransform }, signal) => {
+  mutate(definitions.setParent, async ({ parent: input, children: values, localTransform, preserve }, signal) => {
     const parent = canonicalParent(input);
-    const children = selectChildren(values);
+    const children = values.map(reference);
+    if (new Set(children.map(child => child.id)).size !== children.length || (localTransform && preserve === 'world')) {
+      throw new OperationError('INVALID_PARAMETERS', 'Use distinct children and omit preserve:world with localTransform.');
+    }
     const next = new Map(objects);
-    for (const child of children) next.set(child.id, { ...child, parent });
+    const local = localTransform || preserve === 'local';
+    let changed = children.map(child => {
+      const updated = prepare(localTransform ?? {}, child);
+      if (parent) updated.parent = parent;
+      else delete updated.parent;
+      next.set(child.id, checkedEntity(updated));
+      return updated;
+    });
     checkHierarchy(next);
-    let changed, animations;
-    if (localTransform) {
-      changed = children.map(child => {
-        const updated = checkedEntity(prepare(localTransform, { ...child, parent }));
-        if ((typeof updated.scale === 'number') !== (child.type === 'group')) {
-          throw new OperationError('INVALID_PARAMETERS', 'The local scale must match the entity type.');
-        }
-        next.set(child.id, updated);
-        return updated;
-      });
-    } else {
-      const context = await evaluation([parent], signal);
+    let animations;
+    if (!local) {
+      const context = await evaluation([parent, ...children.map(child => child.parent)], signal);
       ({ changed, animations } = placeChildren(next, children, parent, frameFor(parent, context), context));
     }
     await commitHierarchy(next, nextId, changed, [], signal, animations);
@@ -381,17 +394,6 @@ export function createSceneState(limits, {
     return changed;
   }
 
-  mutate(definitions.removeChildren, ({ parent, children }, signal) =>
-    detach(selectChildren(children, canonicalParent(parent)), undefined, signal));
-
-  mutate(definitions.updateParent, async ({ id, orientationInheritance }, signal) => {
-    const child = reference(id);
-    if (!child.parent) throw new OperationError('INVALID_PARAMETERS', 'The entity has no parent.');
-    const updated = { ...child, parent: { ...child.parent, orientationInheritance } };
-    await commitHierarchy(new Map(objects).set(child.id, updated), nextId, [updated], [], signal);
-    return updated;
-  });
-
   mutate(definitions.ungroup, async ({ id: value }, signal) => {
     const group = groupReference(value);
     const children = await detach(childrenOf(group.id), group, signal);
@@ -400,13 +402,8 @@ export function createSceneState(limits, {
 
   mutate(definitions.deleteGroup, async ({ id: value }, signal) => {
     const group = groupReference(value);
-    const next = new Map(objects);
-    const deleted = [group.id];
-    for (const id of deleted) {
-      next.delete(id);
-      deleted.push(...childrenOf(id).map(child => child.id));
-    }
-    await commitHierarchy(next, nextId, [], deleted, signal);
+    const deleted = [group.id, ...descendants(objects, group.id)];
+    await deleteEntity({ id: group.id, cascade: true }, signal);
     return { id: group.id, deleted };
   });
 
@@ -417,15 +414,9 @@ export function createSceneState(limits, {
     return collection;
   }
 
-  function lookupScatter(id) {
-    const collection = lookupCollection(id);
-    if (!collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'That collection has no scatter recipe.');
-    return collection;
-  }
-
   function lookupExplicitCollection(id) {
     const collection = lookupCollection(id);
-    if (collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'Change generated instances with scatter.replace.');
+    if (collection.recipe) throw new OperationError('INVALID_PARAMETERS', 'Change generated instances with instances.replace.');
     return collection;
   }
 
@@ -475,24 +466,61 @@ export function createSceneState(limits, {
     }
   }
 
-  async function commit(nextObjects, nextCounter, change, signal, nextCollections = collections, binary, nextTracks = tracks, nextPaths = paths, authoredBehaviors = behaviors) {
+  function sharedMaterial(id) {
+    const row = materials.get(id);
+    if (!row) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown material ID.');
+    return row;
+  }
+  async function editMaterial({ id, name, material, inline }, signal, remove = false) {
+    const previous = id !== undefined ? sharedMaterial(id) : undefined;
+    id ??= 'material-' + randomUUID();
+    const library = new Map(materials);
+    const row = { ...previous, id, ...(name !== undefined ? { name } : {}),
+      material: resolveMaterial(previous?.material ?? defaults, material) };
+    if (remove) library.delete(id);
+    else {
+      await validateAssets(row, previous);
+      library.set(id, row);
+    }
+    const next = new Map(objects);
+    const changes = [];
+    for (const original of objects.values()) {
+      if (original.materialId !== id) continue;
+      if (remove && !inline) throw new OperationError('INVALID_PARAMETERS', 'Material in use. Supply inline:true to detach users.');
+      const object = bindMaterial({ ...original }, remove ? { materialId: null } : {}, library);
+      await validateAssets(object, original);
+      next.set(object.id, object);
+      changes.push({ type: 'scene.upsert', object });
+    }
+    await commit(next, nextId, changes.length ? { type: 'scene.transaction', changes } : null,
+      signal, { materials: library });
+    return remove ? { id, detached: changes.map(change => change.object.id) } : row;
+  }
+  mutate(definitions.createMaterial, editMaterial);
+  mutate(definitions.updateMaterial, editMaterial);
+  mutate(definitions.deleteMaterial, (params, signal) => editMaterial(params, signal, true));
+  registry.registerDefinition(definitions.getMaterial, ({ id }) => sharedMaterial(id));
+  registry.registerDefinition(definitions.listMaterials, () => [...materials.values()]);
+
+  async function commit(nextObjects, nextCounter, change, signal, options = {}) {
+    const { collections: nextCollections = collections, binary, tracks: nextTracks = tracks,
+      paths: nextPaths = paths, behaviors: authoredBehaviors = behaviors, settings = environment() } = options;
     signal?.throwIfAborted();
     const cleared = change?.type === 'scene.clear';
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
-      : hasDeletion ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
+      : hasDeletion && !options.behaviors ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
     const savedBehaviors = serializeBehaviors(nextBehaviors);
-    const nextFloor = change?.type === 'scene.floor' ? change.floor : floor;
-    const nextFloorVisible = change?.type === 'scene.floorVisibility' ? change.visible : floorVisible;
-    const nextSky = change?.type === 'scene.sky' ? change.sky : sky;
-    const nextTerrain = change?.type === 'scene.terrain' ? change.terrain : terrain;
+    const { floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain } = settings;
+    const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
-    await save({ objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
+    await save({ materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
       animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
+    materials = nextMaterials;
     locomotion = nextLocomotion;
     terrain = nextTerrain;
-    if (change?.type === 'scene.terrain') {
-      terrainAsset = change.terrainAsset;
+    if ('terrainAsset' in settings) {
+      terrainAsset = settings.terrainAsset;
       if (terrainSampler?.key !== terrainSamplerKey(terrain)) terrainSampler = undefined;
     }
     floor = nextFloor;
@@ -506,8 +534,13 @@ export function createSceneState(limits, {
     collections = nextCollections;
     tracks = nextTracks;
     paths = nextPaths;
-    if (behaviorsChanged && !cleared) publish({ type: 'scene.behaviors', behaviors: savedBehaviors });
-    if (change) publish(change, binary);
+    if (behaviorsChanged && !cleared) {
+      const update = { type: 'scene.behaviors', behaviors: savedBehaviors, ...(options.edited ? { edited: options.edited } : {}) };
+      if (change?.type === 'scene.transaction') change.changes.push(update);
+      else if (change) change = { type: 'scene.transaction', changes: [update, change] };
+      else publish(update);
+    }
+    if (change) publish(change.type === 'scene.transaction' ? { ...change, revision } : change, binary);
   }
 
   function mutate(definition, handler) {
@@ -528,7 +561,7 @@ export function createSceneState(limits, {
     const state = new Map(behaviors.state);
     if (row) state.set(key, row);
     else state.delete(key);
-    return commit(objects, nextId, null, signal, collections, undefined, tracks, paths, { ...behaviors, state });
+    return commit(objects, nextId, null, signal, { behaviors: { ...behaviors, state } });
   }
 
   mutate(stateOps.create, async ({ key, initial }, signal) => {
@@ -565,19 +598,19 @@ export function createSceneState(limits, {
     ({ key: id, initial: definition.initial })));
 
   // Restoration and dry runs use the same resolved relationships as live edits.
-  function validateBehavior(kind, id, definition, availableTracks = tracks) {
-    if (kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id);
+  function validateBehavior(kind, id, definition, availableTracks = tracks, definitions = behaviors, entities = objects) {
+    if (kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id, entities);
     if (kind === 'motion') {
-      lookup(definition.target);
-      for (const row of behaviors.motion.values()) {
+      lookup(definition.target, entities);
+      for (const row of definitions.motion.values()) {
         if (row.id !== id && row.definition.target === definition.target) {
           throw new OperationError('INVALID_PARAMETERS', 'Only one motion can drive each entity.');
         }
       }
     }
     if (kind === 'pressable') {
-      lookup(definition.target);
-      for (const row of behaviors.pressable.values()) {
+      lookup(definition.target, entities);
+      for (const row of definitions.pressable.values()) {
         if (row.id !== id && row.definition.target === definition.target) {
           throw new OperationError('INVALID_PARAMETERS', 'The target already has a pressable.');
         }
@@ -600,7 +633,7 @@ export function createSceneState(limits, {
         throw new OperationError('INVALID_PARAMETERS', 'Bind at least one animation track or the player position.');
       }
       for (const input of inputs) {
-        if (!input.thumbstick && !behaviors.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
+        if (!input.thumbstick && !definitions.pressable.has(input.pressable)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown control pressable.');
       }
       for (const key of ids) {
         const track = availableTracks.get(key);
@@ -609,7 +642,7 @@ export function createSceneState(limits, {
           throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks with a finite duration.');
         }
       }
-      for (const row of behaviors.control.values()) {
+      for (const row of definitions.control.values()) {
         if (row.id === id) continue;
         if (playerPosition && row.definition.playerPosition) {
           throw new OperationError('INVALID_PARAMETERS', 'The player position can belong to only one control.');
@@ -621,22 +654,22 @@ export function createSceneState(limits, {
     }
     if (kind === 'trigger') {
       const { source, actions } = definition;
-      validateStateThreshold(source, behaviors.state);
+      validateStateThreshold(source, definitions.state);
       const issue = matchedTargetIssue(definition);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
       if (source.type === 'spatial' || source.type === 'collision') {
-        if (source.type === 'collision' && !behaviors.motion.has(source.motion)) {
+        if (source.type === 'collision' && !definitions.motion.has(source.motion)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown source motion.');
         }
-        if (source.type === 'spatial' && !behaviors.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
+        if (source.type === 'spatial' && !definitions.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
         for (const { anchor } of spatialTargets(source)) {
-          if (anchor.kind === 'entity') lookup(anchor.id);
+          if (anchor.kind === 'entity') lookup(anchor.id, entities);
         }
       }
-      if (source.type === 'pressable' && !behaviors.pressable.has(source.pressable)) {
+      if (source.type === 'pressable' && !definitions.pressable.has(source.pressable)) {
         throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');
       }
-      if (source.type === 'timer' && source.scope !== 'temporary' && !behaviors.timer.has(source.timer)) {
+      if (source.type === 'timer' && source.scope !== 'temporary' && !definitions.timer.has(source.timer)) {
         throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
       }
       if (source.type === 'animation' && !availableTracks.has(source.animation)) {
@@ -646,14 +679,14 @@ export function createSceneState(limits, {
         validateRandomAction(action);
         if (usesMatchedTarget(action)) continue;
         if (isPlayerAction(action.type)) validatePlayerAction(action);
-        else if (isStateAction(action.type)) validateStateAction(action, behaviors.state);
+        else if (isStateAction(action.type)) validateStateAction(action, definitions.state);
         else if (isTimerAction(action.type)) {
-          if (targetsSavedTimer(action) && !behaviors.timer.has(action.target)) {
+          if (targetsSavedTimer(action) && !definitions.timer.has(action.target)) {
             throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
           }
         }
         else if (action.type.startsWith('motion.')) {
-          if (!behaviors.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
+          if (!definitions.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
         }
         else if (action.type.startsWith('animation.')) {
           const track = availableTracks.get(action.target);
@@ -662,12 +695,12 @@ export function createSceneState(limits, {
               (action.time?.ref === 'random' ? (action.time.range?.[1] ?? 1) : action.time) > (track.duration ?? Infinity)) {
             throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
           }
-        } else if (action.type.startsWith('particles.')) emitter(action.target);
+        } else if (action.type.startsWith('particles.')) emitter(action.target, entities);
         else if (action.type === 'trigger.setEnabled') {
-          if (action.target !== id && !behaviors.trigger.has(action.target)) {
+          if (action.target !== id && !definitions.trigger.has(action.target)) {
             throw new OperationError('OBJECT_NOT_FOUND', 'Unknown trigger ID.');
           }
-        } else lookup(action.target);
+        } else lookup(action.target, entities);
       }
     }
     return definition;
@@ -688,10 +721,7 @@ export function createSceneState(limits, {
       else next.delete(id);
       const editedBehaviors = { ...behaviors, [kind]: next };
       const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
-      const saved = serializeBehaviors(nextBehaviors);
-      await save({ objects: [...objects.values()], nextId, collections, animations: saveAnimations(tracks), paths: savePaths(paths), behaviors: saved, floor, floorVisible, sky, terrain, locomotion }, signal);
-      behaviors = nextBehaviors;
-      publish({ type: 'scene.behaviors', behaviors: saved, edited: { [kind]: id } });
+      await commit(objects, nextId, null, signal, { behaviors: nextBehaviors, edited: { [kind]: id } });
       return definition ? row : { id };
     }
     mutate(definitions.create, (definition, signal) => {
@@ -746,7 +776,7 @@ export function createSceneState(limits, {
     },
     getTracks: () => tracks,
     getPaths: () => paths,
-    commitPaths: (next, signal) => commit(objects, nextId, null, signal, collections, undefined, tracks, next),
+    commitPaths: (next, signal) => commit(objects, nextId, null, signal, { paths: next }),
     commit: (next, signal, upsert, deleted = []) => {
       for (const { definition } of behaviors.control.values()) {
         if (definition.tracks.some(id => next.has(id) && (next.get(id).loop !== 'once' || next.get(id).duration == null))) {
@@ -762,7 +792,7 @@ export function createSceneState(limits, {
       }
       const { animations, paths } = animationPayload(upsert);
       return commit(objects, nextId, { type: 'scene.animations', upsert: animations, paths, deleted },
-        signal, collections, undefined, next);
+        signal, { tracks: next });
     },
     publishPlayback(next, upsert) {
       tracks = next;
@@ -815,8 +845,8 @@ export function createSceneState(limits, {
     }
   }
 
-  function emitter(id) {
-    if (lookup(id).type !== 'particleEmitter') throw new OperationError('INVALID_PARAMETERS', 'The object must be a particle emitter.');
+  function emitter(id, entities = objects) {
+    if (lookup(id, entities).type !== 'particleEmitter') throw new OperationError('INVALID_PARAMETERS', 'The object must be a particle emitter.');
   }
 
   for (const [action, definition] of Object.entries(particleControls)) {
@@ -869,12 +899,12 @@ export function createSceneState(limits, {
       id: `object-${counter}`, type, ...(individual(type) ? surfaceDefaults : {}),
       ...(type === 'light' ? { light: normalizeLight(light) } :
         type === 'particleEmitter' ? { particles: { ...particleDefaults, ...particles } } :
-        { ...(meshId ? { meshId } : { geometry: size }), material: { color: '#ffffff', roughness: 0.5, metalness: 0, opacity: 1 } }),
+        { ...(meshId ? { meshId } : { geometry: size }), material: { ...defaults } }),
       position: type === 'instanced' || type === 'light' ? [0, 0, 0] : [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
       visible: true,
     });
     if (data.particles) checkParticles(data);
-    if (data.material) await validateAssets(data);
+    if (data.material) await validateAssets(bindMaterial(data, changes, materials));
     await prepareCreation(data, changes, signal);
     let nextCollections = collections;
     let binary;
@@ -886,34 +916,31 @@ export function createSceneState(limits, {
       if (recipe) data.generator = scatterGenerator;
       data.instanceCount = count;
       nextCollections = new Map(collections).set(data.id, collection);
-      if (count) binary = packInstances(collection.rows);
+      if (count && !validationTracks) binary = packInstances(collection.rows);
     }
     checkedEntity(data);
     await commit(new Map(objects).set(data.id, data), counter, { type: 'scene.upsert', object: data },
-      signal, nextCollections, binary);
+      signal, { collections: nextCollections, binary });
     return data;
   }
   mutate(definitions.create, create);
-  mutate(definitions.createLight, (params, signal) => create({ ...params, type: 'light' }, signal));
-  mutate(definitions.createInstances, ({ instances = [], ...params }, signal) =>
-    create({ ...params, type: 'instanced', instances }, signal));
+  mutate(definitions.createInstances, ({ instances, recipe, ...params }, signal) => {
+    if (instances && recipe) throw new OperationError('INVALID_PARAMETERS', 'Choose instances or recipe.');
+    return create({ ...params, type: 'instanced', instances: instances ?? [], recipe }, signal);
+  });
 
-  mutate(definitions.createScatter, (params, signal) => create({ ...params, type: 'instanced' }, signal));
-
-  registry.registerDefinition(definitions.getScatter, ({ id }) => ({
-    collection: lookup(id), recipe: lookupScatter(id).recipe,
-  }));
-
-  mutate(definitions.replaceScatter, async ({ id, recipe }, signal) => {
-    lookupScatter(id);
+  mutate(definitions.replacePopulation, async ({ id, recipe, instances }, signal) => {
+    lookupCollection(id);
     const previous = lookup(id);
-    const instanceCount = scatterCount(recipe);
+    const instanceCount = recipe ? scatterCount(recipe) : instances.length;
     checkCapacity(Math.max(0, instanceCount - previous.instanceCount));
     const object = { ...previous, instanceCount };
-    const collection = await fitScatter(recipe, instanceCount, object, signal);
-    const change = { type: 'scene.upsert', object, resetInstances: true };
-    await commit(new Map(objects).set(id, object), nextId, change, signal,
-      new Map(collections).set(id, collection), instanceCount ? packInstances(collection.rows) : undefined);
+    if (recipe) object.generator = scatterGenerator;
+    else delete object.generator;
+    const collection = recipe ? await fitScatter(recipe, instanceCount, object, signal)
+      : { nextId: instanceCount, rows: new Map(instances.map((row, i) => [i + 1, prepareInstance(row)])) };
+    await commit(new Map(objects).set(id, object), nextId, { type: 'scene.upsert', object, resetInstances: true }, signal,
+      { collections: new Map(collections).set(id, collection), binary: instanceCount && !validationTracks ? packInstances(collection.rows) : undefined });
     return object;
   });
 
@@ -928,7 +955,7 @@ export function createSceneState(limits, {
   async function saveInstances(id, collection, change, signal, binary) {
     const object = { ...lookup(id), instanceCount: collection.rows.size };
     await commit(new Map(objects).set(id, object), nextId, { type: 'scene.instances', id, ...change },
-      signal, new Map(collections).set(id, collection), binary);
+      signal, { collections: new Map(collections).set(id, collection), binary });
     return { id, instanceCount: object.instanceCount };
   }
 
@@ -981,9 +1008,9 @@ export function createSceneState(limits, {
   });
 
   registry.registerDefinition(definitions.getInstances, ({ id, instanceIds, offset = 0, limit }) => {
-    const { rows, unavailable } = lookupCollection(id);
+    const { rows, unavailable, recipe } = lookupCollection(id);
     const collection = lookup(id);
-    if (!instanceIds && limit === undefined) return { collection };
+    if (!instanceIds && limit === undefined) return recipe ? { collection, recipe } : { collection };
     if (unavailable) throw new OperationError('OBJECT_NOT_FOUND', 'Scatter placement is unavailable. Restore its terrain asset or replace the scatter recipe.');
     const entries = instanceIds ? selectInstances(rows, instanceIds) : rows;
     const instances = [];
@@ -1015,11 +1042,12 @@ export function createSceneState(limits, {
     if (changes.meshId && !previous.meshId) {
       throw new OperationError('INVALID_PARAMETERS', 'Geometry replacement requires a mesh object.');
     }
-    if ((particles && !previous.particles) || (!previous.material && (geometry || changes.material))) {
+    if ((particles && !previous.particles) || (!previous.material && (geometry || changes.material || changes.materialId !== undefined))) {
       throw new OperationError('INVALID_PARAMETERS', 'Particle configuration requires an emitter. Geometry and materials require a mesh.');
     }
     const data = prepare(changes, previous);
     if (light) {
+      if (!previous.light) throw new OperationError('INVALID_PARAMETERS', 'A light patch requires a light.');
       const issue = invalid(light, lightPatch(previous.light.kind), 'params.light');
       if (issue || !Object.keys(light).length) {
         throw new OperationError('INVALID_PARAMETERS', issue ?? 'Supply a nonempty light patch.');
@@ -1040,7 +1068,7 @@ export function createSceneState(limits, {
       const issue = geometryIssue(previous.type, data.geometry);
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     }
-    if (data.material) await validateAssets(data, previous);
+    if (data.material) await validateAssets(bindMaterial(data, changes, materials), previous);
     if (changes.position && positionSpace === 'world') {
       const context = await placementContext(changes.position, data.parent, signal);
       if (!Array.isArray(changes.position)) data.position = await resolve(changes.position, signal, context);
@@ -1071,20 +1099,11 @@ export function createSceneState(limits, {
     return data;
   }
   mutate(definitions.update, update);
-  function requireLight(id) {
-    const entity = lookup(id);
-    if (!entity.light) throw new OperationError('INVALID_PARAMETERS', 'The ID must identify a light.');
-    return entity;
-  }
-  mutate(definitions.updateLight, (params, signal) => {
-    requireLight(params.id);
-    return update(params, signal);
-  });
-  registry.registerDefinition(definitions.getLight, ({ id }) => requireLight(id));
-  registry.registerDefinition(definitions.listLights, () => [...objects.values()].filter(object => object.light));
-
   registry.registerDefinition(definitions.get, ({ id }) => reference(id));
-  registry.registerDefinition(definitions.list, () => [...objects.values()]);
+  registry.registerDefinition(definitions.list, params => queryScene(current(), params, revision, reference,
+    object => world(object, { now: 0 }, false)));
+  registry.registerDefinition(definitions.dependencies, ({ kind = 'entity', id }) =>
+    relationships(current()).inspect(kind, kind === 'entity' ? reference(id).id : id));
   registry.registerDefinition(definitions.summary, () => {
     const childCounts = new Map();
     for (const object of objects.values()) {
@@ -1129,58 +1148,60 @@ export function createSceneState(limits, {
       })),
     };
   });
-  async function deleteEntity({ id }, signal) {
-    if (lookup(id).type === 'group') {
-      throw new OperationError('INVALID_PARAMETERS', 'Use group.ungroup to keep the children or group.delete to delete the subtree.');
+  async function deleteEntity({ id: value, preview, revision: expected, cascade }, signal) {
+    const { id, type } = reference(value);
+    if (expected !== undefined && expected !== revision) throw new OperationError('INVALID_PARAMETERS', 'Stale deletion preview. Preview again.');
+    const deleted = [id, ...descendants(objects, id)];
+    if (type === 'group' && !preview && !cascade) {
+      throw new OperationError('INVALID_PARAMETERS', 'Use group.ungroup to keep children or cascade:true to delete the subtree.');
     }
     const next = new Map(objects);
-    next.delete(id);
     const nextCollections = new Map(collections);
-    nextCollections.delete(id);
-    const nextTracks = new Map(tracks);
-    for (const track of tracksFor(id)) nextTracks.delete(track.id);
-    await commit(next, nextId, { type: 'scene.delete', id }, signal, nextCollections, undefined, nextTracks);
+    for (const key of deleted) {
+      next.delete(key);
+      nextCollections.delete(key);
+    }
+    const nextTracks = new Map([...tracks].filter(([, track]) => next.has(track.targetId)));
+    const retained = removeOrphanedBehaviors(behaviors, next, nextTracks);
+    if (preview) return { id, revision, report: deletionReport(deleted, behaviors, retained, tracks, nextTracks) };
+    const change = type === 'group' ? { type: 'scene.hierarchy', objects: [], deleted } : { type: 'scene.delete', id };
+    await commit(next, nextId, change, signal, { collections: nextCollections, tracks: nextTracks, behaviors: retained });
     return { id, deleted: true };
   }
   mutate(definitions.delete, deleteEntity);
-  mutate(definitions.deleteLight, (params, signal) => {
-    requireLight(params.id);
-    return deleteEntity(params, signal);
-  });
-  registry.registerDefinition(definitions.getFloor, () => ({ floor }));
-  mutate(definitions.setFloor, async ({ floor: appearance }, signal) => {
-    if (appearance?.textureId && !await textureMetadata(appearance.textureId)) {
+  const environment = () => ({ floor, floorVisible, sky, terrain });
+  registry.registerDefinition(definitions.environment, environment);
+  async function configure(patch, signal) {
+    const next = { ...environment(), ...patch };
+    if (patch.floor?.textureId && !await textureMetadata(patch.floor.textureId)) {
       throw new OperationError('TEXTURE_NOT_FOUND', 'No uploaded texture has that ID.');
     }
-    const next = appearance?.color ? { color: appearance.color.toLowerCase() } : appearance;
-    await commit(objects, nextId, { type: 'scene.floor', floor: next }, signal);
-    return { floor };
-  });
-
-  registry.registerDefinition(definitions.getFloorVisibility, () => ({ visible: floorVisible }));
-  mutate(definitions.setFloorVisibility, async ({ visible }, signal) => {
-    if (visible !== floorVisible) {
-      await commit(objects, nextId, { type: 'scene.floorVisibility', visible }, signal);
-    }
-    return { visible: floorVisible };
-  });
-
-  registry.registerDefinition(definitions.getSky, () => ({ sky }));
-  mutate(definitions.setSky, async ({ sky: appearance }, signal) => {
-    let next = appearance;
-    if (appearance?.textureId) {
-      const metadata = await textureMetadata(appearance.textureId);
+    if (patch.floor?.color) next.floor = { color: patch.floor.color.toLowerCase() };
+    if (patch.sky?.textureId) {
+      const metadata = await textureMetadata(patch.sky.textureId);
       if (!metadata) throw new OperationError('TEXTURE_NOT_FOUND', 'No uploaded texture has that ID.');
       if (metadata.width !== 2 * metadata.height) {
         throw new OperationError('INVALID_PARAMETERS', 'Sky panoramas must have a 2:1 width-to-height ratio.');
       }
-    } else if (appearance) {
-      next = { horizon: appearance.horizon.toLowerCase(), overhead: appearance.overhead.toLowerCase() };
+    } else if (patch.sky) {
+      next.sky = { horizon: patch.sky.horizon.toLowerCase(), overhead: patch.sky.overhead.toLowerCase() };
     }
-    await commit(objects, nextId, { type: 'scene.sky', sky: next }, signal);
-    return { sky };
+    const asset = 'terrain' in patch ? await selectedTerrain(next.terrain) : terrainAsset;
+    const changes = [
+      ...('floor' in patch ? [{ type: 'scene.floor', floor: next.floor }] : []),
+      ...('floorVisible' in patch ? [{ type: 'scene.floorVisibility', visible: next.floorVisible }] : []),
+      ...('sky' in patch ? [{ type: 'scene.sky', sky: next.sky }] : []),
+      ...('terrain' in patch ? [{ type: 'scene.terrain', terrain: next.terrain, terrainAsset: asset }] : []),
+    ];
+    if (changes.length) await commit(objects, nextId, changes.length === 1 ? changes[0] :
+      { type: 'scene.transaction', changes }, signal, { settings: { ...next, terrainAsset: asset } });
+    return environment();
+  }
+  mutate(definitions.environmentUpdate, configure);
+  mutate(definitions.environmentReset, ({ sections }, signal) => {
+    const defaults = { floor: null, floorVisible: true, sky: null, terrain: null };
+    return configure(sections ? Object.fromEntries(sections.map(key => [key, defaults[key]])) : defaults, signal);
   });
-
   function terrainSamplerKey(selection) {
     return selection && JSON.stringify([selection.terrainId, selection.origin]);
   }
@@ -1212,8 +1233,7 @@ export function createSceneState(limits, {
     return { available: true, y: field.height(x, z) };
   });
 
-  registry.registerDefinition(terrainOperations.get, () => ({ terrain }));
-  mutate(terrainOperations.set, async ({ terrain: selection }, signal) => {
+  async function selectedTerrain(selection) {
     const asset = selection && await terrainMetadata(selection.terrainId);
     if (selection) {
       if (!asset) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown terrain asset.');
@@ -1223,10 +1243,8 @@ export function createSceneState(limits, {
         throw new OperationError('INVALID_PARAMETERS', 'The spawn must be inside the terrain bounds.');
       }
     }
-    await commit(objects, nextId, { type: 'scene.terrain', terrain: selection, terrainAsset: asset }, signal);
-    return { terrain };
-  });
-
+    return asset;
+  }
   registry.registerDefinition(definitions.getLocomotion, () => locomotion);
   mutate(definitions.setLocomotion, async ({ locomotion: patch }, signal) => {
     const next = patch === null ? defaultLocomotion : {
@@ -1239,32 +1257,90 @@ export function createSceneState(limits, {
 
   mutate(definitions.clear, async (_, signal) => {
     const removed = objects.size;
-    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, new Map(), undefined, new Map(), new Map());
+    await commit(new Map(), nextId, { type: 'scene.clear' }, signal, { collections: new Map(), tracks: new Map(), paths: new Map() });
     return { removed };
   });
 
-  if (!validationTracks) {
-    operations.push(validateBatchOperation);
-    mutate(validateBatchOperation, ({ operations }, signal) => {
-      const { tracks: draftTracks, ...draftInitial } = structuredClone({
-        objects: [...objects.values()], nextId, collections, paths: savePaths(paths), tracks,
-        behaviors: serializeBehaviors(), floor, floorVisible, sky, terrain, locomotion,
-      });
-      const draft = createSceneState(limits, {
-        initial: draftInitial, validationTracks: draftTracks, terrainAsset, meshMetadata, meshBounds, textureMetadata,
-        save: async () => {}, publish() {},
-        queryViewer(operation, params, signal) {
-          if ([poseOperation.name, markOperation.name, parentSnapshotOperation.name].includes(operation)) {
-            return queryViewer(operation, params, signal);
-          }
-          throw new OperationError('UNSUPPORTED_BATCH_OPERATION', 'Dry runs can only read viewer tracking.');
-        },
-      });
-      return validateBatch(operations, draft.execute, signal);
+  mutate(definitions.clone, async (params, signal) => {
+    const root = reference(params.id);
+    const frame = params.offset?.some(value => value !== 0)
+      ? frameFor(root.parent, await evaluation([root.parent], signal)) : new Matrix4();
+    const plan = planClone(current(), root, params, frame, limits);
+    checkHierarchy(plan.objects);
+    for (const kind of Object.keys(behaviorCollections)) {
+      for (const { id, definition } of plan.behaviors[kind].values()) {
+        if (!behaviors[kind].has(id)) validateBehavior(kind, id, definition, plan.tracks, plan.behaviors, plan.objects);
+      }
+    }
+    const changes = [], buffers = [];
+    for (const object of plan.copies) {
+      checkedEntity(object);
+      const change = { type: 'scene.upsert', object };
+      if (object.instanceCount && !validationTracks) {
+        const bytes = packInstances(plan.collections.get(object.id).rows);
+        change.length = bytes.length;
+        buffers.push(bytes);
+      }
+      changes.push(change);
+    }
+    if (plan.fresh.length) {
+      const { animations, paths } = animationPayload(plan.fresh);
+      changes.push({ type: 'scene.animations', upsert: animations, paths, deleted: [] });
+    }
+    await commit(plan.objects, plan.counter, { type: 'scene.transaction', changes }, signal, {
+      collections: plan.collections, binary: buffers.length ? Buffer.concat(buffers) : undefined,
+      tracks: plan.tracks, behaviors: plan.behaviors,
     });
+    return plan.result;
+  });
+
+  function current() {
+    return { objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
+  }
+
+  async function transaction(operations, signal, apply) {
+    const collector = collectChanges();
+    let saved;
+    const draft = createSceneState(limits, {
+      initial: { ...current(), materials: [...materials.values()], objects: [...objects.values()], paths: savePaths(paths), behaviors: serializeBehaviors() },
+      validationTracks: structuredClone(tracks), terrainAsset, meshMetadata, meshBounds, textureMetadata,
+      async save(data) { saved = data; },
+      publish: apply ? collector.publish : () => {},
+      queryViewer(operation, params, signal) {
+        if ([poseOperation.name, markOperation.name, parentSnapshotOperation.name].includes(operation)) {
+          return queryViewer(operation, params, signal);
+        }
+        throw new OperationError('UNSUPPORTED_BATCH_OPERATION', 'Authoring drafts can only read viewer tracking.');
+      },
+    });
+    const aliases = new Map();
+    const report = await validateBatch(operations, draft.execute, signal, aliases);
+    if (!apply) return report;
+    const failed = report.results.find(row => !row.success);
+    if (failed) throw new OperationError(failed.error.code,
+      `operations[${failed.index}] ${failed.operation}: ${failed.error.message}`);
+    if (saved) {
+      const next = draft.current();
+      checkHierarchy(next.objects);
+      const { changes, binary } = collector.finish(current(), next);
+      signal?.throwIfAborted();
+      await save(saved, signal);
+      ({ objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
+      terrainSampler = undefined;
+      for (const id of particlePlayback.keys()) if (!objects.has(id)) particlePlayback.delete(id);
+      publish({ type: 'scene.transaction', revision, changes }, binary);
+    }
+    return { aliases: Object.fromEntries(aliases), revision };
+  }
+
+  if (!validationTracks) {
+    operations.push(validateBatchOperation, applyBatchOperation);
+    mutate(validateBatchOperation, ({ operations }, signal) => transaction(operations, signal, false));
+    mutate(applyBatchOperation, ({ operations }, signal) => transaction(operations, signal, true));
   }
 
   return {
+    ...(validationTracks ? { current } : {}),
     operations,
     capacity() {
       const rows = [...objects.values()];

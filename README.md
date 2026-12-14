@@ -76,13 +76,15 @@ To back up the scene, stop VRBridge and copy the entire `scene-data/` directory.
 
 Use `instances.create` to make a collection from an uploaded mesh and `instances.add` to append explicit local transforms. Move the collection with `scene.update` or edit individual instances by stable ID. See the [instancing API](API.md#explicit-mesh-instancing) for bulk binary uploads and scene inspection.
 
-Use `scatter.create` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](API.md#procedural-scatter) for density, rotation, and scale controls.
+Use `instances.create` with a `recipe` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](API.md#procedural-scatter) for density, rotation, and scale controls.
+
+Use [atomic batches](API.md#validate-a-planned-scene-update) to build a complete assembly in one save. See [assembly authoring](API.md#assembly-authoring) for shared materials, subtree queries, dependency previews and cloning.
 
 ## Parenting
 
 Meshes, groups, instance collections, and particle emitters can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](API.md#parenting).
 
-The bridge saves scenes in manifest format 6 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](API.md#lighting) to edit them or attach a point light to a moving group.
+The bridge saves scenes in manifest format 7 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](API.md#lighting) to edit them or attach a point light to a moving group.
 
 At startup the bridge checks referenced meshes, textures, and terrain. Warnings identify unavailable assets and their affected scene components. Missing meshes are omitted from rendering, object textures fall back to the base material, and unavailable floor and sky textures use their default appearances. Unavailable active terrain falls back to the flat floor. Scatter collections that depend on unavailable terrain keep their recipes, but their placements are unavailable until the terrain is restored and the bridge restarted, or the recipe is replaced. These fallbacks preserve the saved asset references.
 
@@ -131,7 +133,7 @@ After the server restarts, `api.describe` advertises `demo.echo`. Reload the vie
 
 VRBridge uses Mac loopback with ADB forwarding for Quest. The HTTP control API rejects browser-originated requests and requires a loopback host. The application bootstrap supplies a random per-process WebSocket token through a same-origin request. An upgrade needs both the matching origin and token. The trust boundary includes local processes and the USB-forwarded client. A single active application receives operations and retries when disconnected. Close the desktop preview before testing Quest to give the headset the active connection.
 
-Remote requests can invoke only registered operations with validated data. The default request limit is 16 KiB, the operation deadline is three seconds, and at most 32 operations may be in flight. Change `VRBRIDGE_MAX_REQUEST_BYTES` or `VRBRIDGE_TIMEOUT_MS` before launch to tune payload or deadline limits. Scene defaults are 128 managed objects, 10 meters per geometry dimension, and a scale of at most 20 per axis. Override them with `VRBRIDGE_MAX_OBJECTS`, `VRBRIDGE_MAX_DIMENSION`, or `VRBRIDGE_MAX_SCALE`. Discovery reflects the active dimension and scale limits.
+Remote requests can invoke only registered operations with validated data. The default request limit is 256 KiB, the operation deadline is three seconds, and at most 32 operations may be in flight. Change `VRBRIDGE_MAX_REQUEST_BYTES` or `VRBRIDGE_TIMEOUT_MS` before launch to tune payload or deadline limits. Scene defaults are 128 managed objects, 10 meters per geometry dimension, and a scale of at most 20 per axis. Override them with `VRBRIDGE_MAX_OBJECTS`, `VRBRIDGE_MAX_DIMENSION`, or `VRBRIDGE_MAX_SCALE`. Discovery reflects the active dimension and scale limits.
 
 ## Troubleshooting and verification
 

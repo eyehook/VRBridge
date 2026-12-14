@@ -1,4 +1,4 @@
-import { terrainPlacementSchema } from './terrain-schema.js';
+import { terrainSelection, terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
 import { object } from './operations.js';
@@ -92,14 +92,11 @@ export const floorSchema = { oneOf: [
   object({ textureId: textureIdSchema, tileSize: { type: 'number', minimum: 0.01, maximum: 1000 } },
     ['textureId', 'tileSize']),
 ] };
-const floorState = object({ floor: floorSchema }, ['floor']);
-const floorVisibility = object({ visible: boolean }, ['visible']);
 export const skySchema = { oneOf: [
   { type: 'null' },
   object({ horizon: rgb, overhead: rgb }, ['horizon', 'overhead']),
   object({ textureId: textureIdSchema, yaw: { type: 'number', minimum: -360, maximum: 360 } }, ['textureId']),
 ] };
-const skyState = object({ sky: skySchema }, ['sky']);
 const unit = { type: 'number', minimum: 0, maximum: 1 };
 const material = { color: rgb, roughness: unit, metalness: unit, opacity: unit };
 const materialProperties = { ...material, doubleSided: boolean, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
@@ -174,7 +171,7 @@ export function sceneOperations(limits) {
     name: { type: 'string', maxLength: 120 },
     position: { oneOf: [position, relativePosition(position)] },
     pivot: tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 }),
-    rotation, scale, material: object(materialProperties), visible: boolean,
+    rotation, scale, material: object(materialProperties), materialId: { type: 'string', minLength: 1, maxLength: 64 }, visible: boolean,
   };
   const id = { type: 'string', maxLength: 64 };
   const byId = object({ id }, ['id']);
@@ -202,7 +199,7 @@ export function sceneOperations(limits) {
     collidable: { type: 'boolean', description: 'Block artificial walking through geometry. Defaults to false.' },
   };
   const describeObject = shape => object({
-    ...transforms, id, parent: storedParent, scale: storedScale, ...shape, ...(shape === collection ? { generator } : surfaces), position, material: object(materialProperties, Object.keys(material)),
+    ...transforms, overrides: object(materialProperties), id, parent: storedParent, scale: storedScale, ...shape, ...(shape === collection ? { generator } : surfaces), position, material: object(materialProperties, Object.keys(material)),
   }, ['id', ...Object.keys(shape), 'position', 'rotation', 'scale', 'material', 'visible']);
   const { name, position: placement, pivot, visible } = transforms;
   const emitterTransforms = { name, position: placement, pivot, visible, rotation, scale };
@@ -246,8 +243,23 @@ export function sceneOperations(limits) {
   ] };
   const members = batch(reference);
   const groupRef = object({ id: reference }, ['id']);
-  const membership = { parent, children: members };
+  const environment = { floor: floorSchema, floorVisible: boolean, terrain: terrainSelection, sky: skySchema };
+  const overview = object(environment, Object.keys(environment));
   const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
+  const shared = object({ id, name, material: object(materialProperties, Object.keys(material)) }, ['id', 'material']);
+  const record = { type: 'object' };
+  const fields = [...new Set(descriptor.oneOf.flatMap(schema => Object.keys(schema.properties)))];
+  const query = object({
+    subtree: reference, recursive: boolean, space: { enum: ['local', 'world'] },
+    filter: object({ type: { enum: descriptor.oneOf.map(schema => schema.properties.type.enum[0]) },
+      name, visible, material: object(materialProperties), materialId: id, meshId: meshIdSchema, ...surfaces,
+      behavior: { enum: ['pressable', 'motion', 'volume', 'trigger', 'animation', 'control'] } }),
+    fields: batch({ enum: fields }, fields.length), limit: { type: 'integer', minimum: 1, maximum: 1000 },
+    cursor: { type: 'string', maxLength: 180 },
+  });
+  const page = object({ items: array(record), revision: id, space: { enum: ['local', 'world'] },
+    source: { enum: ['savedScene'] }, next: { type: 'string' } }, ['items', 'revision', 'space', 'source']);
+  const report = object({ removed: array(record), rewritten: array(record) }, ['removed', 'rewritten']);
   const sceneDescriptors = { type: 'array', items: descriptor };
   const summaryEntity = {
     id, type: string, name, parent: storedParent, label, childCount: nonnegativeInteger,
@@ -265,14 +277,19 @@ export function sceneOperations(limits) {
     timer: string, scope: { enum: ['temporary', 'saved'] },
   }, ['type']);
   return {
-    createLight: operation('light.create', 'Create a shadow-free light. Position is parent-local when parent is supplied. A directional vector points where the light shines.',
-      object({ ...emitterTransforms, parent, light: lightDefinition }, ['light']), light),
-    getLight: operation('light.get', 'Read a saved light by ID.', byId, light),
-    listLights: operation('light.list', 'List saved lights and their parent relationships.', object(), array(light)),
-    updateLight: operation('light.update', 'Patch a light and its transform by ID. Its kind is fixed. Position is world-space by default.',
-      object({ id, ...emitterTransforms, positionSpace: { enum: ['world', 'local'] },
-        light: { type: 'object', description: 'Nonempty patch of the current light kind’s properties.' } }, ['id']), light),
-    deleteLight: operation('light.delete', 'Delete a light by ID.', byId, object({ id, deleted: boolean }, ['id', 'deleted'])),
+    createMaterial: operation('material.create', 'Create shared material properties.', object({ name, material: object(materialProperties) }, ['material']), shared),
+    updateMaterial: operation('material.update', 'Patch a shared material and all users atomically.', object({ id, name, material: object(materialProperties) }, ['id']), shared),
+    getMaterial: operation('material.get', 'Read a shared material.', byId, shared),
+    listMaterials: operation('material.list', 'List saved shared materials.', object(), array(shared)),
+    deleteMaterial: operation('material.delete', 'Reject referenced materials unless inline is true.', object({ id, inline: boolean }, ['id']), object({ id, detached: array(id) }, ['id', 'detached'])),
+    dependencies: operation('scene.dependencies', 'Read direct saved links in both directions with field paths.',
+      object({ id: reference, kind: { enum: ['entity', 'material', 'animation', 'path', 'trigger', 'volume', 'motion',
+        'control', 'pressable', 'timer', 'state', 'mesh', 'texture', 'terrain', 'environment', 'sync'] } }, ['id']),
+      object({ inbound: array(record), outbound: array(record) }, ['inbound', 'outbound'])),
+    clone: operation('scene.clone', 'Copy a subtree with a world offset. Share assets, optionally copy tracks and dependent behaviors.',
+      object({ id: reference, label, offset: position, animations: boolean, behaviors: { enum: ['none', 'internal'] },
+        externalReferences: { enum: ['preserve', 'reject'] } }, ['id']),
+      object({ id, ids: record, external: array(string) }, ['id', 'ids', 'external'])),
     summary: operation('scene.summary', 'Summarize the saved scene hierarchy, collections and behavior links. Nested ordinary entities are available through group.get and scene.get.',
       object(), object({
         source: { enum: ['savedScene'] },
@@ -293,24 +310,17 @@ export function sceneOperations(limits) {
       object({ ...groupSpec, children: members }, ['label']), group),
     getGroup: operation('group.get', 'Read a group by label or ID and list its direct child IDs.',
       groupRef, object({ group, children: { type: 'array', items: id } }, ['group', 'children'])),
-    addChildren: operation('parent.add', 'Parent root entities. Supply a local transform to use local coordinates instead of preserving world placement.',
-      object({ ...membership, localTransform }, ['parent', 'children']), sceneDescriptors),
-    removeChildren: operation('parent.remove', 'Detach direct children and preserve their evaluated world placement.',
-      object(membership, ['parent', 'children']), sceneDescriptors),
-    updateParent: operation('parent.update', 'Change orientation inheritance while retaining the authored local transform.',
-      object({ id: reference, orientationInheritance }, ['id', 'orientationInheritance']), descriptor),
+    setParent: operation('parent.set', 'Move distinct children together to a group, tracked reference or null (root). Preserve world placement by default. A localTransform patches local coordinates.',
+      object({ parent: { oneOf: [...parent.oneOf, { type: 'null' }] }, children: members,
+        preserve: { enum: ['local', 'world'] }, localTransform }, ['parent', 'children']), sceneDescriptors),
     ungroup: operation('group.ungroup', 'Delete the group and move its direct children to the scene root while keeping their current world pivot positions.',
       groupRef, hierarchyResult),
     deleteGroup: operation('group.delete', 'Delete the group and all descendants.',
       groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
-    createScatter: operation('scatter.create', 'Scatter an uploaded mesh in a centered local XZ rectangle or circle. Give area as [width,depth] or radius in meters. Recipe density is instances per square meter, and seed is a uint32. Rotation ranges use XYZ Euler degrees. Use per-axis scaleRanges or a single uniformScale range. Supply recipe.terrain to fit the instances to an uploaded heightmap.',
-      object({ ...transforms, parent, meshId: meshIdSchema, recipe }, ['meshId', 'recipe']), collectionDescriptor),
-    replaceScatter: operation('scatter.replace', 'Replace the full recipe of a procedural collection and regenerate its instances.',
-      object({ id, recipe }, ['id', 'recipe']), collectionDescriptor),
-    getScatter: operation('scatter.get', 'Read the recipe and metadata of a procedural collection.',
-      byId, object({ collection: collectionDescriptor, recipe }, ['collection', 'recipe'])),
-    createInstances: operation('instances.create', 'Create a collection using an uploaded mesh and one shared material. Instance transforms are collection-local and default to identity. The collection position defaults to the world origin.',
-      object({ ...transforms, parent, meshId: meshIdSchema, instances: rows }, ['meshId']), collectionDescriptor),
+    createInstances: operation('instances.create', 'Create one collection with explicit local instances (default empty) or a seeded scatter recipe.',
+      object({ ...transforms, parent, meshId: meshIdSchema, instances: rows, recipe }, ['meshId']), collectionDescriptor),
+    replacePopulation: operation('instances.replace', 'Replace all rows with instances or a scatter recipe. Row IDs restart at 1.',
+      { oneOf: [object({ id, recipe }, ['id', 'recipe']), object({ id, instances: { ...rows, minItems: 0 } }, ['id', 'instances'])] }, collectionDescriptor),
     addInstances: operation('instances.add', 'Append a JSON batch of local transforms and return the assigned stable ID range, inclusive. For large batches, POST packed little-endian Float32 transforms (position, quaternion, scale) to /instances/<id>/transforms.',
       object({ id, instances: rows }, ['id', 'instances']),
       object({ id, instanceCount: count, firstId: instanceId, lastId: instanceId }, ['id', 'instanceCount', 'firstId', 'lastId'])),
@@ -324,36 +334,29 @@ export function sceneOperations(limits) {
         object({ id, instanceIds: batch(instanceId, 256) }, ['id', 'instanceIds']),
         object({ id, offset: pagination, limit: { type: 'integer', minimum: 1, maximum: 256 } }, ['id', 'limit']),
       ] },
-      object({ collection: collectionDescriptor, instances: { type: 'array', items: instance } }, ['collection'])),
-    create: operation('scene.create', 'Create a managed primitive, uploaded mesh, or particleEmitter. Use the particles object for emission, motion, and appearance. The geometry schema lists dimensions and bounded tessellation controls for each primitive. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
+      object({ collection: collectionDescriptor, recipe, instances: { type: 'array', items: instance } }, ['collection'])),
+    create: operation('scene.create', 'Create a managed primitive, uploaded mesh, light or particleEmitter. Use the particles object for emission, motion, and appearance. The geometry schema lists dimensions and bounded tessellation controls for each primitive. For mesh, provide a meshId from POST /mesh/uploads. Omitted primitive dimensions use the schema defaults. Position defaults to [0,1.5,-2], rotation to identity, scale to [1,1,1], material to opaque white with roughness 0.5 and metalness 0, and visibility to true. Set material.doubleSided to render both faces or material.textureId to apply an uploaded color texture. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
     { oneOf: [
       ...Object.keys(geometryDefaults).map(type => object({
         ...transforms, ...surfaces, parent, type: { enum: [type] }, geometry: primitiveGeometrySchema(type, limits),
       }, ['type'])),
       object({ ...transforms, ...surfaces, parent, ...mesh }, ['type', 'meshId']),
+      object({ ...emitterTransforms, parent, type: { enum: ['light'] }, light: lightDefinition }, ['type', 'light']),
       object({ ...emitterTransforms, parent, ...emitter, particles: particlePatch }, ['type']),
     ] }, descriptor),
     update: operation('scene.update', 'Patch an entity by ID or group label. For an emitter, patch top-level fields of its particles configuration. For groups use label, visibility, and transform fields. Group scale is a positive number applied equally to all axes. Position is world-space by default. Use positionSpace:local for parent-local position arrays. Rotation and scale are parent-local. Set meshId to replace uploaded geometry or geometry to patch the current primitive’s dimensions or tessellation. Set pivot to a local point. Changing the pivot preserves visible placement unless position is supplied. Omitted fields and material fields retain their values. Set material.doubleSided to change face culling. Set material.textureId to a texture.list ID to apply a color texture or null to remove it. Relative positions resolve once. Device offsets are local meters and markedPosition offsets are world-space meters.',
-    object({ id: reference, ...transforms, ...surfaces, scale: { oneOf: [uniformScale, scale] }, label, particles: particlePatch, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
+    object({ id: reference, ...transforms, materialId: { oneOf: [transforms.materialId, { type: 'null' }] }, ...surfaces, scale: { oneOf: [uniformScale, scale] }, label, light: { type: 'object' }, particles: particlePatch, positionSpace: { enum: ['world', 'local'] }, meshId: meshIdSchema, geometry: {
       type: 'object', description: 'Nonempty patch validated against the current type’s geometry schema in scene.create.',
     } }, ['id']), descriptor),
     get: operation('scene.get', 'Read a managed entity by ID or group label. Transforms are parent-local.', object({ id: reference }, ['id']), descriptor),
-    list: operation('scene.list', 'List all managed objects with their public IDs, parent relationships where present, and parent-local transforms.',
-    object(), sceneDescriptors),
-    delete: operation('scene.delete', 'Remove one managed object and release its resources.',
-    byId, object({ id, deleted: boolean }, ['id', 'deleted'])),
-    getFloor: operation('scene.getFloor', 'Read the saved flat floor appearance. Null represents the grid.',
-      object(), floorState),
-    setFloor: operation('scene.setFloor', 'Set a solid color or a texture repeating every tileSize meters. Use null to restore the grid.',
-      floorState, floorState),
-    getFloorVisibility: operation('scene.getFloorVisibility', 'Read the saved flat ground plane visibility. Defaults to visible.',
-      object(), floorVisibility),
-    setFloorVisibility: operation('scene.setFloorVisibility', 'Show or hide the flat ground plane and grid. The setting is independent of terrain and floor appearance.',
-      floorVisibility, floorVisibility),
-    getSky: operation('scene.getSky', 'Read the saved sky gradient or panorama. Null represents the default solid sky.',
-      object(), skyState),
-    setSky: operation('scene.setSky', 'Set sky colors or a 2:1 equirectangular texture with optional yaw in degrees. Use null to restore the default.',
-      skyState, skyState),
+    list: operation('scene.list', 'No parameters returns all authored objects. Filters, projection or pagination return a page. World transforms exclude animation and tracking.',
+    query, { oneOf: [sceneDescriptors, page] }),
+    delete: operation('scene.delete', 'Preview a cascade with preview:true. Supply revision to guard against stale previews. Groups require cascade:true for deletion.',
+    object({ id: reference, preview: boolean, cascade: boolean, revision: id }, ['id']),
+    { oneOf: [object({ id, deleted: boolean }, ['id', 'deleted']), object({ id, revision: id, report }, ['id', 'revision', 'report'])] }),
+    environment: operation('environment.get', 'Read saved floor, visibility, sky and terrain.', object(), overview),
+    environmentUpdate: operation('environment.update', 'Replace supplied environment sections together. Null restores defaults for appearance and terrain.', object(environment), overview),
+    environmentReset: operation('environment.reset', 'Reset all settings or selected sections.', object({ sections: batch({ enum: Object.keys(environment) }, 4) }), overview),
     getLocomotion: operation('scene.getLocomotion', 'Read saved walking and smooth turning settings.',
       object(), locomotionSchema),
     setLocomotion: operation('scene.setLocomotion', 'Patch walking in meters per second and turning in degrees per second. Use null to restore defaults.',

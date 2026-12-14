@@ -2,7 +2,7 @@
 
 Review baseline · December 13, 2026 · v0.2.72
 
-**Milestone 1 is complete. Next up is M2.01.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
+**Milestones 1 and 2 are complete. Next up is M3.01.** Each checkbox is a separately reviewable task. Work down the list or pick an ID such as `M2.01`. Check it off when its acceptance criteria are met and record the verification or link the relevant commit beside it. Keep partially completed work open and note what remains.
 
 The five highest-value outcomes from the review are actionable errors (M1.01), accurate live transforms (M1.05), atomic authoring (M2.01), assembly duplication (M2.04) and filtered inspection (M2.05).
 
@@ -38,39 +38,19 @@ Batch C · v0.2.76 · 113 tests passed. [Live transform inspection](API.md#compa
 
 ## 2. Efficient scene authoring
 
-- [ ] **M2.01 — Commit an authoring batch atomically.** Extend [batch validation](server/scene-validation.js) with a proposed `scene.applyBatch`. Resolve aliases once, validate the complete draft, persist once and publish one consistent change. Return created IDs by alias. A bad operation or persistence failure must leave the saved scene and viewer unchanged. Test rollback, restart and concurrent edits. Keep temporary `action.executeBatch` semantics separate.
+Completed December 13, 2026 at v0.2.81. All 121 Node tests passed in isolated fixtures. See [authoring tests](test/authoring.test.js), [transport and restart tests](test/transport.test.js) and the [API guide](API.md#assembly-authoring). The consolidated API replaces the earlier light, parenting, scatter and environment entry points. Compatibility with the former calls was waived.
 
-  The three-story building required 94 boxes and seven groups. Use an isolated equivalent fixture to evaluate the current 64-operation and 16 KiB default request limits. Define a bounded way to commit all 101 creates together and measure save count and latency.
+- [x] **M2.01 — Commit an authoring batch atomically.** `scene.applyBatch` and `scene.validateBatch` share ordered validation and alias resolution. Verified rollback, persistence failure, restart, queued edits, binary placement consolidation and delayed texture loading. The 94-box, seven-group fixture used 101 operations and 20,769 request bytes, exceeding both former defaults. New defaults allow 256 operations and 256 KiB. On Apple M2 with Node 24.22.3, 20 in-process runs after five warmups took 5.61 ms median and 6.06 ms p95, with one disk save and one serialized publication per run. This excludes HTTP, WebSocket delivery and viewer rendering. Temporary action batches retain partial completion.
+- [x] **M2.02 — Consolidate entity management.** Standard scene operations now cover lights. Tests exercise invalid patches, eight-light capacity, grouping, filtered reads, viewer rendering and restart.
+- [x] **M2.03 — Reparent in one edit.** `parent.set` moves children directly between groups, references and root. [Transform tests](test/operations.test.js) cover tracking loss, inheritance, cycles and animated paths. Multi-child failure preserves the original hierarchy.
+- [x] **M2.04 — Clone an object or assembly.** Verified a 3.4 m world offset beneath a scaled group, unique labels, remapped pressables, triggers and animation references, external links, independent edits and capacity rollback. See the [two-floor example](examples/floors.json).
+- [x] **M2.05 — Filter scene inspection.** Verified walkable descendants, world pivot positions, field selection, direct children, light and behavior filters and revision-bound pagination. Collections stay compact.
+- [x] **M2.06 — Preview dependencies and deletion.** Verified inbound and outbound typed links, stale preview rejection and matching action and definition cleanup after subtree deletion.
+- [x] **M2.07 — Add reusable materials.** Verified overrides, texture dependencies, atomic updates, inline detachment, unchanged unrelated objects, format 7 reload and textured GLB export.
+- [x] **M2.08 — Unify instance population.** Verified explicit and seeded population replacement, deterministic regeneration, inspection, binary rendering and restart. Generated rows are read-only. Full replacement restarts IDs.
+- [x] **M2.09 — Align environment configuration.** Verified selected and full resets, rejection of invalid combined edits, hidden floor appearance, terrain independence, clear and reload.
 
-  Example proposed request
-
-  ```json
-  {
-    "operation": "scene.applyBatch",
-    "params": {
-      "operations": [
-        {"operation":"scene.create","as":"step","params":{"type":"box","walkable":true}},
-        {"operation":"group.create","params":{"label":"Staircase","children":[{"$ref":"step"}]}}
-      ]
-    }
-  }
-  ```
-
-- [ ] **M2.02 — Consolidate entity management.** Lights already share creation, update and deletion code with ordinary entities. Define a canonical scene interface for light creation, property edits and filtered reads. Retain typed light operations as compatible entry points. Test equivalent validation, hierarchy, light limits, saved data and results through both interfaces.
-
-- [ ] **M2.03 — Reparent in one edit.** Support moving children directly between groups, tracked references and the root. Specify world preservation and explicit local transforms. Reuse hierarchy checks for group creation and parenting. Test cycles, unavailable tracking, nonrepresentable transforms and failure halfway through a multi-child request. No intermediate detached state may persist.
-
-- [ ] **M2.04 — Clone an object or assembly.** Duplicate a floor with a 3.4 m world offset. Allocate fresh IDs and unique group labels, share immutable assets and preserve local pivots. Define optional behavior and animation copying, internal reference remapping and external reference handling. Verify that changing the clone leaves the original intact and capacity failure creates nothing.
-
-- [ ] **M2.05 — Filter scene inspection.** Support subtree, recursive, type, name, visibility, material, mesh, walkability, collision and behavior filters. Add field selection and stable pagination while preserving existing `scene.list` defaults. Retrieve only walkable descendants of one building with their IDs, names and positions. Identify the coordinate space and avoid expanding instance rows.
-
-- [ ] **M2.06 — Preview dependencies and deletion.** Show inbound and outbound links for groups, animations, controls, triggers, pressables, volumes, motions and assets. Preview which definitions and individual actions would be removed or rewritten by cascading cleanup. Compare the preview with an actual deletion in an isolated fixture.
-
-- [ ] **M2.07 — Add reusable materials.** Allow optional shared materials alongside inline definitions. Specify override precedence and deletion rules. Change one concrete material across an assembly, verify unrelated materials stay unchanged and test reload, export and texture dependencies.
-
-- [ ] **M2.08 — Unify instance population.** Treat explicit placement and seeded scatter as ways to populate the same collection. Document whether generated rows may be edited and how regeneration affects IDs. Verify existing scatter recipes, seeds, inspection and rendering survive round trips. Defer new grid, radial and path generators until separately needed.
-
-- [ ] **M2.09 — Align environment configuration.** Review floor appearance, floor visibility, terrain and sky together. Provide a consistent overview and reset semantics. Verify hiding the floor retains its appearance, terrain remains independent and `scene.clear` preserves documented settings. Keep existing operations compatible.
+Quest 3 checks remain open for transaction frame time, missed frames, peak memory, tracked reparenting and disconnected interaction with cloned assemblies.
 
 ## 3. Spatial infrastructure and movement
 

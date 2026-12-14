@@ -23,7 +23,7 @@ function integer(name, fallback, minimum, maximum) {
 }
 
 const port = integer('PORT', 8080, 0, 65535);
-const maxRequestBytes = integer('VRBRIDGE_MAX_REQUEST_BYTES', 16384, 256, 1048576);
+const maxRequestBytes = integer('VRBRIDGE_MAX_REQUEST_BYTES', 262144, 256, 1048576);
 const timeoutMs = integer('VRBRIDGE_TIMEOUT_MS', 3000, 100, 30000);
 const limits = applicationLimits(integer);
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();

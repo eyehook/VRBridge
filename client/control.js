@@ -1,4 +1,4 @@
-import { OperationError } from './operations.js';
+import { OperationError, wasEdited } from './operations.js';
 import { behaviorLiveOperations } from './behavior-schema.js';
 
 // A viewer-local overlay on authored playback. Removing a binding exposes the
@@ -15,7 +15,7 @@ export function createControls(pressables, playerMotion) {
     for (const { id, definition } of rows) {
       const old = states.get(id);
       const signature = JSON.stringify(definition);
-      const state = !reset && edited !== id && old?.signature === signature ? old : {
+      const state = !reset && !wasEdited(edited, id) && old?.signature === signature ? old : {
         id, signature, definition, value: definition.initial, rate: 0, timing: null, bindings: [],
       };
       next.set(id, state);

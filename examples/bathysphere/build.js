@@ -33,11 +33,11 @@ mesh(title,cabin(),[0,0,0]);
 const {needle,rotation}=controls({mesh,op,maxDepth,initialDepth});
 const cabinChildren=commands.filter(({operation})=>operation==='scene.create').map(({ref})=>ref);
 for (const [name,x] of [['Port amber lamp',-.77],['Starboard amber lamp',.77]]) {
-  cabinChildren.push(op('light.create',{name,position:[x,1.63,-.72],
+  cabinChildren.push(op('scene.create',{type:'light',name,position:[x,1.63,-.72],
     light:{kind:'point',color:'#ffbb6e',intensity:.65,range:1.8}}));
 }
 const cabinAssembly=group('Bathysphere cabin',cabinChildren,[0,0,0]);
-op('parent.add',{parent:{kind:'reference',reference:'player'},children:[cabinAssembly],
+op('parent.set',{parent:{kind:'reference',reference:'player'},children:[cabinAssembly],
   localTransform:{position:[0,0,0]}});
 depth(needle,'rotation',[0,initialDepth,maxDepth/2,maxDepth].map(d=>[d,rotation(d/maxDepth)]));
 const zones=marine({mesh,track,group});
@@ -55,12 +55,12 @@ for (const {bytes,...layer} of layers) {
     op('instances.create',{...layer,name:`${layer.name} · depth band ${index+1}`,meshId,instances});
   });
 }
-op('scene.setFloorVisibility',{visible:false});
+op('environment.update',{floorVisible:false});
 for (const params of tracks) op('animation.create',params);
 
 const existing=(await api('scene.list')).filter(object=>object.type!=='light');
 if (existing.length) throw Error('Use an empty bridge for installation.');
-const defaults=await api('light.list');
+const defaults=(await api('scene.list',{filter:{type:'light'}})).items;
 for (const [name,light] of [
   ['Undersea ambient fill',{kind:'hemisphere',skyColor:'#a5d5ec',groundColor:'#345263',intensity:1.65}],
   ['Cool porthole light',{kind:'directional',color:'#72bce1',intensity:2.4,direction:[.2,-.55,1]}],
@@ -68,9 +68,9 @@ for (const [name,light] of [
   const existingLight=defaults.find(row=>row.light.kind===light.kind);
   if (existingLight) {
     const {kind,...patch}=light;
-    await api('light.update',{id:existingLight.id,name,light:patch});
+    await api('scene.update',{id:existingLight.id,name,light:patch});
   } else {
-    await api('light.create',{name,light});
+    await api('scene.create',{type:'light',name,light});
   }
 }
 const ids=new Map(),loops=[],dive=[];

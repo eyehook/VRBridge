@@ -623,9 +623,42 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
     };
   }
 
-  async function render(message, signal) {
+  // Hold cache leases until all edits have been installed. Once resources
+  // settle, the remaining promises drain before the next animation frame.
+  async function transaction({ changes, instances }, signal) {
+    const leases = [];
+    let offset = 0;
+    const terrainChange = changes.findLast(change => change.type === 'scene.terrain');
+    try {
+      for (const change of changes) {
+        if (change.length) {
+          change.instances = instances.subarray(offset, offset + change.length);
+          offset += change.length;
+        }
+        const texture = change.object?.material?.textureId ?? change.floor?.textureId ?? change.sky?.textureId;
+        if (texture) leases.push(textures.acquire(texture));
+        if (change.object?.meshId) leases.push(meshes.acquire(change.object.meshId));
+      }
+      if (offset !== (instances?.byteLength ?? 0)) throw new Error('Incomplete transaction payload.');
+      await Promise.allSettled(leases.map(lease => lease.ready));
+      signal?.throwIfAborted();
+      // Terrain builds tiles off scene and swaps them only when ready.
+      if (terrainChange) await updateTerrain(terrainChange, signal);
+      signal?.throwIfAborted();
+      for (const change of changes) {
+        if (change.type !== 'scene.terrain') await render(change, signal, true);
+      }
+    } finally {
+      for (const lease of leases) lease.release();
+    }
+  }
+
+  async function render(message, signal, staging = false) {
     signal?.throwIfAborted();
     switch (message.type) {
+      case 'scene.transaction':
+        await transaction(message, signal);
+        break;
       case 'scene.snapshot': {
         setLocomotion?.(message.locomotion);
         const freshSession = message.particleSession !== particleSession;
@@ -806,6 +839,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { ground
         byTarget.clear();
         break;
     }
+    if (staging) return;
     tickSceneOnly();
     if (message.type === 'scene.snapshot' && !signal?.aborted) {
       sceneLoaded = true;

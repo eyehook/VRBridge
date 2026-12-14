@@ -1,5 +1,5 @@
 import { Vector3, Quaternion } from 'three';
-import { OperationError } from './operations.js';
+import { OperationError, wasEdited } from './operations.js';
 import { contactValue, behaviorLiveOperations, spatialTargets } from './behavior-schema.js';
 
 const epsilon = 1e-9;
@@ -94,7 +94,7 @@ export function createMotions(resolve) {
     for (const { id, definition } of rows) {
       const signature = JSON.stringify(definition);
       const old = states.get(id);
-      const state = !reset && edited !== id && old?.signature === signature ? old : {
+      const state = !reset && !wasEdited(edited, id) && old?.signature === signature ? old : {
         id, definition, signature, anchor: { kind: 'entity', id: definition.target },
         velocity: new Vector3().fromArray(definition.velocity ?? zero), offset: new Vector3(),
         last: null, limitedSteps: 0, available: false,

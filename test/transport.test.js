@@ -115,24 +115,24 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.equal(result.success, true, JSON.stringify(result.error));
       return result.result;
     };
-    const defaults = await run('light.list');
+    const defaults = (await run('scene.list', { filter: { type: 'light' } })).items;
     assert.deepEqual(defaults.map(({ light }) => light.kind), ['hemisphere', 'directional']);
-    await run('light.update', { id: defaults[0].id, light: { intensity: 1 } });
-    assert.equal((await run('light.get', { id: defaults[0].id })).light.intensity, 1);
-    assert.equal((await call('light.update', { id: defaults[1].id, light: { direction: [0, 0, 0] } })).error.code,
+    await run('scene.update', { id: defaults[0].id, light: { intensity: 1 } });
+    assert.equal((await run('scene.get', { id: defaults[0].id })).light.intensity, 1);
+    assert.equal((await call('scene.update', { id: defaults[1].id, light: { direction: [0, 0, 0] } })).error.code,
       'INVALID_PARAMETERS');
-    const bulb = await run('light.create', {
+    const bulb = await run('scene.create', { type: 'light',
       name: 'Cabin light', position: [2, 3, 4], light: { kind: 'point', color: '#ffe1b0', intensity: 8, range: 4 },
     });
-    assert.equal((await call('light.update', { id: bulb.id, light: { range: 0 } })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('scene.update', { id: bulb.id, light: { range: 0 } })).error.code, 'INVALID_PARAMETERS');
     const group = await run('group.create', { label: 'Lamp assembly', children: [bulb.id] });
     assert.deepEqual(group.position, [2, 3, 4]);
     assert.deepEqual((await run('group.get', { id: group.id })).children, [bulb.id]);
-    await run('light.update', { id: bulb.id, positionSpace: 'local', position: [1, 0, 0] });
+    await run('scene.update', { id: bulb.id, positionSpace: 'local', position: [1, 0, 0] });
     await run('scene.update', { id: group.id, position: [1, 2, 3], scale: 2 });
     await stopBridge();
     base = await startBridge();
-    const saved = await run('light.get', { id: bulb.id });
+    const saved = await run('scene.get', { id: bulb.id });
     assert.equal(saved.parent.id, group.id);
     assert.equal(saved.light.range, 4);
     const session = await fetch(base + '/session', {
@@ -153,17 +153,17 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       await render(JSON.parse((await changed)[0]));
       assert.equal(point.visible, false);
       const deleted = once(socket, 'message');
-      await run('light.delete', { id: bulb.id });
+      await run('scene.delete', { id: bulb.id });
       await render(JSON.parse((await deleted)[0]));
       assert.equal(point.parent, null);
     } finally {
       socket.terminate();
     }
-    for (const { id } of defaults) await run('light.delete', { id });
+    for (const { id } of defaults) await run('scene.delete', { id });
     await run('group.delete', { id: group.id });
     await stopBridge();
     base = await startBridge();
-    assert.deepEqual(await run('light.list'), []);
+    assert.deepEqual((await run('scene.list', { filter: { type: 'light' } })).items, []);
   });
   const page = await fetch(base + '/');
   assert.equal(page.headers.get('cache-control'), 'no-store');
@@ -320,9 +320,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.equal((await post({ operation: 'test.echo' })).status, 404);
   assert.equal((await post({ operation: 'scene.create', params: { type: 'unknown' } })).status, 400);
   await t.test('discovery, live quotas, readiness and missing path classification', async () => {
-    const summary = (await call('api.describe', { namespace: 'light', detail: 'summary' })).result.operations;
+    const summary = (await call('api.describe', { namespace: 'material', detail: 'summary' })).result.operations;
     assert.equal(summary.length, 5);
-    assert.ok(summary.every(row => row.name.startsWith('light.') && !row.parameters));
+    assert.ok(summary.every(row => row.name.startsWith('material.') && !row.parameters));
     const single = (await call('api.describe', { operation: 'scene.create' })).result.operations;
     assert.equal(single.length, 1);
     assert.ok(single[0].parameters.oneOf);
@@ -330,7 +330,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(result.maxRequestBytes, 256);
     assert.equal(result.objects.used, (await call('scene.list')).result.length);
     assert.equal(result.objects.remaining, result.objects.limit - result.objects.used);
-    assert.equal(result.maxBatchOperations, 64);
+    assert.equal(result.maxBatchOperations, 256);
     assert.equal(result.behaviors.trigger.limit, 256);
     assert.equal((await post({ operation: 'path.get', params: { id: 'path-123' } })).status, 404);
     const status = (await call('diagnostics.status')).result;
@@ -341,11 +341,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'api.capacity', 'diagnostics.status', 'light.create', 'light.get', 'light.list', 'light.update', 'light.delete',
-    'scene.summary', 'group.create', 'group.get', 'parent.add', 'parent.remove', 'parent.update', 'group.ungroup', 'group.delete',
-    'scatter.create', 'scatter.replace', 'scatter.get', 'instances.create', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
-    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'scene.getFloor', 'scene.setFloor', 'scene.getFloorVisibility', 'scene.setFloorVisibility', 'scene.getSky', 'scene.setSky', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
-    'terrain.get', 'terrain.set', 'terrain.getHeight',
+    'api.describe', 'api.capacity', 'diagnostics.status', 'material.create', 'material.update', 'material.get', 'material.list', 'material.delete', 'scene.dependencies', 'scene.clone',
+    'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup', 'group.delete',
+    'instances.create', 'instances.replace', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
+    'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'environment.get', 'environment.update', 'environment.reset', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
+    'terrain.getHeight',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
@@ -358,7 +358,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
     'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
-    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch', 'scene.applyBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
@@ -736,9 +736,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   await t.test('procedural scatter persists a recipe and streams reproducible binary transforms', async () => {
     const meshId = (await call('mesh.list')).result[0].meshId;
     const recipe = { seed: 42, area: [20, 20], density: 25, uniformScale: [0.7, 1.3] };
-    assert.equal((await call('scatter.create', { meshId, recipe: { ...recipe, density: 1000 } })).error.code,
+    assert.equal((await call('instances.create', { meshId, recipe: { ...recipe, density: 1000 } })).error.code,
       'INSTANCE_LIMIT');
-    const { result: patch } = await call('scatter.create', { meshId, recipe, material: { doubleSided: true } });
+    const { result: patch } = await call('instances.create', { meshId, recipe, material: { doubleSided: true } });
     assert.equal(patch.instanceCount, 10000);
     assert.equal(patch.generator, 'scatter.v1');
     const id = patch.id;
@@ -756,13 +756,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.ok(scale[0] >= 0.7 && scale[0] <= 1.3 && scale.every(value => value === scale[0]));
     }
     assert.equal((await call('instances.remove', { id, instanceIds: [1] })).error.code, 'INVALID_PARAMETERS');
-    assert.equal((await call('scatter.replace', { id, recipe: { ...recipe, uniformScale: [1.3, 0.7] } })).error.code,
+    assert.equal((await call('instances.replace', { id, recipe: { ...recipe, uniformScale: [1.3, 0.7] } })).error.code,
       'INVALID_PARAMETERS');
 
     await stopBridge();
     base = await startBridge();
     assert.deepEqual(await sample(), original);
-    assert.deepEqual((await call('scatter.get', { id })).result, { collection: patch, recipe });
+    assert.deepEqual((await call('instances.get', { id })).result, { collection: patch, recipe });
     const { token } = await (await bootstrap(version)).json();
     const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
     t.after(() => socket.terminate());
@@ -778,7 +778,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(packedFirst, [firstId, firstTransform]);
 
     const nextRecipe = { ...recipe, seed: 43, density: 0.01, rotationRanges: [[0, 0], [90, 90], [0, 0]] };
-    assert.equal((await call('scatter.replace', { id, recipe: nextRecipe })).result.instanceCount, 4);
+    assert.equal((await call('instances.replace', { id, recipe: nextRecipe })).result.instanceCount, 4);
     while (frames.length < 5) await once(socket, 'message');
     assert.equal(frames[3].resetInstances, true);
     assert.equal(frames[4].byteLength, 4 * instanceBytes);
@@ -796,7 +796,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       const geometry = mesh.geometry;
       await render({ ...frames[3], instances: frames[4] });
       assert.equal(mesh.count, 4);
-      assert.equal((await call('scatter.replace', { id, recipe: { ...recipe, density: 0 } })).result.instanceCount, 0);
+      assert.equal((await call('instances.replace', { id, recipe: { ...recipe, density: 0 } })).result.instanceCount, 0);
       while (frames.length < 6) await once(socket, 'message');
       await render(frames[5]);
       assert.equal(mesh.count, 0);
@@ -923,7 +923,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(mesh.getWorldPosition(new Vector3()).toArray(), [3, 3, 0]);
 
     const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
-    assert.equal(manifest.format, 6);
+    assert.equal(manifest.format, 7);
     assert.deepEqual(manifest.objects.find(object => object.id === group.id), group);
     assert.deepEqual(manifest.objects.find(object => object.id === child.id), child);
   });
@@ -989,26 +989,25 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   });
 
   await t.test('floor and sky reach connected viewers and persist until reset', async () => {
-    assert.deepEqual((await call('scene.getFloor')).result, { floor: null });
-    assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: true });
-    assert.equal((await call('scene.setFloorVisibility', { visible: 'false' })).error.code, 'INVALID_PARAMETERS');
+    assert.deepEqual((await call('environment.get')).result.floor, null);
+    assert.deepEqual((await call('environment.get')).result.floorVisible, true);
+    assert.equal((await call('environment.update', { floorVisible: 'false' })).error.code, 'INVALID_PARAMETERS');
     const dryRun = await call('scene.validateBatch', { operations: [
-      { operation: 'scene.setFloorVisibility', params: { visible: false } },
+      { operation: 'environment.update', params: { floorVisible: false } },
     ] });
     assert.equal(dryRun.result.valid, true);
-    assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: true });
-    assert.equal((await call('scene.setFloor', { floor: { textureId: wood.id, tileSize: 0 } })).error.code,
+    assert.deepEqual((await call('environment.get')).result.floorVisible, true);
+    assert.equal((await call('environment.update', { floor: { textureId: wood.id, tileSize: 0 } })).error.code,
       'INVALID_PARAMETERS');
-    assert.equal((await call('scene.setFloor', { floor: { textureId: 'f'.repeat(64), tileSize: 2 } })).error.code,
+    assert.equal((await call('environment.update', { floor: { textureId: 'f'.repeat(64), tileSize: 2 } })).error.code,
       'TEXTURE_NOT_FOUND');
-    assert.deepEqual((await call('scene.setFloor', { floor: { color: '#AABBCC' } })).result,
-      { floor: { color: '#aabbcc' } });
-    assert.deepEqual((await call('scene.getSky')).result, { sky: null });
-    assert.equal((await call('scene.setSky', { sky: { horizon: '#aabbcc' } })).error.code, 'INVALID_PARAMETERS');
+    assert.deepEqual((await call('environment.update', { floor: { color: '#AABBCC' } })).result.floor, { color: '#aabbcc' });
+    assert.deepEqual((await call('environment.get')).result.sky, null);
+    assert.equal((await call('environment.update', { sky: { horizon: '#aabbcc' } })).error.code, 'INVALID_PARAMETERS');
     const sky = { horizon: '#cad5de', overhead: '#18366f' };
-    assert.deepEqual((await call('scene.setSky', { sky: { ...sky, horizon: '#CAD5DE' } })).result, { sky });
-    assert.equal((await call('scene.setSky', { sky: { textureId: wood.id } })).error.code, 'INVALID_PARAMETERS');
-    assert.equal((await call('scene.setSky', { sky: { textureId: 'f'.repeat(64) } })).error.code, 'TEXTURE_NOT_FOUND');
+    assert.deepEqual((await call('environment.update', { sky: { ...sky, horizon: '#CAD5DE' } })).result.sky, sky);
+    assert.equal((await call('environment.update', { sky: { textureId: wood.id } })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('environment.update', { sky: { textureId: 'f'.repeat(64) } })).error.code, 'TEXTURE_NOT_FOUND');
     const panoramaPath = join(checkout, 'panorama.png');
     await writeFile(panoramaPath, Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==', 'base64',
@@ -1016,14 +1015,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const uploaded = await call('texture.upload', { name: 'panorama', path: panoramaPath });
     assert.equal(uploaded.success, true);
     const panorama = { textureId: uploaded.result.id, yaw: 90 };
-    assert.deepEqual((await call('scene.setSky', { sky: panorama })).result, { sky: panorama });
+    assert.deepEqual((await call('environment.update', { sky: panorama })).result.sky, panorama);
     const floor = { textureId: wood.id, tileSize: 2.5 };
-    assert.deepEqual((await call('scene.setFloor', { floor })).result, { floor });
-    assert.deepEqual((await call('scene.setFloorVisibility', { visible: false })).result, { visible: false });
+    assert.deepEqual((await call('environment.update', { floor })).result.floor, floor);
+    assert.deepEqual((await call('environment.update', { floorVisible: false })).result.floorVisible, false);
     await call('scene.clear');
     await stopBridge();
     base = await startBridge(4096);
-    assert.deepEqual((await call('scene.getFloor')).result, { floor });
+    assert.deepEqual((await call('environment.get')).result.floor, floor);
 
     const { token } = await (await bootstrap(version)).json();
     const viewer = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
@@ -1031,18 +1030,18 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       const snapshot = JSON.parse((await once(viewer, 'message'))[0]);
       assert.deepEqual(snapshot.floor, floor);
       assert.equal(snapshot.floorVisible, false);
-      assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: false });
+      assert.deepEqual((await call('environment.get')).result.floorVisible, false);
       assert.deepEqual(snapshot.sky, panorama);
-      assert.deepEqual((await call('scene.getSky')).result, { sky: panorama });
+      assert.deepEqual((await call('environment.get')).result.sky, panorama);
       const updated = once(viewer, 'message');
-      assert.deepEqual((await call('scene.setFloor', { floor: null })).result, { floor: null });
+      assert.deepEqual((await call('environment.update', { floor: null })).result.floor, null);
       assert.deepEqual(JSON.parse((await updated)[0]), { type: 'scene.floor', floor: null });
-      assert.deepEqual((await call('scene.getFloorVisibility')).result, { visible: false });
+      assert.deepEqual((await call('environment.get')).result.floorVisible, false);
       const visibilityUpdated = once(viewer, 'message');
-      assert.deepEqual((await call('scene.setFloorVisibility', { visible: true })).result, { visible: true });
+      assert.deepEqual((await call('environment.update', { floorVisible: true })).result.floorVisible, true);
       assert.deepEqual(JSON.parse((await visibilityUpdated)[0]), { type: 'scene.floorVisibility', visible: true });
       const skyUpdated = once(viewer, 'message');
-      assert.deepEqual((await call('scene.setSky', { sky: null })).result, { sky: null });
+      assert.deepEqual((await call('environment.update', { sky: null })).result.sky, null);
       assert.deepEqual(JSON.parse((await skyUpdated)[0]), { type: 'scene.sky', sky: null });
     } finally {
       viewer.terminate();
@@ -1061,14 +1060,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(upload.success, true);
     const asset = upload.result;
     assert.deepEqual((await call('terrain.list')).result, [asset]);
-    assert.deepEqual((await call('terrain.get')).result, { terrain: null });
+    assert.deepEqual((await call('environment.get')).result.terrain, null);
     const terrain = { terrainId: asset.id, origin: [10, 0, 20], spawn: [10.5, 20.5] };
-    assert.equal((await call('terrain.set', { terrain: { ...terrain, spawn: [0, 0] } })).error.code, 'INVALID_PARAMETERS');
-    assert.deepEqual((await call('terrain.set', { terrain })).result, { terrain });
+    assert.equal((await call('environment.update', { terrain: { ...terrain, spawn: [0, 0] } })).error.code, 'INVALID_PARAMETERS');
+    assert.deepEqual((await call('environment.update', { terrain })).result.terrain, terrain);
     await call('scene.clear');
     await stopBridge();
     base = await startBridge(4096);
-    assert.deepEqual((await call('terrain.get')).result, { terrain });
+    assert.deepEqual((await call('environment.get')).result.terrain, terrain);
     const sample = { x: 10.5, z: 20.5 };
     assert.deepEqual(await state(), { connected: false });
     const heights = await Promise.all([call('terrain.getHeight', sample), call('terrain.getHeight', sample)]);
@@ -1085,11 +1084,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.deepEqual(snapshot.terrainAsset, asset);
       const raised = { ...terrain, origin: [10, 5, 20] };
       const update = once(viewer, 'message');
-      assert.deepEqual((await call('terrain.set', { terrain: raised })).result, { terrain: raised });
+      assert.deepEqual((await call('environment.update', { terrain: raised })).result.terrain, raised);
       await update;
       assert.deepEqual((await call('terrain.getHeight', sample)).result, { available: true, y: 6.5 });
       const reset = once(viewer, 'message');
-      assert.deepEqual((await call('terrain.set', { terrain: null })).result, { terrain: null });
+      assert.deepEqual((await call('environment.update', { terrain: null })).result.terrain, null);
       assert.equal(JSON.parse((await reset)[0]).terrain, null);
       assert.deepEqual((await call('terrain.getHeight', sample)).result, { available: false, reason: 'noTerrain' });
     } finally {
@@ -1103,10 +1102,10 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
     const scale = [2, 2, 2];
     const create = { meshId, position, rotation, scale, recipe };
-    assert.equal((await call('scatter.create', { ...create, position: [10, 2, 20] })).error.code, 'INVALID_PARAMETERS');
-    assert.equal((await call('scatter.create', { ...create, rotation: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] })).error.code,
+    assert.equal((await call('instances.create', { ...create, position: [10, 2, 20] })).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('instances.create', { ...create, rotation: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] })).error.code,
       'INVALID_PARAMETERS');
-    const created = await call('scatter.create', create);
+    const created = await call('instances.create', create);
     assert.equal(created.success, true, JSON.stringify(created.error));
     const id = created.result.id;
     const samplePatch = async () => (await call('instances.get', { id, limit: 4 })).result.instances;
@@ -1120,21 +1119,21 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('scene.update', { id, position: [10.55, 2, 20.5] })).success, true);
     await stopBridge();
     base = await startBridge(4096);
-    assert.deepEqual((await call('scatter.get', { id })).result.recipe, recipe);
+    assert.deepEqual((await call('instances.get', { id })).result.recipe, recipe);
     assert.deepEqual(await samplePatch(), fitted, 'collection edits do not change fitted transforms on restart');
-    const refitted = await call('scatter.replace', { id, recipe });
+    const refitted = await call('instances.replace', { id, recipe });
     assert.equal(refitted.success, true);
     const next = await samplePatch();
     assert.ok(Math.abs(next[0].position[1] - fitted[0].position[1] - 0.025) < 1e-6);
     const { terrain: ignored, ...flat } = recipe;
-    assert.equal((await call('scatter.replace', { id, recipe: flat })).success, true);
+    assert.equal((await call('instances.replace', { id, recipe: flat })).success, true);
     assert.ok((await samplePatch()).every(({ position }) => position[1] === 0));
     const circle = { seed: 23, radius: 0.2, density: 100, terrain: terrainRef };
-    assert.equal((await call('scatter.replace', { id, recipe: { ...circle, area: [0.4, 0.4] } })).error.code,
+    assert.equal((await call('instances.replace', { id, recipe: { ...circle, area: [0.4, 0.4] } })).error.code,
       'INVALID_PARAMETERS');
-    assert.equal((await call('scatter.replace', { id, recipe: { ...circle, radius: 0 } })).error.code,
+    assert.equal((await call('instances.replace', { id, recipe: { ...circle, radius: 0 } })).error.code,
       'INVALID_PARAMETERS');
-    const circular = await call('scatter.replace', { id, recipe: circle });
+    const circular = await call('instances.replace', { id, recipe: circle });
     assert.equal(circular.result.instanceCount, Math.round(Math.PI * 0.2 ** 2 * 100));
     const ring = (await call('instances.get', { id, limit: circular.result.instanceCount })).result.instances;
     for (const { position: [x, y, z] } of ring) {
@@ -1143,7 +1142,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     }
     await stopBridge();
     base = await startBridge(4096);
-    assert.deepEqual((await call('scatter.get', { id })).result.recipe, circle);
+    assert.deepEqual((await call('instances.get', { id })).result.recipe, circle);
     assert.deepEqual((await call('instances.get', { id, limit: circular.result.instanceCount })).result.instances, ring);
 
     const run = async (operation, params) => {
@@ -1154,9 +1153,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const texture = await run('scene.create', {
       type: 'box', name: 'Base material fallback', material: { textureId: wood.id, color: '#123456' },
     });
-    await run('scene.setFloor', { floor: { textureId: wood.id, tileSize: 2 } });
-    await run('scene.setFloorVisibility', { visible: false });
-    await run('terrain.set', { terrain });
+    await run('environment.update', { floor: { textureId: wood.id, tileSize: 2 } });
+    await run('environment.update', { floorVisible: false });
+    await run('environment.update', { terrain });
     const scenePath = join(checkout, 'scene-data', 'scene.json');
     const saved = await readFile(scenePath, 'utf8');
     const assets = [
@@ -1168,9 +1167,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     for (const file of assets) await rename(file, file + '.backup');
     base = await startBridge(4096);
     assert.equal(await readFile(scenePath, 'utf8'), saved);
-    assert.deepEqual(await run('terrain.get'), { terrain });
+    assert.deepEqual((await run('environment.get')).terrain, terrain);
     assert.equal((await run('scene.get', { id: texture.id })).material.textureId, wood.id);
-    assert.deepEqual((await run('scatter.get', { id })).recipe, circle);
+    assert.deepEqual((await run('instances.get', { id })).recipe, circle);
     assert.equal((await call('instances.get', { id, limit: 4 })).error.code, 'OBJECT_NOT_FOUND');
     const degradedSession = await (await bootstrap(version)).json();
     const recoveredViewer = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version,
@@ -1214,8 +1213,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     base = await startBridge(4096);
     assert.deepEqual((await run('instances.get', { id, limit: circular.result.instanceCount })).instances, ring);
     assert.deepEqual(await run('terrain.getHeight', sample), { available: true, y: 1.5 });
-    await run('terrain.set', { terrain: null });
-    await run('scene.setFloorVisibility', { visible: true });
+    await run('environment.update', { terrain: null });
+    await run('environment.update', { floorVisible: true });
   });
 
   await t.test('spatial queries use saved sets and follow animated parents in the viewer', async () => {
@@ -2044,9 +2043,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await run('animation.create', {
       targetId: child.id, property: 'position', keyframes: [{ time: 0, value: [10, 0, 0] }, { time: 1, value: [20, 0, 0] }],
     });
-    const panel = await run('scene.create', {
-      type: 'plane', name: 'Export panel', position: [-3, 2, 5],
+    const finish = await run('material.create', {
       material: { color: '#224466', textureId: texture.id, roughness: 0.4, metalness: 0.6, opacity: 0.8 },
+    });
+    const panel = await run('scene.create', {
+      type: 'plane', name: 'Export panel', position: [-3, 2, 5], materialId: finish.id,
     });
     const sphere = await run('scene.create', { type: 'sphere', name: 'Export sphere' });
     const tracked = await run('scene.create', {

@@ -1,0 +1,112 @@
+import { isTimerAction, targetsSavedTimer } from '../client/behavior-schema.js';
+import { isStateAction, stateActionKeys } from '../client/scene-state.js';
+import { groupParentId } from './hierarchy.js';
+import { OperationError } from '../client/operations.js';
+
+export function descendants(objects, root, recursive = true) {
+  const children = new Map();
+  for (const object of objects.values()) {
+    const parent = groupParentId(object);
+    if (!parent) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(object.id);
+  }
+  const result = [...(children.get(root) ?? [])];
+  if (recursive) for (const id of result) result.push(...(children.get(id) ?? []));
+  return result;
+}
+
+// Only visit typed reference fields. Names, state literals and temporary
+// timer names may be identical to IDs and must never be rewritten.
+export function visitBehavior(kind, d, visit) {
+  const anchor = (value, path) => {
+    if (value?.kind === 'entity') visit('entity', value, 'id', path + '.id');
+  };
+  if (kind === 'volume') anchor(d.anchor, 'anchor');
+  if (kind === 'motion' || kind === 'pressable') visit('entity', d, 'target', 'target');
+  if (kind === 'control') {
+    d.inputs.forEach((input, i) => {
+      if (input.pressable) visit('pressable', input, 'pressable', `inputs[${i}].pressable`);
+    });
+    d.tracks.forEach((_, i) => visit('animation', d.tracks, i, `tracks[${i}]`));
+  }
+  if (kind !== 'trigger') return;
+  const { source, actions } = d;
+  for (const key of ['motion', 'volume', 'timer', 'animation', 'pressable']) {
+    if (source[key] && source.scope !== 'temporary') visit(key, source, key, 'source.' + key);
+  }
+  if (source.key) visit('state', source, 'key', 'source.key');
+  anchor(source.target?.anchor, 'source.target.anchor');
+  source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
+  actions.forEach((action, i) => {
+    if (isStateAction(action.type)) {
+      for (const id of stateActionKeys(action)) visit('state', { id }, 'id', `actions[${i}]`);
+    }
+    if (typeof action.target !== 'string' || (isTimerAction(action.type) && !targetsSavedTimer(action))) return;
+    const prefix = action.type.split('.')[0];
+    visit(prefix === 'particles' ? 'entity' : prefix, action, 'target', `actions[${i}].target`);
+  });
+}
+
+export function relationships({ objects, tracks, paths, behaviors, materials, collections, floor, sky, terrain }) {
+  const edges = [], nodes = new Map();
+  function node(kind, id) {
+    if (!nodes.has(kind)) nodes.set(kind, new Set());
+    nodes.get(kind).add(id);
+    return (type, target, field) => {
+      if (target === undefined) return;
+      edges.push({ from: { kind, id }, to: { kind: type, id: target }, field });
+    };
+  }
+  for (const o of objects.values()) {
+    const link = node('entity', o.id);
+    link('entity', groupParentId(o), 'parent.id');
+    link('mesh', o.meshId, 'meshId');
+    link('material', o.materialId, 'materialId');
+    link('texture', o.material?.textureId, 'material.textureId');
+    link('terrain', collections.get(o.id)?.recipe?.terrain?.terrainId, 'recipe.terrain.terrainId');
+  }
+  for (const { id, material } of materials.values()) node('material', id)('texture', material.textureId, 'textureId');
+  for (const id of paths.keys()) node('path', id);
+  for (const track of tracks.values()) {
+    const link = node('animation', track.id);
+    link('entity', track.targetId, 'targetId');
+    link('path', track.pathId, 'pathId');
+    link('sync', track.syncId, 'syncId');
+  }
+  const env = node('environment', 'environment');
+  env('texture', floor?.textureId, 'floor.textureId');
+  env('texture', sky?.textureId, 'sky.textureId');
+  env('terrain', terrain?.terrainId, 'terrain.terrainId');
+  for (const [kind, rows] of Object.entries(behaviors)) {
+    for (const { id, definition } of rows.values()) {
+      const link = node(kind, id);
+      visitBehavior(kind, definition, (type, obj, key, field) => link(type, obj[key], field));
+    }
+  }
+  return { edges, inspect(kind, id) {
+    const matches = ref => ref.kind === kind && ref.id === id;
+    const inbound = edges.filter(edge => matches(edge.to));
+    if (!nodes.get(kind)?.has(id) && !inbound.length) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown scene dependency.');
+    return { inbound, outbound: edges.filter(edge => matches(edge.from)) };
+  } };
+}
+
+export function deletionReport(deleted, before, after, tracks, nextTracks) {
+  const removed = deleted.map(id => ({ kind: 'entity', id }));
+  const rewritten = [];
+  for (const id of tracks.keys()) if (!nextTracks.has(id)) removed.push({ kind: 'animation', id });
+  for (const [kind, rows] of Object.entries(before)) {
+    for (const [id, row] of rows) {
+      const next = after[kind].get(id);
+      if (!next) removed.push({ kind, id });
+      if (kind !== 'trigger' || row === next) continue;
+      const { actions, source } = row.definition;
+      const removedActions = actions.flatMap((action, index) => next?.definition.actions.includes(action) ? [] : [index]);
+      const removedTargets = (source.targets ?? []).flatMap((target, index) =>
+        next?.definition.source.targets?.includes(target) ? [] : [index]);
+      rewritten.push({ id, removedActions, removedTargets, deleted: !next });
+    }
+  }
+  return { removed, rewritten };
+}

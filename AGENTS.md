@@ -45,7 +45,9 @@ For “Where is the mark?”, call `player.getMarkedPosition` without params. Re
 
 Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.
 
-Use `scene.setFloorVisibility` with `{"visible":false}` to hide the flat ground plane and grid. Use `{"visible":true}` to show the saved appearance. This setting persists across `scene.clear`. An active heightmap is controlled through `terrain.set`.
+Use `environment.update` with `{"floorVisible":false}` to hide the flat ground plane and grid. Use `{"floorVisible":true}` to show the saved appearance. Settings survive `scene.clear`. Read all four sections with `environment.get` and set `terrain` independently.
+
+Use `scene.validateBatch` for previews and `scene.applyBatch` with the same params for atomic edits. Upload assets first. Use `scene.create` with `type:"light"` and a `light` definition. Filtered `scene.list` returns `items` and an optional `next` cursor. Use `scene.dependencies` for relationships, `scene.delete` with `preview:true` before cascades and `scene.clone` for independent copies. See [authoring](API.md#assembly-authoring).
 
 ## Scene triggers and actions
 
@@ -67,10 +69,10 @@ Use a group when several entities form one assembly that should move, rotate, sc
 
 Give each group a unique, descriptive label. Use `group.create` with the root entities' IDs or group labels in `children`, and verify membership with `group.get` using `{"id":"<group ID or label>"}`. Let the pivot default to the center of the assembly's bounds unless it needs a specific point, such as a rotor axle. Set the world location of that pivot with `position` when creating the group.
 
-Use `parent.add` for root entities and `parent.remove` to detach a direct child to the root before adding it elsewhere. Supply `parent: { "kind": "group", "id": "<group ID or label>" }` for a group or `parent: { "kind": "reference", "reference": "player" }` for a player reference. Both preserve the child's current world pivot by default. Use `localTransform` on `parent.add` to set an explicit offset. Use a single positive number for group scale and for group scale keyframe values. Use `group.ungroup` when the children should remain, and `group.delete` only when the group and all descendants should be removed. See [object grouping](API.md#object-grouping) for the API and transform rules.
+Use `parent.set` to move distinct `children` directly between parents or set `parent:null` to detach them to the root. Supply `parent: { "kind": "group", "id": "<group ID or label>" }` for a group or `parent: { "kind": "reference", "reference": "player" }` for a player reference. Both preserve the child's current world pivot by default. Use `localTransform` on `parent.set` to set an explicit offset. Use a single positive number for group scale and for group scale keyframe values. Use `group.ungroup` when the children should remain, and `group.delete` only when the group and all descendants should be removed. See [object grouping](API.md#object-grouping) for the API and transform rules.
 
 ## Repeated meshes
 
-Reuse one uploaded `meshId` for all copies that share geometry and material. For an area fill such as a field of grass, use `scatter.create` with a seed, area, and density. For specified placements such as a row of chairs, use `instances.create` or append placements to an existing collection with `instances.add`. Use `scene.update` to move or rotate the entire collection. Set `material.doubleSided` to `true` for thin meshes that should be visible from both sides.
+Reuse one uploaded `meshId` for all copies that share geometry and material. For an area fill such as a field of grass, use `instances.create` with a `recipe` containing a seed, area, and density. For specified placements such as a row of chairs, use `instances.create` or append placements to an existing collection with `instances.add`. Use `scene.update` to move or rotate the entire collection. Set `material.doubleSided` to `true` for thin meshes that should be visible from both sides.
 
 Use `scene.list` or `scene.get` to check the managed collection and its instance count. Request individual transforms through `instances.get` only when needed. See the [procedural scatter](API.md#procedural-scatter) and [explicit instancing](API.md#explicit-mesh-instancing) examples.

@@ -3,7 +3,7 @@ import { createRandomAction, validateRandomAction } from './random-expression.js
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
 import { createMotions } from './motion.js';
 import { contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesMatchedTarget } from './behavior-schema.js';
-import { OperationError } from './operations.js';
+import { OperationError, wasEdited } from './operations.js';
 import { createSceneStateStore, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
 
@@ -46,7 +46,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     for (const { id, definition } of definitions.volume ?? []) {
       const previous = volumes.get(id);
       const signature = JSON.stringify(definition);
-      if (!reset && edited.volume !== id && previous?.signature === signature) nextVolumes.set(id, previous);
+      if (!reset && !wasEdited(edited.volume, id) && previous?.signature === signature) nextVolumes.set(id, previous);
       else {
         const outline = definition.debug ? volumeOutline(definition.shape) : null;
         if (outline) scene.add(outline);
@@ -68,7 +68,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       const previous = triggers.get(id);
       const signature = JSON.stringify(definition);
       const volume = definition.source.volume;
-      if (!reset && edited.trigger !== id && previous?.signature === signature) {
+      if (!reset && !wasEdited(edited.trigger, id) && previous?.signature === signature) {
         if (priorVolumes.get(volume) !== volumes.get(volume)) resetOverlap(previous);
         nextTriggers.set(id, previous);
       } else {

@@ -1,4 +1,4 @@
-import { OperationError } from './operations.js';
+import { OperationError, wasEdited } from './operations.js';
 
 const maxTemporaryTimers = 256;
 const timerKey = (id, scope) => `${scope}:${id}`;
@@ -50,7 +50,7 @@ export function createTimers(now) {
       keys.add(key);
       const previous = timers.get(key);
       const signature = JSON.stringify(definition);
-      if (id !== edited && previous?.signature === signature) continue;
+      if (!wasEdited(edited, id) && previous?.signature === signature) continue;
       if (previous) remove(previous);
       const timer = create(id, 'saved', definition, signature, previous?.order);
       if (definition.autoStart) start(timer, time);

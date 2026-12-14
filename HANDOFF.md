@@ -1,22 +1,23 @@
 # VRBridge handoff
 
-Last updated December 13, 2026. Branch `main`. Version `0.2.77`.
+Last updated December 13, 2026. Branch `main`. Version `0.2.82`.
 
 ## Changes in this push
 
-- Completed all ten [Milestone 1 tasks](MILESTONES.md) in three implementation batches through v0.2.76. This documentation update increments the patch to v0.2.77.
-- Added selective discovery, capacity reporting, startup and connection diagnostics, field-level validation errors and consistent HTTP mappings.
-- Shared behavior validation across edits, dry runs and restoration. Unified action execution and clarified timer scopes. Group requests now take `id`. Full behavior and scatter replacements use `.replace`. See [migration notes](API.md#operation-conventions-and-migration).
-- Added `scene.inspectTransform` for viewer world matrices, pivot positions, tracking status and sample times.
+- Completed all nine [Milestone 2 tasks](MILESTONES.md#2-efficient-scene-authoring) in four batches. Atomic editing, consolidated entity and environment operations, material resources, selective reads, dependency previews and assembly cloning are documented in [API.md](API.md#assembly-authoring).
+- Use `scene.create`, `scene.update`, `scene.list`, `scene.get` and `scene.delete` for lights. Use `environment.get/update/reset`, `parent.set` and `instances.create/replace/get`. Removed the redundant operations and migrated tests, examples and project instructions.
+- Saves now write manifest format 7. The loader accepts formats 5 and 6. The default JSON request limit is 256 KiB. Atomic batches accept up to 256 authoring operations. See the [floor example](examples/floors.json).
 
 ## Verification
 
-- All 113 Node tests passed after the final implementation batch using isolated fixtures. Git whitespace checks passed.
-- On Apple M2 with Node 24.22.3, 10,000 in-process transform reads across 100 children measured 0.0039 ms median and 0.0053 ms p95 after 1,000 warmups. Network latency and headset rendering were excluded.
+- All 121 Node tests passed with isolated fixtures. Git whitespace checks passed. The live scene was untouched.
+- The v0.2.82 handoff records a separate disk check. An unrelated create and a collection move preserved both instance files, including names, inodes and modification times. Appending a placement replaced only the edited collection’s file.
+- On Apple M2 with Node 24.22.3 the 101-edit building fixture took 5.61 ms median and 6.06 ms p95 over 20 runs after five warmups. Each run saved once and serialized one viewer transaction. Network and headset rendering were excluded.
 
 ## Remaining work
 
-- Next is M2.01, atomic authoring batches. Measure live diagnostic costs and verify tracking transitions on Quest 3.
+- Next is M3.01, transform ownership and ordering. Measure live diagnostic costs and verify tracking transitions on Quest 3.
+- On Quest 3, measure frame times, missed frames and peak memory for large batches, material fan-out and cloned collections. Check direct controller reparenting and disconnected cloned panel behavior.
 
 - On Quest 3, verify walking comfort, head clearance, seated offsets, turning and disconnected operation on the two-level example. Measure frame times and missed frames with dense meshes and many surfaces.
 

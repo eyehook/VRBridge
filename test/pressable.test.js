@@ -299,7 +299,7 @@ test('a saved player binding moves the rig and cabin with the reversible control
   const inputs = [];
   for (const [x, rate] of [[0, 10], [1, -10]]) {
     const cap = await run('scene.create', { type: 'box' });
-    await run('parent.add', {
+    await run('parent.set', {
       parent: { kind: 'group', id: cabin.id }, children: [cap.id], localTransform: { position: [x, 0, 0] },
     });
     const button = await run('pressable.create', makeDefinition(cap.id));

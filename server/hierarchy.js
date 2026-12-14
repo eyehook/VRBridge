@@ -95,6 +95,11 @@ export function changeParent(entity, parent, oldWorld, parentWorld, evaluator, t
   const local = oldWorld.clone().premultiply(invertFrame(parentWorld));
   const position = new Vector3().fromArray(entity.pivot ?? origin).applyMatrix4(local);
   const { rotation, scale } = orthogonalTransform(local);
+  const rebuilt = new Matrix4().compose(new Vector3().setFromMatrixPosition(local), rotation, scale);
+  if (local.elements.some((value, i) => Math.abs(value - rebuilt.elements[i]) > 1e-6 * Math.max(1, Math.abs(value))) ||
+      (entity.type === 'group' && (Math.abs(scale.x - scale.y) > 1e-6 || Math.abs(scale.x - scale.z) > 1e-6))) {
+    throw new OperationError('INVALID_PARAMETERS', 'Cannot preserve this transform without shear or nonuniform group scale.');
+  }
 
   // Remove the contributions at this playhead to recover the new authored transform.
   evaluator.evaluate({ position: origin, rotation: [0, 0, 0, 1], scale: [1, 1, 1] }, tracks, now);
