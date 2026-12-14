@@ -66,8 +66,8 @@ function select(node, region, result) {
   } else result.push(node);
 }
 
-function worldTriangles({ object, matrix }, meshes, reserve) {
-  const geometry = object.meshId ? null : primitive[object.type](object.geometry);
+export function worldTriangles({ object, matrix, geometry }, meshes, reserve) {
+  if (!geometry && !object.meshId) geometry = primitive[object.type](object.geometry);
   const data = geometry ? { positions: geometry.attributes.position.array, indices: geometry.index?.array }
     : meshes.get(object.meshId);
   if (!data) throw new Error('Missing navigation mesh ' + object.meshId + ' for ' + object.id);

@@ -9,7 +9,7 @@ const up = new Vector3(0, 1, 0);
 // In the moving foot frame a triangle sweeps a triangular prism. Clip its
 // nine edges to the vertical body interval. The convex hull of their XZ
 // projections is exactly the set to test against the stationary disk.
-function penetrates(triangle, a, b, radius, low, high) {
+export function penetrates(triangle, a, b, radius, low, high) {
   if (high <= low) return false;
   const vertices = [];
   for (const origin of [a, b]) for (const p of [triangle.a, triangle.b, triangle.c]) {

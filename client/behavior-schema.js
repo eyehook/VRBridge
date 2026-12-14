@@ -1,4 +1,4 @@
-import { navigationBinding, navigationDestination, navigationInspect } from './navigation-schema.js';
+import { navigationBinding, navigationDestination, navigationInspect, navigationEvent, navigationMatch } from './navigation-schema.js';
 import { conditionSchema, flowSchema } from './conditions.js';
 import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
@@ -50,13 +50,14 @@ const source = choices(
   tagged('type', 'thumbstick', {
     hand: { enum: ['left', 'right'] }, direction: { enum: stickDirections }, event: { enum: ['enter', 'exit'] },
   }),
+  tagged('type', 'navigation', { navigation: id, event: navigationEvent }),
   tagged('type', 'pressable', { pressable: id, event: { enum: ['contact', 'press', 'release', 'cancel'] } }),
   tagged('type', 'timer', { timer: id, scope: timerScope }, ['scope']),
   tagged('type', 'animation', { animation: id, event: { enum: ['complete'] } }),
   tagged('type', 'stateThreshold', {
     key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling', 'either'] },
   }),
-  { ...tagged('type', 'update'), description: 'Once per viewer frame after timers and before thresholds. deltaTime is capped at 0.1 seconds.' },
+  { ...tagged('type', 'update'), description: 'Once per viewer frame after timers and navigation events and before thresholds. deltaTime is capped at 0.1 seconds.' },
   tagged('type', 'manual'),
 );
 
@@ -241,6 +242,7 @@ const castResult = object({
   hit: choices({ type: 'null' }, castHit),
 }, ['source', 'members', 'tested', 'boundsUpdated', 'unavailable', 'hit']);
 const match = choices(
+  navigationMatch,
   castHit,
   collisionMatch,
   object({ index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['enter', 'exit'] } }, ['index', 'anchor', 'event']),
@@ -305,7 +307,7 @@ export const behaviorLiveOperations = {
     object({ id, value: scalar }, ['id', 'value']), controlState),
   batch: operation('action.executeBatch', 'Run ordered temporary actions together. Stop at the first failure.',
     object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
-  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Updates, triggers using deltaTime, controller cast filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
+  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Updates, navigation events, triggers using deltaTime, controller cast filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, object({ id, consumed: { enum: [false] } }, ['id', 'consumed'])),
   inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, triggerStatus),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,

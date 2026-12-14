@@ -1,3 +1,4 @@
+import { sampleBlockers } from './navigation-blockers.js';
 import { createNavigationMotion } from './navigation-motion.js';
 import { createNavigationMaps } from './navigation-maps.js';
 import { createNavigationDebug } from './navigation-debug.js';
@@ -48,12 +49,35 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let sampleTime = 0;
 
   const visibility = new Map();
+  const missingObjects = new Map();
+  let blockerIds;
+  function sampleNavigationBlockers() {
+    if (!blockerIds) {
+      blockerIds = new Set(mapSnapshot.navigationBlockers);
+      // A direct visibility action can reveal geometry omitted from the bake.
+      if (visibility.size) {
+        function includeRevealed(id, data) {
+          if (!data.collidable) return;
+          for (let node = data; node; node = managed.get(node.parent?.id)?.data) {
+            if (node.visible === false && visibility.get(node.id)) {
+              blockerIds.add(id);
+              break;
+            }
+          }
+        }
+        for (const [id, entry] of managed) includeRevealed(id, entry.data);
+        for (const [id, data] of missingObjects) includeRevealed(id, data);
+      }
+    }
+    return sampleBlockers(blockerIds, managed, missingObjects, id => evaluateEntry(id, animationTime));
+  }
   const mapCache = createNavigationMaps();
   const navigation = createNavigationDebug(scene, mapCache);
-  const travel = createNavigationMotion(mapCache, id => managed.get(id)?.data, resolveBehaviorAnchor);
+  const travel = createNavigationMotion(mapCache, id => managed.get(id)?.data, resolveBehaviorAnchor,
+    sampleNavigationBlockers);
   let mapSnapshot = {}, bindings = [], navigationChanged = false;
-  function syncNavigation({ navigationMaps, navigationAssets }) {
-    mapSnapshot = { navigationMaps, navigationAssets };
+  function syncNavigation({ navigationMaps, navigationAssets, navigationBlockers }) {
+    mapSnapshot = { navigationMaps, navigationAssets, navigationBlockers };
     navigation.sync(mapSnapshot);
     navigationChanged = true;
   }
@@ -204,6 +228,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (kind === 'entity') {
       if (bakedSupport.has(target)) throw new OperationError('NAVIGATION_CONFLICT',
         'Visibility of baked navigation support cannot change at runtime.');
+      if (visibility.get(target) !== value) blockerIds = undefined;
       visibility.set(target, value);
       entry.mesh.visible = value;
     } else if (operation === 'burst') {
@@ -324,17 +349,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     interactionFrame.suspension = suspension;
     interactionFrame.thumbsticks = suspension ? undefined : thumbsticks;
     lastInteractionTime = frameTime;
-    travel.advance(interactionFrame.dt);
     pressableFrame = interactionFrame;
     const now = tickSceneOnly(frameTime);
     pressableFrame = undefined;
     particleFrameTime = frameTime;
     if (behavior.motions.size && behavior.advanceMotions(interactionFrame.dt)) tickSceneOnly(frameTime);
+    if (travel.advance(interactionFrame.dt)) tickSceneOnly(frameTime);
     const previous = lastCompletionTime ?? now;
     lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.
     if (behavior.evaluate(controllerEvents, true, pressables,
-      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now), frameTime / 1000)) tickSceneOnly(frameTime);
+      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now), frameTime / 1000, travel.drain())) tickSceneOnly(frameTime);
     particleFrameTime = undefined;
     pressables.finishFrame();
     sound.tick();
@@ -450,6 +475,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function remove(id) {
+    missingObjects.delete(id);
     errors.delete(id);
     const entry = managed.get(id);
     if (!entry) return;
@@ -480,6 +506,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   async function upsert(data, signal) {
+    missingObjects.delete(data.id);
     let entry = managed.get(data.id);
     if (data.light) {
       const { kind, color, skyColor, groundColor, intensity, range } = data.light;
@@ -593,6 +620,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       geometryAsset?.release();
       if (signal?.aborted) return;
       if (geometryAsset) remove(data.id);
+      missingObjects.set(data.id, data);
       console.warn('VRBridge could not render a scene object:', data.id, error);
       errors.set(data.id, {
         ...(geometryAsset ? { kind: 'mesh', assetId: data.meshId } : { kind: 'object' }),
@@ -968,10 +996,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         authoredParticlePlayback.clear();
         for (const id of managed.keys()) remove(id);
         errors.clear();
+        missingObjects.clear();
         animations.clear();
         byTarget.clear();
         break;
     }
+    blockerIds = undefined;
     if (staging) return;
     // A transaction may deliver bindings, maps and newly cloned groups in
     // any order. Reconcile only once the complete scene edit is installed.

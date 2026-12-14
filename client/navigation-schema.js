@@ -61,6 +61,10 @@ export const navigationBinding = object({
   name: text, groupId: text, mapId: text, destination: navigationDestination, speed: positive,
   pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, arrivalRadius: distance,
 }, ['groupId', 'mapId', 'destination', 'speed', 'arrivalRadius']);
+export const navigationEvent = { enum: ['arrived', 'blocked', 'unreachable'] };
+export const navigationMatch = object({
+  requestId: count, event: navigationEvent, position: point, reason: text, blockerId: text,
+}, ['requestId', 'event', 'position']);
 export const navigationInspect = {
   name: 'navigation.inspect', description: 'Inspect viewer-local navigation progress and failures. Request includeWaypoints for the current route.',
   parameters: object({ id: text, includeWaypoints: flag }, ['id']),
@@ -69,6 +73,6 @@ export const navigationInspect = {
     status: { enum: ['idle', 'planning', 'moving', 'arrived', 'unreachable', 'blocked'] },
     destination: navigationDestination, sampledDestination: point, resolvedStart: point, resolvedDestination: point,
     foot: point, pivot: point, traveled: distance, remaining: distance, waypoints: list(point),
-    reason: text, resetReason: text, lastTerminal: required({ requestId: count, event: text, position: point }),
+    reason: text, resetReason: text, blockerId: text, lastTerminal: navigationMatch,
   }, ['source', 'id', 'groupId', 'mapId', 'generation', 'requestId', 'status', 'destination', 'foot', 'pivot', 'traveled', 'remaining']),
 };

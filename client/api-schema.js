@@ -277,7 +277,7 @@ export function sceneOperations(limits) {
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
-    key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, pressable: id, anchor: summaryAnchor,
+    key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id, anchor: summaryAnchor,
     from: summaryAnchor, to: summaryAnchor, set: id, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
     cast: object({ from: summaryAnchor, to: summaryAnchor, set: id, volume: id }, ['from', 'to', 'set', 'volume']),
   }, ['type']);

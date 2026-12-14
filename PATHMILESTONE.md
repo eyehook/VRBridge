@@ -1,6 +1,6 @@
 # Group navigation implementation milestones
 
-December 14, 2026 · Milestones 1–4 complete · VRBridge 0.2.106
+December 14, 2026 · Milestones 1–5 complete · VRBridge 0.2.107
 
 [PATHAPI.md](PATHAPI.md) defines the proposed public contract. See the [map API](API.md#navigation-maps) for available operations. Each milestone below has an observable exit test. Complete them in order, keeping incomplete operations out of `api.describe`.
 
@@ -113,6 +113,12 @@ Planning uses the shared solver with up to eight request slices per frame. A sea
 - Add source and nested-action references to `server/relationships.js`. Test destination removal, cloned references, unselected conditional branches and action failures. Show current request, progress, reason and last terminal transition through inspection.
 
 **Exit test** — Close an animated door mid-route, reopen it and retry through a trigger. Verify one blocked event followed by one arrival on the new request. Repeat with an invalidated map, missing target, unreachable route and simultaneous arrivals. No duplicate events on reconnect or for a cancelled request.
+
+### Milestone 5 verification
+
+The [viewer tests](test/navigation-motion.test.js) close a 2 cm door across a 30 m/s route. A group with a 0.3 m radius stops at 1.69 m, reopens the door through a blocked handler and arrives on request 2. The tests also cover shared sampling across corners, unavailable tracking, visibility changes, cancellation, reconnect, map invalidation, failed actions, disconnected routes, simultaneous arrivals, cloning and event order. See [live blockers and navigation events](API.md#live-blockers-and-navigation-events).
+
+Run `node benchmarks/navigation-motion.js` for the Milestone 4 workload with eight animated boxes moving above the routes. On an Apple M2 with Node v24.24.0, eight travelers shared one download. Across 900 simulated 90 Hz frames after startup, scene ticks measured 0.053 ms p95 and 1.162 ms worst with the boxes, versus 0.013 ms p95 and 0.853 ms worst without them. This measures transform sampling and bounds rejection. Dense mesh contact cost, graphics submission, Quest timing and memory remain unmeasured.
 
 ## 6. Qualify the first release
 

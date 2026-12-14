@@ -606,6 +606,7 @@ export function createSceneState(limits, {
     navigationMaps: summaries(),
     navigationAssets: navigationMaps.filter(row => row.summary.fresh).map(({ summary, checksum, fingerprint }) =>
       ({ mapId: summary.mapId, checksum, fingerprint })),
+    navigationBlockers: navigationMaps.find(row => row.summary.fresh)?.inputs.blockers ?? [],
     bakedSupport: [...new Set(navigationMaps.flatMap(row => row.summary.fresh ? row.inputs.support : []))],
   });
   const mapChange = () => ({ type: 'scene.navigationMaps', ...mapSnapshot() });
@@ -929,6 +930,9 @@ export function createSceneState(limits, {
         for (const { anchor } of spatialTargets(source)) {
           if (anchor.kind === 'entity') lookup(anchor.id, entities);
         }
+      }
+      if (source.type === 'navigation' && !definitions.navigation.has(source.navigation)) {
+        throw new OperationError('OBJECT_NOT_FOUND', 'Unknown navigation binding.');
       }
       if (source.type === 'pressable' && !definitions.pressable.has(source.pressable)) {
         throw new OperationError('OBJECT_NOT_FOUND', 'Unknown pressable.');

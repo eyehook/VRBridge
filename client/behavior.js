@@ -248,7 +248,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return firePending(time);
   }
 
-  function evaluate(events, spatial, pressables, animationCompleted, frameTime) {
+  function evaluate(events, spatial, pressables, animationCompleted, frameTime, transitions = []) {
     const time = now();
     const controllerCasts = events.length ? new Map() : null;
     if (spatial) timers.collect(time);
@@ -298,6 +298,13 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       batch.length = 0;
     }
     if (timers.expire(time, fireTimer)) fired = true;
+    for (const { id, match } of transitions) {
+      for (const trigger of triggers.values()) {
+        const { source } = trigger.definition;
+        if (source.type === 'navigation' && source.navigation === id && source.event === match.event &&
+          fire(trigger, time, match).fired) fired = true;
+      }
+    }
     if (evaluateUpdates(time, frameTime ?? time)) fired = true;
     if (evaluateThresholds(time)) fired = true;
     for (const { definition, outline } of volumes.values()) {
@@ -344,7 +351,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
     registry.registerDefinition(invoke, ({ id }) => {
       const trigger = get(id);
-      if (trigger.update || usesDeltaTime(trigger.definition.actions, trigger.definition.condition)) {
+      if (trigger.definition.source.type === 'navigation' || trigger.update || usesDeltaTime(trigger.definition.actions, trigger.definition.condition)) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a viewer frame or timer expiration.');
       }
       if (trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {

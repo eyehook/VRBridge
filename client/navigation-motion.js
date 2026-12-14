@@ -10,55 +10,65 @@ function binding(row, group, previous) {
   const offset = new Vector3().fromArray(row.definition.pivotOffset ?? origin);
   const pivot = new Vector3().fromArray(group.position);
   return {
-    row, rotation, pivot, offset, foot: pivot.clone().sub(offset.clone().applyQuaternion(rotation)),
+    row, rotation, pivot, offset, events: [], foot: pivot.clone().sub(offset.clone().applyQuaternion(rotation)),
     destination: row.definition.destination, status: 'idle', requestId: previous?.requestId ?? 0,
     traveled: 0, remaining: 0, generation: 0, startup: row.definition.autoStart,
     resetReason: previous ? 'bindingReplaced' : undefined,
   };
 }
 
-function terminal(b, status, reason) {
+function terminal(b, status, reason, blockerId) {
   b.task = undefined;
   b.status = status;
   b.reason = reason;
-  b.lastTerminal = { requestId: b.requestId, event: status, position: b.foot.toArray() };
+  b.blockerId = blockerId;
+  b.lastTerminal = { requestId: b.requestId, event: status, position: b.foot.toArray(),
+    ...(reason && { reason }), ...(blockerId && { blockerId }) };
+  b.events.push({ id: b.row.id, match: b.lastTerminal });
 }
 
 function cancel(b) {
   b.startup = false;
   b.status = 'idle';
-  b.reason = b.route = b.task = b.sampled = undefined;
+  b.blockerId = b.reason = b.route = b.task = b.sampled = undefined;
   b.traveled = b.remaining = 0;
 }
 
-function move(b, dt) {
-  const { speed, arrivalRadius, faceRoute } = b.row.definition;
+function move(b, dt, sweep) {
+  const { speed, arrivalRadius, faceRoute, groupId } = b.row.definition;
   const { waypoints, length } = b.route;
   let advance = Math.min(speed * dt, Math.max(0, b.remaining - arrivalRadius));
-  while (advance > 0 && b.index < waypoints.length) {
-    const target = waypoints[b.index];
-    const x = target[0] - b.foot.x, y = target[1] - b.foot.y, z = target[2] - b.foot.z;
-    const distance = Math.hypot(x, y, z);
-    if (faceRoute && Math.hypot(x, z) > 1e-10) b.rotation.setFromAxisAngle(up, Math.atan2(-x, -z));
-    const step = Math.min(distance, advance);
-    if (step === distance) {
-      b.foot.fromArray(target);
-      b.index++;
-    } else {
-      const t = step / distance;
-      b.foot.set(b.foot.x + x * t, b.foot.y + y * t, b.foot.z + z * t);
+  const point = new Vector3();
+  let hit;
+  // Check the initial snap and stationary arrivals too. Snap distance is
+  // separate from the baked polyline length and consumes no travel budget.
+  do {
+    const snap = b.index === 0;
+    point.fromArray(waypoints[b.index]);
+    const distance = point.distanceTo(b.foot);
+    const step = snap ? distance : Math.min(distance, advance);
+    if (step < distance) point.lerpVectors(b.foot, point, step / distance);
+    hit = sweep?.(groupId, b.profile, b.foot, point);
+    if (hit) point.lerpVectors(b.foot, point, hit.fraction);
+    const x = point.x - b.foot.x, z = point.z - b.foot.z;
+    if (!snap && faceRoute && Math.hypot(x, z) > 1e-10) b.rotation.setFromAxisAngle(up, Math.atan2(-x, -z));
+    b.foot.copy(point);
+    if (!snap) {
+      b.traveled += step * (hit?.fraction ?? 1);
+      advance -= step;
     }
-    b.traveled += step;
-    advance -= step;
-  }
+    if (hit) break;
+    if (step === distance) b.index++;
+  } while (advance > 0 && b.index < waypoints.length);
   b.pivot.copy(b.offset).applyQuaternion(b.rotation).add(b.foot);
   b.remaining = Math.max(0, length - b.traveled);
-  if (b.index === waypoints.length || b.remaining <= arrivalRadius + 1e-9) terminal(b, 'arrived');
+  if (hit) terminal(b, 'blocked', hit.reason, hit.id);
+  else if (b.index === waypoints.length || b.remaining <= arrivalRadius + 1e-9) terminal(b, 'arrived');
 }
 
-export function createNavigationMotion(cache, entity, anchor) {
+export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
   let bindings = new Map(), groups = new Map(), cursor = 0;
-  const maps = new Map(), pending = [];
+  const maps = new Map(), pending = [], transitions = [];
 
   function get(id) {
     const b = bindings.get(id);
@@ -79,6 +89,7 @@ export function createNavigationMotion(cache, entity, anchor) {
       next.set(row.id, b);
       targets.set(groupId, b);
       const summary = snapshot.navigationMaps?.find(m => m.mapId === mapId);
+      b.profile = summary?.profile;
       const asset = snapshot.navigationAssets?.find(m => m.mapId === mapId);
       const old = maps.get(mapId);
       if (active(b) && (!summary?.fresh || b.generation !== summary.generation)) {
@@ -139,8 +150,7 @@ export function createNavigationMotion(cache, entity, anchor) {
       b.task = undefined;
       b.route = result.value;
       if (!b.route.found) return terminal(b, 'unreachable', b.route.reason);
-      b.index = 1;
-      b.foot.fromArray(b.route.waypoints[0]);
+      b.index = 0;
       b.remaining = b.route.length;
       b.status = 'moving';
     } catch (error) {
@@ -161,7 +171,24 @@ export function createNavigationMotion(cache, entity, anchor) {
     for (let i = 0; i < count; i++) plan(pending[(cursor + i) % pending.length]);
     cursor = pending.length ? (cursor + count) % pending.length : 0;
     pending.length = 0;
-    for (const b of bindings.values()) if (b.status === 'moving') move(b, Math.min(dt, 0.1));
+    let moving = false, sweep;
+    for (const b of bindings.values()) {
+      if (b.status !== 'moving') continue;
+      if (!moving) sweep = sampleBlockers?.();
+      moving = true;
+      move(b, Math.min(dt, 0.1), sweep);
+    }
+    return moving;
+  }
+
+  function drain() {
+    transitions.length = 0;
+    for (const b of bindings.values()) {
+      if (!b.events.length) continue;
+      transitions.push(...b.events);
+      b.events.length = 0;
+    }
+    return transitions;
   }
 
   function inspect({ id, includeWaypoints }) {
@@ -174,13 +201,14 @@ export function createNavigationMotion(cache, entity, anchor) {
       ...(b.route?.resolvedStart && { resolvedStart: b.route.resolvedStart }),
       ...(b.route?.resolvedDestination && { resolvedDestination: b.route.resolvedDestination }),
       ...(includeWaypoints && b.route?.waypoints && { waypoints: b.route.waypoints }),
+      ...(b.blockerId && { blockerId: b.blockerId }),
       ...(b.lastTerminal && { lastTerminal: b.lastTerminal }),
       ...(b.resetReason && { resetReason: b.resetReason }),
       ...((b.reason || b.unavailable) && { reason: b.reason ?? b.unavailable }) };
   }
 
   return {
-    sync, advance, inspect,
+    sync, advance, drain, inspect,
     targets: () => groups.keys(),
     owns: id => groups.has(id),
     apply(id, evaluator) {

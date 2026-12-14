@@ -505,7 +505,31 @@ Planning runs in slices across frames. Travel advances once per full frame befor
 - `arrived` holds the arrival pose. `blocked` holds the last pose after map invalidation or replacement, with `mapStale` or `mapReplaced`. A stale map rejects new travel. After rebaking, send a new request to resume.
 - Reconnecting the same viewer preserves surviving requests. A fresh viewer starts with saved settings. Replacement reports `resetReason:"bindingReplaced"`. Temporary movement never changes the saved group transform. Use `scene.inspectTransform` for its live transform.
 
-In 0.2.106, travel follows the static bake. Moving obstacles do not yet stop a group. Live blocker tests and trigger sources for navigation transitions are planned for Milestone 5.
+### Live blockers and navigation events
+
+The viewer samples visible movable solids once per movement phase after evaluating animations, controls, pressables and motion. Each traveler sweeps its upright map profile along every proposed segment, including the initial snap and any corners. The group ignores its own descendants. Other moving groups contribute their collidable geometry at the start of the phase.
+
+An obstruction stops the group at the last clear position. Check `navigation.inspect` for `status:"blocked"`, `reason:"obstruction"` and `blockerId`. If the viewer cannot sample a blocker, for example because tracking is unavailable, it holds position with `reason:"blockerUnavailable"` and the affected ID. Travel resumes only on a new request. Static path queries omit live obstacles.
+
+Subscribe to `arrived`, `blocked` or `unreachable` with a saved trigger. For example, reopen a door by seeking its paused track and retry the trip once.
+
+```json
+{
+  "operation": "trigger.create",
+  "params": {
+    "source": {"type":"navigation","navigation":"<binding ID>","event":"blocked"},
+    "once": true,
+    "actions": [
+      {"type":"animation.seek","target":"<door animation ID>","time":0},
+      {"type":"navigation.goTo","target":"<binding ID>","destination":[2,0,-3]}
+    ]
+  }
+}
+```
+
+Each request emits at most one terminal event. Handlers run after timers and before updates, in binding creation order and then trigger creation order. Conditions, enablement, one-shot consumption and cooldown apply normally. A handler can request travel for the next movement phase. Cancellation and supersession emit nothing. Reconnection does not replay events.
+
+Read `trigger.inspect.last.match` or `navigation.inspect.lastTerminal` for the completed request's `requestId`, `event`, world foot `position` and any `reason` and `blockerId`. These details survive a handler starting another request. Check the trigger's action outcome separately, especially when a stale map prevents a retry. Edit or remove source references before deleting the binding.
 
 ## Walkable surfaces
 
@@ -600,7 +624,7 @@ Use the returned volume ID in a spatial trigger.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin, losing an input source, or ending a session sends releases for outstanding Default-mode presses. A [cast filter](#segment-casts-and-line-of-sight) evaluates again at release. Use an unfiltered release for cleanup that must run even if tracking or the hit changes. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use a [thumbstick direction source](#thumbstick-movement-and-input) for stick enter and exit events.
 - Use `{"type":"animation","animation":"<animation ID>","event":"complete"}` to run actions on the frame a finite, one-shot animation naturally reaches its end. This works for translations, paths, and keyframes. Pausing, seeking to the endpoint, and scrubbing with a physical control do not emit completion. Looping and indefinite tracks have no completion event. Playing a completed track starts a new run that can emit completion again. Completion shares the controller and spatial event phase and runs in trigger creation order.
-- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. It also works for other trigger sources unless the source has a controller cast filter or an action requires a matched target or contact.
+- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. Manual invocation is unavailable for updates, [navigation events](#live-blockers-and-navigation-events), controller cast filters and triggers requiring frame time, a matched target or contact.
 - Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
 - Use a [state threshold source](#state-threshold-triggers) to fire when a numeric state value reaches or crosses a boundary.
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
@@ -711,7 +735,7 @@ For example, accumulate active simulation seconds using these two requests.
 }
 ```
 
-- **Frame timing.** The first enabled frame establishes a baseline. On each subsequent advancing frame, updates run in saved creation order after timers and before state thresholds. Earlier effects are visible to later triggers. Motion changes affect the next motion step. Extra transform passes and input-only dispatches never produce updates.
+- **Frame timing.** The first enabled frame establishes a baseline. On each subsequent advancing frame, updates run in saved creation order after timers and navigation events and before state thresholds. Earlier effects are visible to later triggers. Motion changes affect the next motion step. Extra transform passes and input-only dispatches never produce updates.
 - **Gaps.** Frame delta is capped at 0.1 seconds. Excess time is discarded. There is no catch-up loop. The usual `once`, `condition`, `enabled` and `cooldown` rules apply. Rejected frames contribute no time to later updates. Re-enabling, rearming, replacing or loading a trigger establishes a fresh baseline. Unchanged triggers retain timing through reconnect.
 - **Inspection.** For update triggers, `trigger.inspect.update` reports `evaluations` (eligible frames including false conditions), `executions` (firings including failed action lists), `clampedUpdates` and `lastDeltaTime` (null before evaluation). Counters restart with a new trigger instance. Inspect `last.deltaTime` for the last firing and `last.error` for action failures.
 - **Context.** Only update and timer triggers supply `deltaTime`. Immediate action requests and other sources reject it even in unselected branches. Manual invocation rejects update triggers and any trigger requiring `deltaTime`.

@@ -38,7 +38,7 @@ export function visitBehavior(kind, d, visit) {
   }
   if (kind !== 'trigger') return;
   const { source, actions } = d;
-  for (const key of ['motion', 'volume', 'timer', 'animation', 'pressable']) {
+  for (const key of ['motion', 'volume', 'timer', 'animation', 'pressable', 'navigation']) {
     if (source[key] && source.scope !== 'temporary') visit(key, source, key, 'source.' + key);
   }
   if (source.key) visit('state', source, 'key', 'source.key');

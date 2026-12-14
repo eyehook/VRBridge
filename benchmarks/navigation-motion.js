@@ -12,10 +12,11 @@ async function call(operation, params) {
   if (!reply.success) throw new Error(reply.error.message);
   return reply.result;
 }
-const { mapId } = await call('navigation.bake', {
+const settings = {
   name: 'Courtyard', bounds: { min: [-10,-1,-10], max: [10,7,10] }, resolution: 0.25,
   profile: { radius: 0.3, height: 1.2, maxSlopeDegrees: 30, maxStep: 0.2, maxDrop: 0.3 },
-});
+};
+const { mapId } = await call('navigation.bake', settings);
 const groups = [];
 for (let i = 0; i < 8; i++) {
   groups.push(await call('group.create', { label: 'Agent ' + i, position: [-8,0,i-4] }));
@@ -29,7 +30,15 @@ globalThis.fetch = async url => {
 console.log(cpus()[0].model, process.version);
 try {
   const ids = [];
-  for (const count of [0,1,8]) {
+  for (const [count, blockers] of [[0,0],[1,0],[8,0],[8,8]]) {
+    if (blockers) {
+      for (let i = 0; i < blockers; i++) {
+        const { id } = await call('scene.create', { type: 'box', collidable: true, position: [-4,2,i-4] });
+        await call('animation.create', { targetId: id, property: 'position',
+          keyframes: [{ time: 0, value: [0,0,0] }, { time: 10, value: [0,1,0] }] });
+      }
+      await call('navigation.bake', { ...settings, mapId });
+    }
     while (ids.length < count) {
       const i = ids.length;
       const { id } = await call('navigation.create', { groupId: groups[i].id, mapId, speed: 0.8,
@@ -52,7 +61,7 @@ try {
     }
     const first = timings.shift();
     timings.sort((a, b) => a - b);
-    console.log({ count, downloads, first, p95: timings[854], worst: timings.at(-1) });
+    console.log({ count, blockers, downloads, first, p95: timings[854], worst: timings.at(-1) });
   }
 } finally {
   globalThis.fetch = original;

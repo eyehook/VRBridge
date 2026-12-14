@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createNavigationMotion } from '../client/navigation-motion.js';
 import { Scene } from 'three';
 import { createSceneRenderer } from '../client/scene.js';
 import { createRegistry, invalid } from '../client/operations.js';
@@ -285,4 +286,197 @@ test('a spatial trigger sees the new pose on the same frame and can stop the nex
   assert.equal((await inspect(id)).status, 'idle');
   tick(200);
   near((await inspect(id)).foot, [1,0,0]);
+});
+
+const sourceFor = (navigation, event) => ({ type: 'navigation', navigation, event });
+const increment = key => ({ type: 'state.add', key, operand: { literal: 1 } });
+
+test('a closing door clips a fast sweep, then a blocked handler reopens and retries once offline', async t => {
+  const { run, connect, mapId, groupId, tick, inspect, requests } = await fixture(t);
+  const { id } = await run('navigation.create', { ...binding(groupId, mapId), speed: 30, autoStart: true });
+  await run('scene.create', { type: 'box', collidable: true, parent: { kind: 'group', id: groupId } });
+  const door = await run('scene.create', { type: 'box', collidable: true, position: [2,3,0],
+    geometry: { width: 0.02, height: 2, depth: 2 } });
+  const track = await run('animation.create', { targetId: door.id, property: 'position',
+    keyframes: [{ time: 0, value: [0,0,0] }, { time: 1, value: [0,-2,0] }] });
+  const seek = time => ({ type: 'animation.seek', target: track.id, time });
+  await run('navigation.bake', { ...settings, mapId });
+  for (const key of ['blocks','arrivals']) await run('state.create', { key, initial: 0 });
+  const blocked = await run('trigger.create', { source: sourceFor(id, 'blocked'),
+    actions: [increment('blocks'), seek(0), go(id, [4,0,0])] });
+  const arrived = await run('trigger.create', { source: sourceFor(id, 'arrived'), actions: [increment('arrivals')] });
+  await connect();
+  const before = requests();
+  await run('action.execute', { type: 'animation.pause', target: track.id });
+  await run('action.execute', seek(0));
+  tick(0);
+  tick(30);
+  near((await inspect(id)).foot, [0.9,0,0]);
+  await run('action.execute', seek(1));
+  tick(130);
+  const retry = await inspect(id);
+  assert.equal(retry.status, 'planning');
+  assert.equal(retry.requestId, 2);
+  near(retry.foot, [1.69,0,0]);
+  assert.deepEqual(retry.lastTerminal, { event: 'blocked', requestId: 1, position: retry.foot,
+    reason: 'obstruction', blockerId: door.id });
+  assert.deepEqual((await run('trigger.inspect', { id: blocked.id })).last.match, retry.lastTerminal);
+  tick(230);
+  const result = await inspect(id);
+  assert.equal(result.status, 'arrived');
+  assert.deepEqual((await run('trigger.inspect', { id: arrived.id })).last.match,
+    { event: 'arrived', requestId: 2, position: result.foot });
+  await connect(false);
+  tick(330);
+  assert.equal(requests(), before);
+  for (const key of ['blocks','arrivals']) assert.equal((await run('state.inspect', { key })).value, 1);
+});
+
+test('navigation sources protect bindings, clone with their owner and dispatch by binding then trigger', async t => {
+  const { run, call, connect, mapId, groupId, tick } = await fixture(t);
+  const create = async group => (await run('navigation.create', { ...binding(group, mapId),
+    autoStart: true, destination: [0,0,0] })).id;
+  const first = await create(groupId);
+  const second = await create((await run('group.create', { label: 'Second' })).id);
+  await run('state.create', { key: 'order', initial: 0 });
+  const handler = (id, value) => run('trigger.create', { source: sourceFor(id, 'arrived'),
+    actions: [{ type: 'state.set', key: 'order', operand: { literal: value } }] });
+  await handler(second, 2);
+  await handler(second, 3);
+  const trigger = await handler(first, 1);
+  assert.equal((await call('navigation.delete', { id: first })).error.code, 'NAVIGATION_CONFLICT');
+  await connect();
+  tick(0);
+  assert.equal((await run('state.inspect', { key: 'order' })).value, 3);
+  assert.equal((await call('trigger.invoke', { id: trigger.id })).error.code, 'INVALID_PARAMETERS');
+  const clone = await run('scene.clone', { id: groupId, behaviors: 'internal', offset: [2,0,0] });
+  assert.equal((await run('trigger.get', { id: clone.ids[trigger.id] })).definition.source.navigation, clone.ids[first]);
+});
+
+test('cancelled plans stay silent, unavailable destinations and stale retries retain diagnostics', async t => {
+  const { run, connect, mapId, groupId, tick, inspect } = await fixture(t);
+  const { id } = await run('navigation.create', binding(groupId, mapId));
+  const marker = await run('group.create', { label: 'Tracked', parent: { kind: 'reference', reference: 'headset' } });
+  await run('state.create', { key: 'failed', initial: 0 });
+  const failure = await run('trigger.create', { source: sourceFor(id, 'unreachable'), actions: [increment('failed')] });
+  const retry = await run('trigger.create', { source: sourceFor(id, 'blocked'), actions: [go(id, [1,0,0])] });
+  await connect();
+  const request = destination => run('action.execute', go(id, destination));
+  await request([20,0,0]);
+  await run('action.execute', stop(id));
+  tick(0);
+  assert.equal((await run('trigger.inspect', { id: failure.id })).last, null);
+  await request({ kind: 'entity', id: marker.id });
+  tick(100);
+  assert.equal((await inspect(id)).reason, 'destinationUnavailable');
+  await request([20,0,0]);
+  tick(200);
+  assert.equal((await run('trigger.inspect', { id: failure.id })).last.match.reason, 'outsideBounds');
+  assert.equal((await run('state.inspect', { key: 'failed' })).value, 2);
+  await request([4,0,0]);
+  tick(300);
+  await run('scene.create', { type: 'box', collidable: true, position: [2,0,0] });
+  tick(400);
+  const { last } = await run('trigger.inspect', { id: retry.id });
+  assert.equal(last.match.reason, 'mapStale');
+  assert.match(JSON.stringify(last), /NAVIGATION_STALE/);
+  assert.equal((await inspect(id)).requestId, 4);
+});
+
+test('a missing tracked blocker pose cannot certify clearance', async t => {
+  const { run, connect, mapId, groupId, tick, inspect } = await fixture(t);
+  const door = await run('scene.create', { type: 'box', collidable: true,
+    parent: { kind: 'reference', reference: 'headset' } });
+  await run('navigation.bake', { ...settings, mapId });
+  const { id } = await run('navigation.create', { ...binding(groupId, mapId), autoStart: true });
+  await connect();
+  tick(0);
+  const result = await inspect(id);
+  assert.equal(result.reason, 'blockerUnavailable');
+  assert.equal(result.blockerId, door.id);
+  near(result.foot, [0,0,0]);
+});
+
+test('timer, navigation and update handlers see preceding effects and respect once and cooldown', async t => {
+  const { run, connect, tick, groupId, mapId } = await fixture(t);
+  const { id } = await run('navigation.create', binding(groupId, mapId));
+  await run('state.create', { key: 'phase', initial: 0 });
+  const condition = n => ({ op: 'eq', left: { state: 'phase' }, right: { literal: n } });
+  const actions = [increment('phase')];
+  await run('trigger.create', { source: { type: 'timer', scope: 'temporary', timer: 'signal' }, actions });
+  await run('trigger.create', { source: sourceFor(id, 'arrived'), condition: condition(1), actions, once: true });
+  await run('trigger.create', { source: sourceFor(id, 'arrived'), actions, cooldown: 60 });
+  await run('trigger.create', { source: { type: 'update' }, condition: condition(3), actions });
+  await connect();
+  tick(0);
+  for (const time of [100,200]) {
+    await run('action.execute', { type: 'state.set', key: 'phase', operand: { literal: 0 } });
+    await run('action.execute', { type: 'timer.create', target: 'signal', delay: 0 });
+    await run('action.execute', go(id, [0,0,0]));
+    tick(time);
+    assert.equal((await run('state.inspect', { key: 'phase' })).value, time === 100 ? 4 : 1);
+  }
+});
+
+test('one sweep snapshot covers every leg across a corner for simultaneous travelers', async () => {
+  const waypoints = [[0,0,0],[1,0,0],[1,0,1],[2,0,1]];
+  const router = { *plan() { return { found: true, waypoints, length: 3 }; } };
+  let samples = 0;
+  const calls = [];
+  const travel = createNavigationMotion({ acquire: () => ({ ready: Promise.resolve(router) }) },
+    () => ({ position: waypoints[0], rotation: [0,0,0,1] }), null, () => {
+      samples++;
+      return (group, profile, a, b) => {
+        calls.push([group, a.toArray(), b.toArray()]);
+        if (b.z === 1) return { id: 'door', reason: 'obstruction', fraction: 0.5 };
+      };
+    });
+  const groups = ['a','b'];
+  await travel.sync(groups.map(id => ({ id, definition: { ...binding(id, 'court'), autoStart: true,
+    destination: waypoints.at(-1), speed: 40 } })), {
+    navigationMaps: [{ mapId: 'court', generation: 1, fresh: true, profile: settings.profile }],
+    navigationAssets: [{ mapId: 'court', checksum: 'test' }],
+  });
+  travel.advance(0.1);
+  assert.equal(samples, 1);
+  for (const id of groups) {
+    const result = travel.inspect({ id });
+    near(result.foot, [1,0,0.5]);
+    assert.equal(result.traveled, 1.5);
+    assert.equal(result.remaining, 1.5);
+    assert.deepEqual(calls.filter(([group]) => group === id).slice(-2),
+      [[id, waypoints[0], waypoints[1]], [id, waypoints[1], waypoints[2]]]);
+  }
+});
+
+test('a direct visibility action reveals a hidden solid without rebaking', async t => {
+  const { run, connect, tick, groupId, mapId, inspect } = await fixture(t);
+  const door = await run('scene.create', { type: 'box', visible: false, collidable: true,
+    geometry: { width: 1, height: 1, depth: 1 }, position: [2,0.5,0] });
+  const { id } = await run('navigation.create', { ...binding(groupId, mapId), autoStart: true, speed: 10 });
+  await connect();
+  tick(0);
+  tick(100);
+  await run('action.execute', { type: 'entity.setVisible', target: door.id, value: true });
+  tick(200);
+  const result = await inspect(id);
+  assert.equal(result.blockerId, door.id);
+  near(result.foot, [1.2,0,0]);
+});
+
+test('a disconnected destination emits noRoute once and holds the starting pose', async t => {
+  const { run, connect, tick, groupId, mapId, inspect } = await fixture(t);
+  await run('scene.create', { type: 'box', collidable: true, position: [2,1,0],
+    geometry: { width: 0.2, height: 2, depth: 20 } });
+  await run('navigation.bake', { ...settings, mapId });
+  const { id } = await run('navigation.create', { ...binding(groupId, mapId), autoStart: true });
+  await run('state.create', { key: 'failures', initial: 0 });
+  const trigger = await run('trigger.create', { source: sourceFor(id, 'unreachable'), actions: [increment('failures')] });
+  await connect();
+  for (let i = 0; i < 150; i++) tick(i * 10);
+  const result = await inspect(id);
+  assert.equal(result.reason, 'noRoute');
+  near(result.foot, [0,0,0]);
+  assert.deepEqual((await run('trigger.inspect', { id: trigger.id })).last.match, result.lastTerminal);
+  assert.equal((await run('state.inspect', { key: 'failures' })).value, 1);
 });
