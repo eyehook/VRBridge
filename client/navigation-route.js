@@ -234,7 +234,53 @@ export function createRouter(summary, graph) {
     return nearest;
   }
 
-  function* plan({ start, destination, snapDistance = resolution, diagnostics, destinationFallback }) {
+  function* smooth(waypoints) {
+    const result = [waypoints[0]];
+    const from = new Vector3(), to = new Vector3();
+    const last = waypoints.length - 1;
+    const forwardBudget = 48;
+    const finishBudget = 16;
+    let attempts = 0;
+
+    function straight(start, end) {
+      try {
+        return test.path(from.fromArray(waypoints[start]), to.fromArray(waypoints[end]))?.length === 0;
+      } catch (error) {
+        if (error.code !== 'NAVIGATION_LIMIT') throw error;
+        // Keep the validated grid route across spans too large to sample.
+        return false;
+      }
+    }
+
+    let anchor = 0;
+    while (anchor < last && attempts < forwardBudget) {
+      let next = last;
+      let shortcut = false;
+      while (next > anchor + 1 && attempts < forwardBudget) {
+        if (attempts && attempts % frameLimits.connectors === 0) yield;
+        attempts++;
+        shortcut = straight(anchor, next);
+        if (shortcut) break;
+        next--;
+      }
+      if (!shortcut && next > anchor + 1) break;
+      result.push(waypoints[next]);
+      anchor = next;
+    }
+
+    let finish = last - 1;
+    for (let i = 0; i < finishBudget && last - 2 - i >= anchor; i++) {
+      const candidate = last - 2 - i;
+      if (attempts && attempts % frameLimits.connectors === 0) yield;
+      attempts++;
+      if (straight(candidate, last)) finish = candidate;
+    }
+    result.push(...waypoints.slice(anchor + 1, finish + 1));
+    if (anchor < last) result.push(waypoints[last]);
+    return result;
+  }
+
+  function* plan({ start, destination, snapDistance = resolution, diagnostics, destinationFallback, smoothPath }) {
     const a = yield* resolve(start, snapDistance, false);
     let b = yield* resolve(destination, snapDistance, true);
     const result = { mapId, generation, start, destination, found: false };
@@ -260,15 +306,15 @@ export function createRouter(summary, graph) {
     if (distance(a.connector[0], b.connector.at(-1)) === 0 && a.id === b.id) {
       return { ...result, found: true, waypoints: [a.connector[0]], length: 0 };
     }
-    const waypoints = [];
-    let length = 0;
+    let waypoints = [];
     for (const p of [...a.connector, ...steps, ...b.connector]) {
       const delta = waypoints.length ? distance(waypoints.at(-1), p) : 0;
       if (waypoints.length && !delta) continue;
       waypoints.push(p);
       budget('waypoints', waypoints.length);
-      length += delta;
     }
+    if (smoothPath && waypoints.length > 2) waypoints = yield* smooth(waypoints);
+    const length = waypoints.slice(1).reduce((sum, p, i) => sum + distance(waypoints[i], p), 0);
     return { ...result, found: true, waypoints, length };
   }
   // Server queries and debug requests drain the same iterator synchronously.

@@ -49,17 +49,21 @@ const setSky = createSky(scene, textures);
 const ground = createGround(scene, textures);
 const headOffset = new THREE.Vector3();
 let pendingSpawn;
+let pendingWorldSpawn;
+let authoredSpawnSession = false;
 let groundY = 0;
 let supportY = 0;
 let onGround = true;
 
 const terrain = createTerrain(scene, () => {
   const bounds = terrain.bounds;
-  playerMotion.reset();
   surfaces.reset();
-  onGround = true;
-  supportY = 0;
-  pendingSpawn = terrain.spawn;
+  if (!authoredSpawnSession) {
+    playerMotion.reset();
+    onGround = true;
+    supportY = 0;
+    pendingSpawn = terrain.spawn;
+  }
   ground.setTerrainActive(Boolean(bounds));
   ground.recenter(bounds ? 0 : rig.position.x, bounds ? 0 : rig.position.z);
   terrain.setMaterial(ground.material);
@@ -68,14 +72,14 @@ const terrain = createTerrain(scene, () => {
   desktopCamera.far = bounds ? far : 30;
   xrCamera.updateProjectionMatrix();
   desktopCamera.updateProjectionMatrix();
-  const [x, z] = pendingSpawn ?? [0, 0];
+  const [x, z] = terrain.spawn ?? [0, 0];
   desktopCamera.quaternion.identity();
   desktopCamera.position.set(x, (terrain.height(x, z) ?? 0) + 1.55, z);
   if (!renderer.xr.isPresenting) {
     rig.position.set(0, 0, 0);
     rig.updateMatrixWorld(true);
   }
-  if (!bounds) {
+  if (!bounds && !authoredSpawnSession) {
     groundY = 0;
     if (renderer.xr.isPresenting) applyHeightOffset(rig, settings.heightOffset);
   }
@@ -182,11 +186,15 @@ renderer.xr.addEventListener('sessionstart', () => {
   supportY = 0;
   rig.position.set(0, 0, 0);
   rig.quaternion.identity();
-  pendingSpawn = terrain.spawn;
+  pendingWorldSpawn = locomotion.spawn;
+  authoredSpawnSession = Boolean(pendingWorldSpawn);
+  pendingSpawn = authoredSpawnSession ? undefined : terrain.spawn;
   groundY = 0;
   applyHeightOffset(rig, settings.heightOffset);
 });
 renderer.xr.addEventListener('sessionend', () => {
+  pendingWorldSpawn = undefined;
+  authoredSpawnSession = false;
   parentTracking.invalidate();
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
@@ -225,6 +233,17 @@ function updateXR(frame, reference, head, dt, { thumbsticks: { left, right } }, 
   const y = locomotion.walking.enabled ? left.y ?? 0 : 0;
   const turn = locomotion.turning.enabled ? right.x ?? 0 : 0;
   headOffset.copy(head.position).applyQuaternion(rig.quaternion);
+  if (pendingWorldSpawn) {
+    const [spawnX, spawnY, spawnZ] = pendingWorldSpawn;
+    pendingWorldSpawn = undefined;
+    rig.position.x = spawnX - headOffset.x;
+    rig.position.z = spawnZ - headOffset.z;
+    supportY = groundY = spawnY;
+    onGround = spawnY === (terrain.active ? terrain.height(spawnX, spawnZ) : 0);
+    applyHeightOffset(rig, settings.heightOffset, groundY);
+    if (!terrain.active) ground.recenter(spawnX, spawnZ);
+    return;
+  }
   const walking = allowMovement && hasWalkingInput(x, y);
   if (playerMotion.placed && walking) {
     const base = terrain.height(rig.position.x + headOffset.x, rig.position.z + headOffset.z);
@@ -264,7 +283,7 @@ const playerMotion = createPlayerMotion((position, jump, controlled, rotation) =
   if (rotation) rig.quaternion.copy(rotation);
   rig.position.copy(position);
   rig.updateMatrixWorld(true);
-  pendingSpawn = undefined;
+  pendingSpawn = pendingWorldSpawn = undefined;
   supportY = groundY = position.y - settings.heightOffset;
   if (!immersive) {
     desktopCamera.quaternion.copy(rig.quaternion);

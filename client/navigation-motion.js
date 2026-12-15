@@ -136,7 +136,8 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
     b.sampled = Array.isArray(destination) ? destination : sample(destination);
     b.status = 'planning';
     if (b.sampled) b.task = map.router.plan({ start: b.foot.toArray(), destination: b.sampled,
-      snapDistance: b.row.definition.snapDistance, destinationFallback: b.row.definition.destinationFallback });
+      snapDistance: b.row.definition.snapDistance, destinationFallback: b.row.definition.destinationFallback,
+      smoothPath: b.row.definition.smoothPath });
   }
 
   function sample(destination) {

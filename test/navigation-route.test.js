@@ -80,6 +80,37 @@ test('ordered detours, directed ledges, overlapping decks and connectors repeat 
   assert.equal(scene.getObjectByName('Navigation debug'), undefined);
 });
 
+test('route smoothing shortcuts clear ground and keeps obstacle detours and vertical steps', async t => {
+  const { call } = await setup(t);
+  const [aroundWall, downLedge] = await fixtures(call);
+  const find = (query, smoothPath) => call('navigation.findPath', { ...query, smoothPath });
+  const clear = { ...aroundWall, start: [-1.5, 0, -1.5], destination: [2, 0, -1] };
+  const direct = await find(clear, true);
+  assert.deepEqual(direct.waypoints, [clear.start, clear.destination]);
+  assert.ok(direct.length < (await find(clear, false)).length);
+  const detour = await find(aroundWall, true);
+  assert.ok(detour.waypoints.length > 2);
+  assert.ok(detour.waypoints.length < (await find(aroundWall, false)).waypoints.length);
+  assert.deepEqual(detour.waypoints.at(-1), aroundWall.destination);
+  const ledge = await find(downLedge, true);
+  assert.ok(ledge.waypoints.some(([x, y, z], i, path) =>
+    i > 0 && x === path[i - 1][0] && y !== path[i - 1][1] && z === path[i - 1][2]));
+});
+
+test('path smoothing keeps a shortcut for the finish when early candidates are blocked', async t => {
+  const { call } = await setup(t);
+  await call('scene.create', { type: 'box', collidable: true, position: [0, 1, -1],
+    geometry: { width: 0.25, height: 2, depth: 8 } });
+  const { mapId } = await call('navigation.bake', { ...settings, resolution: 0.25,
+    bounds: { min: [-2, -1, -6], max: [25, 3, 2] } });
+  const destination = [24, 0, 0];
+  const route = await call('navigation.findPath', { mapId, start: [-1, 0, 0], destination, smoothPath: true });
+  assert.equal(route.found, true);
+  assert.deepEqual(route.waypoints.at(-1), destination);
+  const [x, , z] = route.waypoints.at(-2);
+  assert.ok(Math.hypot(x - destination[0], z - destination[2]) > 2, JSON.stringify(route.waypoints.slice(-3)));
+});
+
 test('fallback finds the nearest reachable node inside and outside the map', async t => {
   const { call } = await setup(t);
   const [query] = await fixtures(call);

@@ -1603,7 +1603,9 @@ export function createSceneState(limits, {
   }
   registry.registerDefinition(definitions.getLocomotion, () => locomotion);
   mutate(definitions.setLocomotion, async ({ locomotion: patch }, signal) => {
+    const spawn = patch?.spawn === undefined ? locomotion.spawn : patch.spawn;
     const next = patch === null ? defaultLocomotion : {
+      ...(spawn && { spawn }),
       walking: { ...locomotion.walking, ...patch.walking },
       turning: { ...locomotion.turning, ...patch.turning },
     };

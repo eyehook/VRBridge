@@ -21,7 +21,7 @@ const flag = { type: 'boolean' };
 const region = settings.bounds;
 const list = items => ({ type: 'array', items });
 const destinationFallback = { enum: ['nearestReachable'] };
-const query = { mapId: text, start: point, destination: point, snapDistance: distance, destinationFallback };
+const query = { mapId: text, start: point, destination: point, snapDistance: distance, destinationFallback, smoothPath: flag };
 const diagnostics = required({
   bounds: region, layers: list(required({ position: point, region: count, reachable: flag })),
   crossings: list(required({ from: point, to: point, allowed: flag })), blocked: list(point),
@@ -60,7 +60,7 @@ export const navigationOperations = {
 
 export const navigationBinding = object({
   name: text, groupId: text, mapId: text, destination: navigationDestination, speed: positive,
-  pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, destinationFallback, arrivalRadius: distance,
+  pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, destinationFallback, smoothPath: flag, arrivalRadius: distance,
 }, ['groupId', 'mapId', 'destination', 'speed', 'arrivalRadius']);
 export const navigationEvent = { enum: ['arrived', 'blocked', 'unreachable'] };
 export const navigationMatch = object({

@@ -445,6 +445,8 @@ The result echoes `mapId`, `generation`, `start` and `destination`. Each resolve
 
 Set `destinationFallback:"nearestReachable"` on a route query or saved navigation binding to handle an unreachable destination. The router selects the node reachable from the start with the smallest 3D distance to the original destination, whether it lies inside or outside the map. Ties sort by X, then Z, then Y. The fallback plans one route to the winning node. It uses directed reachability and shares the normal graph budgets. Route results and live inspection report `fallbackDestination` alongside the original destination and resolved graph anchor.
 
+Set `smoothPath:true` on a route query or saved navigation binding to skip grid waypoints where a straight segment passes the map's footprint, clearance and ground support checks. Shortcuts preserve changes in surface height that require a bend or step. The planner tries up to 64 shortcuts. It reserves up to 16 checks for the final stretch when it reaches the forward search limit, and keeps validated grid segments where it finds no shortcut. Live blockers still apply as the group moves. The default is `false`.
+
 ### Navigation diagnostics and overlay
 
 Add `"diagnostics":{"min":[-1,-1,-7],"max":[5,3,1]}` to the query parameters for local connectivity details. The result's `diagnostics` contains `bounds`, `layers` with world `position`, map-local `region` number and directed `reachable` flag from the resolved start, `crossings` with `from`, `to` and `allowed`, and `blocked` positions where candidate support failed the bake checks. Reachability considers the entire graph. Only samples and neighbor pairs in the requested box are returned. Diagnostics allow 1,024 horizontal columns, 2,048 displayed samples including blocked points and 8,192 directed crossings. Reachability uses the same layer and edge visit budgets as search. Reduce the box for dense maps.
@@ -597,6 +599,8 @@ Use `{"operation":"player.inspectLocomotion"}` for a read-only viewer sample. De
 `scene.getLocomotion` reads the saved walking and smooth turning settings. Each has an independent `enabled` flag and `speed`. Walking uses the left stick and measures speed in meters per second (greater than 0, up to 20). Smooth turning uses horizontal deflection on the right stick and measures speed in degrees per second (greater than 0, up to 360). Scenes without saved settings use enabled walking at 5 m/s and enabled turning at 90°/s.
 
 `scene.setLocomotion` takes a partial configuration in `locomotion`. Include only the fields you want to edit. Changes save with the scene and apply to the connected viewer. Pass `{"locomotion":null}` to restore defaults. `scene.clear` preserves these settings. They govern thumbstick movement only. Room-scale motion, teleporting, and scripted rides work independently.
+
+To set an explicit spawn for the next immersive session, send `{"locomotion":{"spawn":[2,0,-3]}}` to `scene.setLocomotion`. X and Z locate the floor point beneath the first tracked headset pose. Y is the authored floor height in world meters. The player retains their tracked head height and seated offset. Choose a point with walkable support and enough clearance. The XYZ spawn takes precedence over the terrain's XZ spawn. Set `spawn:null` to restore the scene's default without changing walking or turning. Changing the saved spawn leaves the current session in place.
 
 This `scene.setLocomotion` payload disables walking while retaining smooth turning.
 

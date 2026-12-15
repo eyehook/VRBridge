@@ -62,6 +62,10 @@ One of three additional fine-grid runs reproduced the single-agent spike at 14.4
 
 At 0.25 m the large map already cost 384.5 MiB of host peak RSS. Retain the public resource guards of 32 maps, 131,072 columns, 262,144 layers, 1,600,000 directed edges, 300,000 bake triangles and 32 MiB per encoded map. The tests establish a measured range through 103,041 columns and 108,517 layers with simple geometry. They do not qualify every allowed combination, dense moving meshes or 32 resident maps. Use [API capacity and troubleshooting](../API.md#try-the-courtyard) and the [query budgets](../API.md#navigation-route-queries). A budget error leaves reachability unknown. Static queries omit live doors. Unavailable blocker poses stop travel. Disconnected decks, thin support gaps between probes, inconsistent mesh winding and stale payloads require author attention.
 
+## Optional path smoothing
+
+On an arm64 Mac, 100 warm in-process route queries per mode on the laser chase map (1,653 layers at 0.25 m resolution) took 0.37 ms median and 0.51 ms p95 with smoothing off, and 0.58 ms median and 0.67 ms p95 with smoothing on. The obstacle route went from 33 waypoints and 8.94 m to five waypoints and 8.12 m. Smoothing yields after every four shortcut attempts and tries at most 64 per route. Quest frame and route latency measurements for smoothing remain open.
+
 ## Quest procedure and release gate
 
 1. Use a disposable checkout, the same dimensions, geometry, bindings and schedule in [the workload](navigation-release.js), and a single immersive viewer. Record headset model, OS, browser build, actual refresh rate, power settings and thermal state. Keep rendering settings, camera, controller task and background load identical between modes.

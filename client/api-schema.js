@@ -19,7 +19,7 @@ const movementFields = maximum => ({ enabled: { type: 'boolean' }, speed: { type
 const walking = movementFields(20);
 const turning = movementFields(360);
 export const locomotionSchema = object({
-  walking: object(walking, ['enabled', 'speed']), turning: object(turning, ['enabled', 'speed']),
+  walking: object(walking, ['enabled', 'speed']), turning: object(turning, ['enabled', 'speed']), spawn: worldPosition,
 }, ['walking', 'turning']);
 export const stickDirections = ['left', 'right', 'up', 'down'];
 
@@ -352,10 +352,10 @@ export function sceneOperations(limits) {
     environment: operation('environment.get', 'Read saved floor, visibility, sky and terrain.', object(), overview),
     environmentUpdate: operation('environment.update', 'Replace supplied environment sections together. Null restores defaults for appearance and terrain.', object(environment), overview),
     environmentReset: operation('environment.reset', 'Reset all settings or selected sections.', object({ sections: batch({ enum: Object.keys(environment) }, 4) }), overview),
-    getLocomotion: operation('scene.getLocomotion', 'Read saved walking and smooth turning settings.',
+    getLocomotion: operation('scene.getLocomotion', 'Read saved walking, smooth turning and optional immersive spawn settings.',
       object(), locomotionSchema),
-    setLocomotion: operation('scene.setLocomotion', 'Patch walking in meters per second and turning in degrees per second. Use null to restore defaults.',
-      object({ locomotion: { oneOf: [object({ walking: object(walking), turning: object(turning) }), { type: 'null' }] } }, ['locomotion']), locomotionSchema),
+    setLocomotion: operation('scene.setLocomotion', 'Patch walking, turning and the optional XYZ immersive spawn. Set spawn to null to restore the default spawn or locomotion to null to restore all defaults.',
+      object({ locomotion: { oneOf: [object({ walking: object(walking), turning: object(turning), spawn: { oneOf: [worldPosition, { type: 'null' }] } }), { type: 'null' }] } }, ['locomotion']), locomotionSchema),
     clear: operation('scene.clear', 'Remove all managed objects, including lights, while preserving sky, floor and terrain.',
     object(), object({ removed: { type: 'integer' } }, ['removed'])),
   };

@@ -1695,6 +1695,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     }), locomotion);
     assert.equal((await call('scene.setLocomotion', { locomotion: { walking: { speed: 0 } } })).error.code,
       'INVALID_PARAMETERS');
+    const spawn = [3, 2.48, -4.5];
+    const authored = { ...locomotion, spawn };
+    assert.deepEqual(await run('scene.setLocomotion', { locomotion: { spawn } }), authored);
+    assert.equal((await call('scene.setLocomotion', { locomotion: { spawn: [3, -4.5] } })).error.code,
+      'INVALID_PARAMETERS');
+    assert.deepEqual(await run('scene.setLocomotion', { locomotion: { spawn: null } }), locomotion);
+    assert.deepEqual(await run('scene.setLocomotion', { locomotion: { spawn } }), authored);
     const box = await run('scene.create', { type: 'box', name: 'Stick target' });
     for (const event of ['enter', 'exit']) {
       await run('trigger.create', {
@@ -1704,7 +1711,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     }
     await stopBridge();
     base = await startBridge(4096);
-    assert.deepEqual(await run('scene.getLocomotion'), locomotion);
+    assert.deepEqual(await run('scene.getLocomotion'), authored);
     const { token } = await (await bootstrap(version)).json();
     const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
     try {
@@ -1715,7 +1722,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       render.registerBehaviors(registry);
       const input = createControllerInput(registry, () => {}, render.controllerEvents);
       await render(JSON.parse((await once(socket, 'message'))[0]));
-      assert.deepEqual(applied, locomotion);
+      assert.deepEqual(applied, authored);
       let pending = Promise.resolve();
       socket.on('message', data => {
         const message = JSON.parse(data);
