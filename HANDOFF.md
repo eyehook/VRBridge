@@ -1,17 +1,17 @@
 # VRBridge handoff
 
-December 15, 2026 · `codex/shared-position-expressions` · `0.3.11`
+December 15, 2026 · `codex/shared-position-expressions` · `0.3.18`
 
 ## Changes in this push
 
-- Navigation queries and saved bindings accept `smoothPath:true`. The router skips grid waypoints when shortcuts pass the footprint and support checks. It reserves part of its shortcut budget for the finish so an early detour cannot consume every check.
-- `scene.setLocomotion` accepts an optional world XYZ `spawn` for the next immersive session. It overrides the terrain spawn. Setting only `spawn` to null restores the default spawn and preserves the walking and turning settings.
-- The local laser chase scene uses smoothing, a walkable bridge offset from spawn, and laser hits on the deck, ramps and ground. The scene data is Git-ignored and stays local.
+- Added shared transform clips, reusable clip assets that bind to named joints in existing groups, and assembly templates for creating independent rigs.
+- Added route-driven clip phases, cadence in meters per cycle, dwell poses, masked layer fades, and viewer-side playback inspection.
+- Added the portable three-humanoid example, authoring feedback, and API documentation. The example requires only its saved scene manifest.
 
 ## Verification
 
-All 198 tests passed with `node --test`. Coverage includes direct shortcuts, obstacle detours, vertical steps, the final-stretch budget regression, and spawn validation and persistence across restart. Local API queries verified navigation over and under the bridge. A simulated controller hit the deck, both ramps and the ground underneath. Host smoothing measurements are recorded in [the navigation benchmark](benchmarks/navigation-release.md#optional-path-smoothing).
+All 201 tests passed with `node --test`. Coverage includes asset reuse across existing groups, atomic assembly creation, route retiming, cadence and stop poses, saved crossfade triggers, live inspection, and playback after reload. The portable example reopened with 89 managed entities and three playing clips. The viewer evaluated 960 frames from its saved snapshot without server updates.
 
 ## Remaining work
 
-Verify the optional spawn and bridge walking on Quest. Complete [headset qualification](benchmarks/shared-position.md) and the [navigation release checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) before the planned 0.4.0 release.
+Measure playback quality and performance on Quest 3. Foot locking and inverse kinematics are deferred. Complete the outstanding [headset qualification](benchmarks/shared-position.md) and [navigation release checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) before the planned 0.4.0 release.

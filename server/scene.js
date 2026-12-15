@@ -7,6 +7,7 @@ import { navigationOperations } from '../client/navigation-schema.js';
 import { capture, checkLimit, digest, dimensions, refreshMaps, runBake, settingsOf } from './navigation.js';
 import { actionNodes, conditionKeys, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
+import { assemblyOperations, assemblyValidation, registerAssemblies, restoreAssemblies } from './assemblies.js';
 import { planClone } from './scene-clone.js';
 import { defaults, bindMaterial, resolveMaterial } from './materials.js';
 import { descendants, deletionReport, relationships } from './relationships.js';
@@ -22,8 +23,8 @@ import { actionSchema, triggerAction, uniqueControlInputs, behaviorCollections, 
 import { burstIssue, maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
-import { createTransformEvaluator } from '../client/animation.js';
-import { animationOperations, convertParentPath, registerAnimationOperations, restoreAnimations, restorePaths, saveAnimations, savePaths } from './animation.js';
+import { animationLayerSelection, createTransformEvaluator } from '../client/animation.js';
+import { animationOperations, convertParentPath, maxAnimationTracks, registerAnimationOperations, restoreAnimations, restoreClipAssets, restorePaths, saveAnimations, savePaths } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { inspectTransformOperation, geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
@@ -135,7 +136,8 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
     if (type.startsWith('navigation.')) return true;
     if (type.startsWith('motion.')) return motion.has(target);
-    if (type.startsWith('animation.')) return tracks.has(target);
+    if (type.startsWith('animation.')) return tracks.has(target) && (!action.from || tracks.has(action.from)) &&
+      (!action.targets || action.targets.every(id => objects.has(id)));
     if (type === 'trigger.setEnabled') return trigger.has(target);
     return objects.has(target);
   }
@@ -193,6 +195,7 @@ export function createSceneState(limits, {
   let terrainSampler;
   let objects = new Map(initial.objects.map(object => [object.id, individual(object.type) ? { ...surfaceDefaults, ...object } : object]));
   let collections = initial.collections ?? new Map();
+  let clipAssets = restoreClipAssets(initial.clipAssets ?? []);
   let paths = restorePaths(initial.paths ?? []);
   let tracks = validationTracks ?? restoreAnimations(initial.animations ?? [], initial.objects, paths);
 
@@ -206,11 +209,14 @@ export function createSceneState(limits, {
     return { animations, ...(pathAssets.size ? { paths: Object.fromEntries(pathAssets) } : {}) };
   }
   const evaluator = createTransformEvaluator();
-  const tracksFor = id => [...tracks.values()].filter(track => track.targetId === id);
+  const tracksFor = id => [...tracks.values()].filter(track => track.targetId === id)
+    .sort((a, b) => (a.layer?.order ?? 0) - (b.layer?.order ?? 0));
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
-  const operations = [...Object.values(definitions), terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
+  const assemblies = assemblyOperations(definitions);
+  let templates = restoreAssemblies(initial.assemblies ?? [], assemblies);
+  const operations = [...Object.values(assemblies), ...Object.values(definitions), terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
   const behaviorKinds = [...Object.keys(behaviorCollections), 'state'];
   const emptyBehaviors = () => Object.fromEntries(behaviorKinds.map(kind => [kind, new Map()]));
   let behaviors = Object.fromEntries(behaviorKinds.map(kind =>
@@ -527,6 +533,7 @@ export function createSceneState(limits, {
     const { collections: nextCollections = collections, binary, tracks: nextTracks = tracks,
       paths: nextPaths = paths, behaviors: authoredBehaviors = behaviors, settings = environment() } = options;
     signal?.throwIfAborted();
+    if (nextTracks.size > maxAnimationTracks) throw new OperationError('INVALID_PARAMETERS', 'The scene animation track limit has been reached.');
     const cleared = change?.type === 'scene.clear';
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
@@ -544,6 +551,8 @@ export function createSceneState(limits, {
     }
     const savedBehaviors = serializeBehaviors(nextBehaviors);
     const { floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain } = settings;
+    const nextClipAssets = cleared ? new Map() : options.clipAssets ?? clipAssets;
+    const nextTemplates = cleared ? new Map() : options.templates ?? templates;
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
     const previousMaps = navigationMaps;
@@ -551,7 +560,7 @@ export function createSceneState(limits, {
       await refreshMaps(navigationMaps, { objects: nextObjects, animations: [...nextTracks.values()],
         behaviors: savedBehaviors, terrain: nextTerrain }));
     await save({ navigationMaps: maps, materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
+      animations: saveAnimations(nextTracks), clipAssets: [...nextClipAssets.values()], assemblies: [...nextTemplates.values()], paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
     if (cleared) clearEpoch++;
     if (!validationTracks && !cleared && maps !== previousMaps) {
       if (!change) change = mapChange();
@@ -560,6 +569,8 @@ export function createSceneState(limits, {
       else change = { type: 'scene.transaction', changes: [change, mapChange()] };
     }
     materials = nextMaterials;
+    templates = nextTemplates;
+    clipAssets = nextClipAssets;
     locomotion = nextLocomotion;
     terrain = nextTerrain;
     if ('terrainAsset' in settings) {
@@ -853,7 +864,9 @@ export function createSceneState(limits, {
       else if (action.type.startsWith('motion.')) {
         if (!definitions.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
       }
-      else if (action.type.startsWith('animation.')) {
+      else if (action.type === 'animation.crossfade' || action.type === 'animation.setLayer') {
+        animationLayerSelection(action, availableTracks);
+      } else if (action.type.startsWith('animation.')) {
         const track = availableTracks.get(action.target);
         if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
         if (action.type === 'animation.seek' &&
@@ -1057,6 +1070,7 @@ export function createSceneState(limits, {
         for (const action of resolved) {
           if (action.type === 'flow.if') validateActions([action], undefined, tracks, behaviors, objects);
           else {
+            if (action.type === 'animation.crossfade' || action.type === 'animation.setLayer') animationLayerSelection(action, tracks);
             validateRandomAction(action);
             if (action.type === 'player.attach') checkSeat(action, objects, tracks, behaviors);
             validatePlayerAction(action, paths);
@@ -1091,6 +1105,8 @@ export function createSceneState(limits, {
       return { inverse: invertFrame(matrix), rotation: orthogonalTransform(matrix).rotation };
     },
     getTracks: () => tracks,
+    getAssets: () => clipAssets,
+    commitAssets: (next, signal) => commit(objects, nextId, null, signal, { clipAssets: next }),
     getPaths: () => paths,
     commitPaths(next, signal) {
       for (const { definition } of behaviors.trigger.values()) {
@@ -1494,8 +1510,8 @@ export function createSceneState(limits, {
         ...(inputs.some(i => i.thumbstick) ? { thumbsticks: inputs.filter(i => i.thumbstick).map(i => i.thumbstick) } : {}),
         tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
       })),
-      animations: [...tracks.values()].map(({ id, targetId, property, pathId }) => ({
-        id, targetId, property, ...(pathId ? { pathId } : {}),
+      animations: [...tracks.values()].map(({ id, targetId, property, pathId, syncId }) => ({
+        id, targetId, property, ...(pathId ? { pathId } : {}), ...(syncId ? { syncId } : {}),
       })),
     };
   });
@@ -1652,15 +1668,44 @@ export function createSceneState(limits, {
     return plan.result;
   });
 
+  registerAssemblies({ operations: assemblies, registry, mutate, getTemplates: () => templates, transaction,
+    commit: (next, signal) => commit(objects, nextId, null, signal, { templates: next }),
+    async validate(template, signal) {
+      const { nodes, clips } = assemblyValidation(template);
+      const scratch = createSceneState(limits, {
+        initial: { objects: [], nextId: 0 }, validationTracks: new Map(), async save() {}, publish() {},
+      });
+      const aliases = new Map();
+      assertValidBatch(await validateBatch(nodes, scratch.execute, signal, aliases));
+      for (const clip of clips) {
+        let clipId;
+        const execute = async (...args) => {
+          const reply = await scratch.execute(...args);
+          if (reply.success) clipId = reply.result.id;
+          return reply;
+        };
+        assertValidBatch(await validateBatch([clip], execute, signal, aliases));
+        await scratch.execute('animation.deleteClip', { id: clipId }, signal);
+        signal?.throwIfAborted();
+      }
+    },
+  });
+
+  function assertValidBatch(report) {
+    const failed = report.results.find(row => !row.success);
+    if (failed) throw new OperationError(failed.error.code,
+      `operations[${failed.index}] ${failed.operation}: ${failed.error.message}`);
+  }
+
   function current() {
-    return { navigationMaps, objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
+    return { navigationMaps, objects, nextId, collections, templates, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
   }
 
   async function transaction(operations, signal, apply) {
     const collector = collectChanges();
     let saved;
     const draft = createSceneState(limits, {
-      initial: { ...current(), materials: [...materials.values()], objects: [...objects.values()], paths: savePaths(paths), behaviors: serializeBehaviors() },
+      initial: { ...current(), clipAssets: [...clipAssets.values()], assemblies: [...templates.values()], materials: [...materials.values()], objects: [...objects.values()], paths: savePaths(paths), behaviors: serializeBehaviors() },
       validationTracks: structuredClone(tracks), sounds, terrainAsset, meshMetadata, meshBounds, textureMetadata,
       async save(data) { saved = data; },
       publish: apply ? collector.publish : () => {},
@@ -1674,9 +1719,7 @@ export function createSceneState(limits, {
     const aliases = new Map();
     const report = await validateBatch(operations, draft.execute, signal, aliases);
     if (!apply) return report;
-    const failed = report.results.find(row => !row.success);
-    if (failed) throw new OperationError(failed.error.code,
-      `operations[${failed.index}] ${failed.operation}: ${failed.error.message}`);
+    assertValidBatch(report);
     if (saved) {
       const next = draft.current();
       checkHierarchy(next.objects);
@@ -1684,11 +1727,11 @@ export function createSceneState(limits, {
       signal?.throwIfAborted();
       const previousMaps = navigationMaps;
       const cleared = changes.some(change => change.type === 'scene.clear');
-      saved.navigationMaps = cleared ? [] : await refreshMaps(navigationMaps, saved);
+      saved.navigationMaps = cleared ? [] : validationTracks ? navigationMaps : await refreshMaps(navigationMaps, saved);
       await save(saved, signal);
       if (cleared) clearEpoch++;
       else if (previousMaps !== saved.navigationMaps) changes.push(mapChange());
-      ({ objects, nextId, collections, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
+      ({ objects, nextId, collections, templates, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
       terrainSampler = undefined;
       for (const id of particlePlayback.keys()) if (!objects.has(id)) particlePlayback.delete(id);
       publish({ type: 'scene.transaction', revision, changes }, binary);

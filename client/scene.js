@@ -6,7 +6,7 @@ import { navigationOperations } from './navigation-schema.js';
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
-import { createPathEvaluator } from './path-animation.js';
+import { createPathEvaluator, easings, samplePathMotion } from './path-animation.js';
 import { resolveRide, validateAttachment } from './player-motion.js';
 import { inspectTransformOperation, sceneLoadOperation } from './api-schema.js';
 import * as THREE from 'three';
@@ -15,7 +15,8 @@ import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
 import { createPressableRuntime } from './pressable.js';
 import { createSoundRuntime } from './sound.js';
 import { createBehaviorRuntime } from './behavior.js';
-import { completedBetween, playbackAt, controlPlayback, createTransformEvaluator, synchronizedTracks } from './animation.js';
+import { animationLayerSelection, completedBetween, playbackAt, controlPlayback, createTransformEvaluator,
+  sampleClipChannel, synchronizedTracks } from './animation.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -41,7 +42,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let floorVisible = true;
   const meshes = createMeshCache();
 
-  const evaluator = createTransformEvaluator({ materialColor: true });
+  const layerBlend = new Map();
+  const evaluator = createTransformEvaluator({ materialColor: true, trackWeight });
   const animations = new Map();
   const byTarget = new Map();
   let clockOffset = 0;
@@ -159,6 +161,73 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     }
   }
 
+  function blendProgress(blend, now) {
+    if (now >= blend.end) return 1;
+    if (now <= blend.start) return 0;
+    return (now - blend.start) / (blend.end - blend.start);
+  }
+
+  function trackWeight(track, now) {
+    const blend = layerBlend.get(track.id);
+    if (!blend) return track.layer?.weight ?? 1;
+    const amount = easings['ease-in-out'](blendProgress(blend, now));
+    return blend.from + (blend.to - blend.from) * amount;
+  }
+
+  function applyAnimationLayer(action, now) {
+    const { selected, pairs } = animationLayerSelection(action, animations);
+    const affected = pairs ? [...selected, ...pairs.map(pair => pair.from)] : selected;
+    if (affected.some(track => layerBlend.get(track.id)?.end > now)) {
+      throw new OperationError('INVALID_PARAMETERS', 'A selected channel is already blending.');
+    }
+    if (pairs?.some(({ from, to }) => trackWeight(from, now) !== 1 || trackWeight(to, now) !== 0)) {
+      throw new OperationError('INVALID_PARAMETERS', 'A crossfade requires a fully weighted source and a zero-weight destination.');
+    }
+    if (action.play || pairs) {
+      const track = animations.get(action.target);
+      const restart = action.play || (action.restart ?? !synchronizedTracks([track], animations).some(row => row.path || row.drive));
+      const start = restart ? controlPlayback(track, 'seek', now, 0) : track;
+      setPlayback(track, controlPlayback(start, restart ? 'play' : 'resume', now).playback);
+    }
+    const end = now + (action.duration ?? 0) * 1000;
+    if (pairs) {
+      for (const { from, to } of pairs) {
+        const above = (to.layer?.order ?? 0) > (from.layer?.order ?? 0);
+        layerBlend.set(to.id, { from: 0, to: 1, start: now, end: above ? end : now });
+        layerBlend.set(from.id, { from: 1, to: 0, start: above ? end : now, end });
+      }
+    } else {
+      for (const track of selected) {
+        layerBlend.set(track.id, { from: trackWeight(track, now), to: action.weight, start: now, end });
+      }
+    }
+  }
+
+  function inspectClip({ id }) {
+    const first = animations.get(id) ?? [...animations.values()].find(track => track.syncId === id);
+    if (!first?.syncId || first.pathId) throw new OperationError('ANIMATION_NOT_FOUND', 'The clip is unavailable in the viewer.');
+    const now = animationTime || performance.now() + clockOffset;
+    const tracks = synchronizedTracks([first], animations);
+    const playback = playbackAt(first, now);
+    const root = tracks.find(track => track.path);
+    const profile = root ?? tracks.find(track => track.drive)?.drive;
+    const route = {};
+    if (profile) samplePathMotion(profile, playback, route);
+    const routeSamples = new WeakMap();
+    return {
+      source: 'runtime', id: first.syncId, sampledAt: performance.timeOrigin + sampleTime,
+      time: playback.time, status: playback.status,
+      ...(profile ? { route: { segment: route.index, distance: route.distance, stationary: route.stationary } } : {}),
+      channels: tracks.filter(track => track.keyframes).map(track => {
+        const channel = sampleClipChannel(track, playbackAt(track, now), routeSamples, {});
+        const blend = layerBlend.get(track.id);
+        return { id: track.id, targetId: track.targetId, property: track.property, time: channel.time,
+          weight: trackWeight(track, now), ...(channel.routed ? { phase: channel.phase, stopWeight: channel.stopWeight } : {}),
+          ...(blend && blend.end > now ? { blend: { from: blend.from, to: blend.to, progress: blendProgress(blend, now) } } : {}) };
+      }),
+    };
+  }
+
   // Only undo our own pause. A subsequent explicit pause, edit or seek supersedes it.
   function syncSuspension(now, previous = now) {
     const id = interruption && driveId();
@@ -261,6 +330,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       return;
     }
     const [kind, operation] = type.split('.');
+    if (type === 'animation.setLayer' || type === 'animation.crossfade') {
+      applyAnimationLayer(action, batchTime + clockOffset);
+      evaluated.clear();
+      return;
+    }
     if (kind === 'animation') {
       if (controls.owns(target)) throw new OperationError('INVALID_PARAMETERS', 'Seek the owning control instead.');
       const track = animations.get(target);
@@ -467,6 +541,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         worldPaths.add(track.targetId);
       }
     }
+    for (const tracks of byTarget.values()) tracks.sort((a, b) => (a.layer?.order ?? 0) - (b.layer?.order ?? 0));
     for (const id of oldTargets) {
       if (byTarget.has(id)) continue;
       const entry = managed.get(id);
@@ -475,21 +550,26 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function forgetAnimation(id) {
+    layerBlend.delete(id);
     animations.delete(id);
     authoredPlayback.delete(id);
     runtimePlayback.delete(id);
   }
 
   function hydrateAnimations(rows, paths) {
-    if (!paths) return rows;
+    const drives = new Map();
     const geometry = new Map();
     const motion = new Map();
     for (const track of animations.values()) {
       if (track.pathId) geometry.set(track.pathId, track.path);
-      if (track.syncId) motion.set(track.syncId, track.motion);
+      if (track.pathId && track.syncId) motion.set(track.syncId, track.motion);
     }
     return rows.map(track => {
-      if (!track.pathId) return track;
+      if (track.drive) {
+        if (!drives.has(track.syncId)) drives.set(track.syncId, track.drive);
+        return { ...track, drive: drives.get(track.syncId) };
+      }
+      if (!track.pathId || !paths) return track;
       const path = geometry.get(track.pathId) ?? ridePaths.get(track.pathId)?.path ?? paths[track.pathId];
       geometry.set(track.pathId, path);
       const profile = motion.get(track.syncId) ?? track.motion;
@@ -885,6 +965,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           visibility.clear();
           emission.clear();
           runtimePlayback.clear();
+          layerBlend.clear();
           authoredPlayback.clear();
           authoredParticlePlayback.clear();
           animations.clear();
@@ -897,6 +978,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           animations.set(track.id, runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
         }
         for (const id of runtimePlayback.keys()) if (!animations.has(id)) runtimePlayback.delete(id);
+        for (const id of layerBlend.keys()) if (!animations.has(id)) layerBlend.delete(id);
         for (const id of authoredPlayback.keys()) if (!animations.has(id)) authoredPlayback.delete(id);
         indexAnimations();
         const ids = new Set(message.objects.map(({ id }) => id));
@@ -1057,6 +1139,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         visibility.clear();
         emission.clear();
         runtimePlayback.clear();
+        layerBlend.clear();
         authoredPlayback.clear();
         authoredParticlePlayback.clear();
         for (const id of managed.keys()) remove(id);
@@ -1123,6 +1206,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       controls.register(registry);
       behavior.register(registry);
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
+      registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectClip);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));
     },
     controllerEvents: events => behavior.evaluate(events, false),

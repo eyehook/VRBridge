@@ -15,6 +15,9 @@ const tagged = (key, value, fields = {}, optional = []) =>
   object({ [key]: { enum: [value] }, ...fields }, [key, ...Object.keys(fields).filter(field => !optional.includes(field))]);
 const choices = (...schemas) => ({ oneOf: schemas });
 const list = (items, maxItems = 256) => ({ type: 'array', items, maxItems });
+const layerWeight = { type: 'number', minimum: 0, maximum: 1 };
+const layerDuration = { type: 'number', minimum: 0, maximum: 86400 };
+const layerTargets = { type: 'array', minItems: 1, maxItems: 128, items: id };
 const timerScope = { enum: ['saved', 'temporary'] };
 const timerSchedule = {
   delay: { type: 'number', minimum: 0, maximum: 86400 },
@@ -117,6 +120,12 @@ const commonActions = [
     description: 'End an active ride at the current position.' },
   ...['animation.play', 'animation.pause', 'animation.resume', 'particles.play', 'particles.pause',
     'particles.resume', 'particles.reset'].map(type => tagged('type', type, { target: id })),
+  tagged('type', 'animation.setLayer', {
+    target: id, weight: layerWeight, duration: layerDuration, targets: layerTargets, play: boolean,
+  }, ['duration', 'targets', 'play']),
+  tagged('type', 'animation.crossfade', {
+    target: id, from: id, duration: layerDuration, targets: layerTargets, restart: boolean,
+  }, ['targets', 'restart']),
   tagged('type', 'animation.seek', { target: id, time: randomNumber(time) }),
   tagged('type', 'timer.create', { target: id, scope: { enum: ['temporary'] }, delay: randomNumber(timerSchedule.delay), interval: randomNumber(timerSchedule.interval) }, ['interval', 'scope']),
   tagged('type', 'timer.start', { target: id, scope: timerScope }, ['scope']),
@@ -272,6 +281,16 @@ const triggerStatus = object({
   lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
 }, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
 export const behaviorLiveOperations = {
+  inspectAnimation: operation('animation.inspectClip', 'Inspect viewer playback, route segment and current joint layer weights.',
+    object({ id }, ['id']), object({
+      source: { enum: ['runtime'] }, id, sampledAt: time, time, status: { enum: ['playing', 'paused', 'completed'] },
+      route: object({ segment: count, distance: time, stationary: boolean }, ['segment', 'distance', 'stationary']),
+      channels: list(object({
+        id, targetId: id, property: id, time, weight: layerWeight, phase: time, stopWeight: layerWeight,
+        blend: object({ from: layerWeight, to: layerWeight, progress: layerWeight }, ['from', 'to', 'progress']),
+      }, ['id', 'targetId', 'property', 'time', 'weight'])),
+    }, ['source', 'id', 'sampledAt', 'time', 'status', 'channels'])),
+
   inspectNavigation: navigationInspect,
   inspectSound: operation('sound.inspect', 'Inspect viewer audio readiness, preloaded assets, active voices and the last audio error.',
     object(), object({

@@ -324,25 +324,39 @@ function compileOrientation(path, orientation, definition) {
     roll: compileRoll(orientation?.roll, mode, path.closed, definition.length) };
 }
 
+// Shared by the path transform and distance-driven clip channels.
+export function samplePathMotion(track, state, result) {
+  const path = compilePath(track);
+  const { segments } = path;
+  const { time } = state;
+  const index = time >= segments.at(-1).time ? segments.length - 1 : interval(segments, time, 'time');
+  const segment = segments[index];
+  const elapsed = Math.min(time - segment.time, segment.duration);
+  const stationary = segment.from === segment.to;
+  let { direction } = state;
+  // Keep the incoming heading throughout a ping-pong endpoint hold.
+  if (stationary && track.loop === 'ping-pong') {
+    if (segment.time >= path.reverseStart) direction = 1;
+    if (segment.time < path.reverseEnd && path.reverseEnd < path.duration) direction = -1;
+  }
+  const distance = elapsed === segment.duration ? segment.to
+    : segment.easing ? segment.from + (segment.to - segment.from) * segment.easing(elapsed / segment.duration)
+      : Math.max(segment.from, Math.min(segment.to, segment.from + elapsed * (segment.speed + segment.acceleration * elapsed / 2)));
+  result.index = index;
+  result.elapsed = elapsed;
+  result.stationary = stationary;
+  result.direction = direction;
+  result.distance = distance;
+  result.segment = segment;
+  return path;
+}
+
 export function createPathEvaluator() {
   const evaluate = createFrameEvaluator();
+  const sample = {};
   return (track, state, position, rotation, parentWorld, details) => {
-    const path = compilePath(track);
-    const { segments } = path;
-    const { time } = state;
-    let { direction } = state;
-    const last = segments.at(-1);
-    const segment = time >= last.time ? last : segments[interval(segments, time, 'time')];
-    const elapsed = Math.min(time - segment.time, segment.duration);
-    const stationary = segment.from === segment.to;
-    // A ping-pong endpoint hold straddles the turn. Keep the incoming heading throughout.
-    if (stationary && track.loop === 'ping-pong') {
-      if (segment.time >= path.reverseStart) direction = 1;
-      if (segment.time < path.reverseEnd && path.reverseEnd < path.duration) direction = -1;
-    }
-    const leadDistance = elapsed === segment.duration ? segment.to
-      : segment.easing ? segment.from + (segment.to - segment.from) * segment.easing(elapsed / segment.duration)
-        : Math.max(segment.from, Math.min(segment.to, segment.from + elapsed * (segment.speed + segment.acceleration * elapsed / 2)));
+    const path = samplePathMotion(track, state, sample);
+    const { direction, stationary, segment, elapsed, distance: leadDistance } = sample;
     const distance = track.distanceOffset
       ? boundDistance(track.path, path.length, leadDistance + track.distanceOffset) : leadDistance;
     evaluate(path, track.space, distance, direction, stationary, position, rotation, parentWorld);

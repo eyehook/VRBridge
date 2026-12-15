@@ -29,17 +29,17 @@ export const applyBatchOperation = {
 };
 
 const idCreators = new Set([
-  'scene.clone', 'material.create', 'scene.create', 'group.create', 'instances.create',
-  'path.create', 'animation.create', 'volume.create', 'trigger.create', 'pressable.create', 'control.create',
+  'scene.clone', 'assembly.create', 'assembly.instantiate', 'clip.create', 'clip.bind', 'material.create', 'scene.create', 'group.create', 'instances.create',
+  'path.create', 'animation.create', 'animation.clip', 'volume.create', 'trigger.create', 'pressable.create', 'control.create',
   'motion.create', 'timer.create', 'navigation.create',
 ]);
 const authoringOperations = new Set([
-  ...idCreators, 'navigation.replace', 'navigation.delete',
+  ...idCreators, 'clip.delete', 'assembly.delete', 'navigation.replace', 'navigation.delete',
   'material.update', 'material.delete', 'scene.update', 'scene.delete', 'scene.clear', 'scene.setLocomotion',
   'environment.update', 'environment.reset',
   'group.ungroup', 'parent.set',
   'instances.add', 'instances.update', 'instances.remove', 'instances.replace',
-  'path.delete', 'animation.follow', 'animation.update', 'animation.delete',
+  'path.delete', 'animation.deleteClip', 'animation.setClipRoute', 'animation.follow', 'animation.update', 'animation.delete',
   'volume.replace', 'volume.delete', 'trigger.replace', 'trigger.delete', 'pressable.replace', 'pressable.delete', 'control.replace', 'control.delete',
   'motion.replace', 'motion.delete', 'timer.replace', 'timer.delete', 'state.create', 'state.update', 'state.delete',
 ]);

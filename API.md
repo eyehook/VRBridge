@@ -150,7 +150,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover scene edits (including cloning), material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover scene edits (including cloning), assembly templates and instantiation, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
@@ -664,6 +664,7 @@ Use the returned volume ID in a spatial trigger.
 | Action types | Target and additional fields |
 | --- | --- |
 | `animation.play`, `animation.pause`, `animation.resume`, `animation.seek` | Animation ID. Seek takes `time` in seconds. |
+| `animation.setLayer`, `animation.crossfade` | Blend [transform clip layers](#layers-and-crossfades), optionally masking the affected joints. |
 | `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
 | [`sound.play`, `sound.stop`](#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
 | [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count` and a [position expression](#shared-position-expressions). |
@@ -1469,6 +1470,122 @@ Set `pivot` on creation or through `scene.update`. A pivot edit without a suppli
 Playback operations select a track with `id`, an object’s tracks with `targetId`, a follower set with `syncId`, or all tracks with `all: true`. Selecting any synchronized follower also selects its entire set. The result contains every affected track. To reset a track and hold it at its starting pose, pause it and seek to zero. Deleting an object or clearing the scene removes its tracks.
 
 The server saves track definitions automatically. When the bridge loads a saved scene, `repeat` and `ping-pong` tracks start playing from time zero and `once` tracks load paused at zero. A viewer reconnect to a running bridge receives the live timing anchors and picks up playback in progress. The browser evaluates transforms locally and receives scene messages only when definitions or playback controls change.
+
+### Shared transform clips
+
+Use `animation.clip` to create several position, rotation, scale, or color channels with one clock. Supply `times` once and one value per time in each channel's `values` array. Times are strictly increasing seconds starting at zero. A channel takes the same `targetId`, `property`, optional `axis`, and optional `space` as a keyframe track. Signed axis values are radians. Clip-level `easing` applies to every channel. A clip takes 2–256 times and 1–256 channels, subject to target property conflicts and the request byte limit.
+
+```json
+{
+  "operation": "animation.clip",
+  "params": {
+    "name": "Look and wave",
+    "times": [0, 1, 2, 3],
+    "easing": "ease-in-out",
+    "channels": [
+      {"targetId": "Neck", "property": "rotation", "axis": [0, 1, 0], "values": [0, 0.45, -0.45, 0]},
+      {"targetId": "Shoulder", "property": "rotation", "axis": [0, 0, 1], "values": [0, 1.4, 1.4, 0]}
+    ]
+  }
+}
+```
+
+The response includes the clip ID (also returned as `syncId`) and its tracks. A newly created clip is paused at zero. `loop` defaults to `repeat`. On bridge startup, repeating and ping-pong clips play from zero and once clips load paused. Use the clip's `syncId` with `animation.play`, `animation.pause`, `animation.resume`, or `animation.seek`. Selecting a member track also controls the whole clip, including from viewer actions. `animation.listClips` reports clip membership, duration, optional route channel, and playback without expanding keyframes. Inspect one channel with `animation.get`. Use `animation.deleteClip` to remove all channels atomically.
+
+#### Reuse clips on existing groups
+
+Save a clip asset with `clip.create`, passing a unique `name` and a `clip` object in the same form as `animation.clip`. In the asset, each `targetId` is a symbolic key such as `head` or `rightShoulder`. Use `clip.list` to read required keys and `clip.get` to inspect the full definition.
+
+```json
+{
+  "operation": "clip.bind",
+  "params": {
+    "id": "<clip asset ID>",
+    "group": "Rig A",
+    "bindings": [
+      {"key": "head", "targetId": "Rig A / neck"},
+      {"key": "rightShoulder", "targetId": "Rig A / right shoulder"}
+    ]
+  }
+}
+```
+
+Pass one binding for each required key. Targets must be the group or descendants of that group. The returned clip ID has an independent playhead and the bound channels have their own IDs. Multiple groups can bind the same asset. A binding saves the instantiated channels and records the source asset ID. Deleting the asset with `clip.delete` leaves earlier bindings playable. A routed asset can accept a world `route` override with `path`, `motion`, and optional `orientation`.
+
+#### Layers and crossfades
+
+Add `layer:{"order":1,"weight":0}` to a transform clip or pass it as a `clip.bind` override. Ordinary tracks have order 0 and weight 1. For a given entity and property, higher orders sample on top of lower orders. Weight 0 reveals the lower pose and weight 1 replaces it. A weighted channel blends toward its pose relative to the authored transform. Different layers may animate the same property, with one channel per property at each order. Layering applies to keyframe properties. Keep root path and translation tracks outside layers.
+
+Use these viewer actions, either in a saved trigger or in `action.execute`. Here `target` and `from` are **member track IDs** from their respective clips, and the optional `targets` mask contains entity IDs. With no mask, all transform channels in the destination clip are selected. Durations are wall-clock seconds.
+
+- `animation.setLayer` takes `target`, `weight`, optional `duration`, optional `targets`, and optional `play:true` to restart the target clip from zero. A gesture can fade up on upper-body joints while lower-body gait keeps running. To fade it out, use another action with weight zero. A finite clip can fire that action on its completion event.
+- `animation.crossfade` takes `from`, `target`, `duration`, and optional `targets`. It blends matched channels, ending with source weight zero and destination weight one. By default it restarts an ordinary destination clip and continues a routed destination from its current playhead. Set `restart` to override that choice. Matched source channels must begin at full weight and destination channels must begin at zero weight on a different order. Affected channels cannot be retargeted during an active fade. Unselected channels and both clips' clocks remain independent of the weight mask.
+
+```json
+{
+  "operation": "action.execute",
+  "params": {
+    "actions": [
+      {"type": "animation.crossfade", "from": "<idle track ID>", "target": "<wave track ID>",
+       "duration": 0.25, "targets": ["<shoulder entity ID>", "<elbow entity ID>"]}
+    ]
+  }
+}
+```
+
+Layer order and startup weight are saved. Live weight changes and playback are viewer-local. Saved triggers can perform fades after disconnect. A fresh load reconstructs the authored weights and clocks.
+
+#### Route phases and dwells
+
+A clip may include `route: {targetId, path, motion, orientation?}` to move its root along a world route. The route determines the clock duration. Routed clips support `repeat` and `once`. Channels without `phases` follow elapsed time directly and need the shared time grid to end at the route duration.
+
+For retimable channels, supply one phase per compiled motion segment. Each phase maps a segment to a range `from` and `to` in the shared keyframes. Both may be equal to hold a pose, or descend to play a range in reverse. With a distance-time profile, there is one segment for each pair of adjacent motion keys. With constant speed there is one segment. With spatial speed, each moving interval and each positive-duration dwell produces a segment.
+
+- `mode:"distance"` follows progress along a moving segment, including changes in travel speed. Use `cycles` to repeat a gait range an integer number of times across that segment. Match the poses at the two ends of a repeating range.
+- `mode:"time"` follows elapsed time within the segment. Use it for a timed gesture or a turn during a dwell. For explicit turns, set route orientation to `independent` and include a rotation channel for the root. For travel heading derived from the path, use `upright` and leave the root rotation unbound.
+
+For fixed stride length, use `metersPerCycle` in a distance phase in place of `cycles`. Travel distance sets phase directly, so changing route length changes the resulting step count. The last partial cycle can be handled in two ways.
+
+- `stop:{"mode":"finish"}` fits the final partial cycle into the distance left in that segment. Earlier complete cycles retain the requested stride length.
+- `stop:{"mode":"blend","distance":0.3,"pose":2}` blends from the current gait toward the pose sampled at clip time 2 over the last 0.3 m. Use the same pose at the start of the following dwell for a continuous transition.
+
+For example, a distance-time profile with an approach followed by a dwell can use the first second of a clip for the gait and seconds 1–3 for a gesture. A channel on that clip can set `phases:[{"mode":"distance","from":0,"to":1,"cycles":3},{"mode":"time","from":1,"to":3}]`. The gesture stretches or compresses to fit the dwell. Match poses where phase ranges meet to avoid a jump.
+
+Set `animation.setClipRoute` with the clip ID, replacement `motion`, and optional `path` or `orientation`. It resets the clock to zero and preserves whether it was playing. Phase counts and dwell compatibility must remain valid. A duration change requires phases on every channel. To change the phase layout, create a replacement clip. Route phase evaluation and interpolation run in the viewer from saved data.
+
+#### Inspect evaluated playback
+
+Call `animation.inspectClip` with the clip ID or a member track ID. The result is sampled in the viewer and reports playback status, time, the active route segment and distance, and whether the route is dwelling. Each transform channel reports sampled keyframe time and current weight. Route-driven channels include cycle phase and stop blend weight. Active layer fades include their endpoints and progress. The operation requires a connected viewer. Use `animation.listClips` for the saved clip membership and the server's playback clock.
+
+### Assembly templates
+
+Use `assembly.create` to save a hierarchy with template-local node keys. Start with one root group. Each remaining node names an earlier group with `parent` and uses local coordinates. Nodes support groups and built-in primitives with inline untextured materials. Optional `clips` presets use the shared clip schema with node keys in `targetId`. The server validates nodes and presets before saving the template.
+
+```json
+{
+  "operation": "assembly.create",
+  "params": {
+    "name": "Hinged arm",
+    "nodes": [
+      {"key": "root", "type": "group"},
+      {"key": "hinge", "type": "group", "parent": "root", "position": [0, 1.3, 0]},
+      {"key": "bar", "type": "box", "parent": "hinge", "position": [0, -0.2, 0],
+       "geometry": {"width": 0.1, "height": 0.4, "depth": 0.1}}
+    ],
+    "clips": [
+      {"key": "swing", "clip": {"times": [0, 1, 2], "channels": [
+        {"targetId": "hinge", "property": "rotation", "axis": [0, 0, 1], "values": [0, 1, 0]}
+      ]}}
+    ]
+  }
+}
+```
+
+Pass its ID to `assembly.instantiate` with a unique root `label`. Optional `position`, `rotation`, and uniform `scale` override the root transform. Optional `paint` entries each name a primitive `key` and a partial `material` to override. Select one preset with `clip`. The result contains the created root ID, a `nodes` map from template keys to created IDs, and the optional `clipId`.
+
+Preset routes use world coordinates. To reuse a routed preset elsewhere, supply a `route` override with the new `path` and `motion`, and optionally `orientation`. The route still binds to the same template node. Instantiation is atomic and creates independently editable scene objects and tracks. Editing or deleting a created instance does not change the template or other instances.
+
+`assembly.list` summarizes the saved template library and its preset keys. Use `assembly.get` for nodes and presets. `assembly.delete` removes the template while leaving created instances intact. `scene.clear` removes the template library. Template creation and instantiation accept batch aliases for their returned IDs. The [articulated humanoid example](examples/articulated-humanoid/scene-data/scene.json) uses one template and three reusable clip assets bound to independent instances.
 
 ### Direction and speed
 

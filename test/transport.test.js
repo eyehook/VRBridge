@@ -347,11 +347,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'api.capacity', 'diagnostics.status', 'material.create', 'material.update', 'material.get', 'material.list', 'material.delete', 'scene.dependencies', 'scene.clone',
+    'api.describe', 'api.capacity', 'diagnostics.status', 'assembly.create', 'assembly.get', 'assembly.list', 'assembly.delete', 'assembly.instantiate',
+    'material.create', 'material.update', 'material.get', 'material.list', 'material.delete', 'scene.dependencies', 'scene.clone',
     'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup',
     'instances.create', 'instances.replace', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'environment.get', 'environment.update', 'environment.reset', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
     'terrain.getHeight',
+    'clip.create', 'clip.get', 'clip.list', 'clip.delete', 'clip.bind',
+    'animation.clip', 'animation.listClips', 'animation.setClipRoute', 'animation.deleteClip',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
@@ -366,7 +369,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
-    'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
+    'animation.inspectClip', 'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',

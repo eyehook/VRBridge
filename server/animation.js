@@ -6,6 +6,7 @@ import { compilePath, pathLength, samplePath } from '../client/path-animation.js
 import { controlPlayback, playbackAt, synchronizedTracks } from '../client/animation.js';
 import { invalid, object, OperationError } from '../client/operations.js';
 
+export const maxAnimationTracks = 4096;
 const id = { type: 'string', maxLength: 64 };
 const reference = { type: 'string', minLength: 1, maxLength: 120 };
 const name = { type: 'string', maxLength: 120 };
@@ -28,9 +29,22 @@ const orientation = object({ mode: { enum: ['independent', 'tangent', 'upright']
 const distance = { type: 'number', minimum: 0 };
 const common = { id, targetId: id, ...options, duration: time };
 const required = ['id', 'targetId', 'property', 'easing', 'loop', 'speed', 'duration'];
-const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame) };
+const drive = object({ path, motion, easing }, ['path', 'motion', 'easing']);
+const positive = { type: 'number', exclusiveMinimum: 0, maximum: 1e6 };
+const stop = { oneOf: [
+  object({ mode: { enum: ['finish'] } }, ['mode']),
+  object({ mode: { enum: ['blend'] }, distance: positive, pose: time }, ['mode', 'distance', 'pose']),
+] };
+const phase = object({ metersPerCycle: positive, stop, mode: { enum: ['time', 'distance'] }, from: time, to: time,
+  cycles: { type: 'integer', minimum: 1, maximum: 1024 } }, ['mode', 'from', 'to']);
+const phases = { type: 'array', minItems: 1, maxItems: 512, items: phase };
+const layer = object({ order: { type: 'integer', minimum: 1, maximum: 32 },
+  weight: { type: 'number', minimum: 0, maximum: 1 } }, ['order', 'weight']);
+const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame), syncId: id,
+  drive, phases, layer, assetId: id };
+
 const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance,
-  pathId: id, syncId: id, distanceOffset: angle };
+  pathId: id, syncId: id, distanceOffset: angle, clip: { enum: [true] }, assetId: id };
 const translation = object({ direction: vector, speed: { type: 'number', minimum: 0.001, maximum: 1000 } },
   ['direction', 'speed']);
 const translationOptions = { translation, duration: { oneOf: [{ ...time, exclusiveMinimum: 0 }, { type: 'null' }] } };
@@ -61,7 +75,43 @@ const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference 
   object({ all: { enum: [true] } }, ['all']), object({ syncId: id }, ['syncId'])] };
 const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
+const clipChannel = object({ targetId: reference, property, axis: vector, space, name,
+  values: keyframes(frame.properties.value), phases }, ['targetId', 'property', 'values']);
+const clipRoute = object({ targetId: reference, path, motion, orientation }, ['targetId', 'path', 'motion']);
+export const clipParameters = object({ ...options, layer, times: keyframes(time),
+  channels: { type: 'array', minItems: 1, maxItems: 256, items: clipChannel }, route: clipRoute }, ['times', 'channels']);
+const bindingKey = { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$' };
+const assetName = { ...name, minLength: 1 };
+const assetInput = object({ name: assetName, clip: clipParameters }, ['name', 'clip']);
+const clipAsset = object({ id, ...assetInput.properties }, ['id', ...assetInput.required]);
+const assetSummary = object({ id, name: assetName, keys: { type: 'array', items: bindingKey },
+  routed: { type: 'boolean' } }, ['id', 'name', 'keys', 'routed']);
+const routeOverride = object({ path, motion, orientation }, ['path', 'motion']);
 const definitions = {
+  assetCreate: { name: 'clip.create', description: 'Save reusable clip data with symbolic target keys.',
+    parameters: assetInput, response: clipAsset },
+  assetGet: { name: 'clip.get', description: 'Read a reusable clip asset.', parameters: object({ id }, ['id']), response: clipAsset },
+  assetList: { name: 'clip.list', description: 'List clip assets and the target keys they require.', parameters: object(),
+    response: { type: 'array', items: assetSummary } },
+  assetDelete: { name: 'clip.delete', description: 'Delete a clip asset without removing previously bound clips.',
+    parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
+  assetBind: { name: 'clip.bind', description: 'Bind a reusable clip to named targets in an existing group.',
+    parameters: object({ id, group: reference, name, layer, route: routeOverride,
+      bindings: { type: 'array', minItems: 1, maxItems: 128,
+        items: object({ key: bindingKey, targetId: reference }, ['key', 'targetId']) } }, ['id', 'group', 'bindings']),
+    response: object({ id, syncId: id, tracks: list }, ['id', 'syncId', 'tracks']) },
+
+  clip: { name: 'animation.clip', description: 'Create synchronized transform channels on a shared time grid, optionally driven by route phases.',
+    parameters: clipParameters,
+    response: object({ id, syncId: id, tracks: list }, ['id', 'syncId', 'tracks']) },
+  clipList: { name: 'animation.listClips', description: 'List saved clips and the playback of their shared clocks.',
+    parameters: object({}), response: { type: 'array', items: object({ id, name, duration: time, playback: playbackSchema,
+      route: id, assetId: id, tracks: { type: 'array', items: id } }, ['id', 'duration', 'playback', 'tracks']) } },
+  clipRoute: { name: 'animation.setClipRoute', description: 'Replace the route profile of a clip and reset its shared clock to zero.',
+    parameters: object({ id, path, motion, orientation }, ['id', 'motion']), response: object({ id, tracks: list }, ['id', 'tracks']) },
+  clipDelete: { name: 'animation.deleteClip', description: 'Delete all channels in a synchronized clip atomically.',
+    parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
+
   create: { name: 'animation.create',
     description: 'Create a paused animation track. Position takes relative keyframes, a path with a motion profile, or a world translation with optional duration. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets. Color takes absolute #RRGGBB values for targets with a mesh material.',
     parameters: { oneOf: [
@@ -120,7 +170,7 @@ function reject(message) {
 function validateFrames(track, target) {
   const { property, axis, keyframes: frames } = track;
   if (axis && (property !== 'rotation' || Math.abs(Math.hypot(...axis) - 1) > 0.001)) reject('Axis must be a unit rotation axis.');
-  if (frames[0].time !== 0 || frames.at(-1).time !== track.duration ||
+  if (frames[0].time !== 0 || (!track.drive && frames.at(-1).time !== track.duration) ||
       frames.some((frame, index) => index && frame.time <= frames[index - 1].time)) {
     reject('Keyframe times must start at zero and strictly increase.');
   }
@@ -143,6 +193,25 @@ function validateFrames(track, target) {
     } else if (property === 'scale' && value.some(component => component <= 0 || component > 1000)) {
       reject('Scale factors must be positive and at most 1000.');
     }
+  }
+}
+
+function validatePhases(track) {
+  if (Boolean(track.drive) !== Boolean(track.phases)) reject('Route phases require a route and a phase for each motion segment.');
+  if (!track.drive) return;
+  let profile;
+  try { profile = compilePath(track.drive); } catch (error) { reject(error.message); }
+  const { duration, segments } = profile;
+  const end = track.keyframes.at(-1).time;
+  if (track.loop === 'ping-pong' || duration !== track.duration || segments.length !== track.phases.length ||
+      track.phases.some(({ mode, from, to, cycles, metersPerCycle, stop }, index) => {
+        const span = segments[index].to - segments[index].from;
+        return from > end || to > end || (mode === 'distance' && !span) ||
+          (metersPerCycle !== undefined && (mode !== 'distance' || cycles !== undefined || span / metersPerCycle > 1e6)) ||
+          (stop !== undefined && metersPerCycle === undefined) ||
+          (stop?.mode === 'blend' && (stop.distance > span || stop.pose > end));
+      })) {
+    reject('Supply one valid phase per route motion segment, using time for dwells and values within the clip time grid.');
   }
 }
 
@@ -171,7 +240,12 @@ function propertiesOf(track) {
 
 function checkConflicts(track, others) {
   const properties = propertiesOf(track);
-  if (others.some(other => other.id !== track.id && propertiesOf(other).some(value => properties.includes(value)))) {
+  if (others.some(other => {
+    if (other.id === track.id || !propertiesOf(other).some(value => properties.includes(value))) return false;
+    const orderedLayers = !track.path && !other.path && !track.translation && !other.translation &&
+      (track.layer?.order ?? 0) !== (other.layer?.order ?? 0);
+    return !orderedLayers;
+  })) {
     reject('The target already has a track controlling one of these properties.');
   }
 }
@@ -198,11 +272,12 @@ export function restorePaths(saved) {
 }
 
 export function restoreAnimations(saved, objects, paths = new Map()) {
-  if (!Array.isArray(saved) || saved.length > 4 * objects.length) reject('Invalid saved animations.');
+  if (!Array.isArray(saved) || saved.length > maxAnimationTracks) reject('Invalid saved animations.');
   const targets = new Map(objects.map(object => [object.id, object]));
   const tracks = new Map();
   const byTarget = new Map();
   const synchronized = new Map();
+  const drives = new Map();
   const now = performance.now();
   for (const savedDefinition of saved) {
     if (!savedDefinition || typeof savedDefinition !== 'object') reject('Invalid saved animation.');
@@ -214,20 +289,37 @@ export function restoreAnimations(saved, objects, paths = new Map()) {
     }
     if (definition.path && invalid({ ...definition, length: 0, duration: 0 }, savedTrack)) reject('Invalid saved animation.');
     const group = synchronized.get(definition.syncId);
-    if (definition.syncId !== undefined) {
-      if (!definition.pathId || definition.distanceOffset === undefined) reject('Invalid saved follower.');
-      if (group) {
-        if (group.pathId !== definition.pathId || group.loop !== definition.loop || group.speed !== definition.speed ||
-            group.easing !== definition.easing || JSON.stringify(group.motion) !== JSON.stringify(definition.motion)) {
-          reject('Saved followers must share a path and playback settings.');
-        }
-        definition = { ...definition, motion: group.motion };
+    const follower = definition.pathId !== undefined && definition.syncId !== undefined;
+    if (follower && definition.distanceOffset === undefined) reject('Invalid saved follower.');
+    if (!follower && definition.distanceOffset !== undefined) reject('Invalid saved distance offset.');
+    if ((definition.clip || definition.drive || definition.phases) && definition.syncId === undefined) {
+      reject('Invalid saved clip channel.');
+    }
+    if (definition.path && definition.syncId && !follower && !definition.clip) reject('Invalid saved clip route.');
+    if (group && (Boolean(group.pathId) !== follower || group.loop !== definition.loop || group.speed !== definition.speed ||
+        (follower && (group.pathId !== definition.pathId || group.easing !== definition.easing ||
+          JSON.stringify(group.motion) !== JSON.stringify(definition.motion))))) {
+      reject('Saved synchronized tracks must share playback settings.');
+    }
+    if (group && follower) definition = { ...definition, motion: group.motion };
+    if (definition.drive) {
+      const previous = drives.get(definition.syncId);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(definition.drive)) {
+        reject('Saved clip channels must share the same route profile.');
       }
-    } else if (definition.distanceOffset !== undefined) reject('Invalid saved distance offset.');
+      if (previous) definition = { ...definition, drive: previous };
+      else drives.set(definition.syncId, definition.drive);
+    }
+
     let track = definition.path ? withPathMetrics(definition) : definition;
-    if (invalid(track, savedTrack) || !targets.has(track.targetId) || tracks.has(track.id)) reject('Invalid saved animation.');
+    if (invalid(track, savedTrack) || !targets.has(track.targetId) || tracks.has(track.id) ||
+        (group && track.duration !== group.duration)) reject('Invalid saved animation.');
     if (track.translation) track = normalizeTranslation(track);
-    else if (!track.path) validateFrames(track, targets.get(track.targetId));
+    else if (!track.path) {
+      validateFrames(track, targets.get(track.targetId));
+      validatePhases(track);
+    }
+    if ((track.layer || track.assetId) && !track.syncId) reject('Clip metadata requires a synchronized clip.');
     const others = byTarget.get(track.targetId) ?? [];
     checkConflicts(track, others);
     const restored = group ? { ...track, playback: group.playback }
@@ -236,6 +328,12 @@ export function restoreAnimations(saved, objects, paths = new Map()) {
     others.push(restored);
     byTarget.set(track.targetId, others);
     tracks.set(track.id, restored);
+  }
+  for (const track of tracks.values()) {
+    const drive = track.clip && drives.get(track.syncId);
+    if (drive && JSON.stringify(drive) !== JSON.stringify({ path: track.path, motion: track.motion, easing: track.easing })) {
+      reject('Saved clip channels do not match the route.');
+    }
   }
   return tracks;
 }
@@ -325,7 +423,45 @@ async function compile(track, object, resolve, parentFrame, signal) {
   return result;
 }
 
-export function registerAnimationOperations({ registry, mutate, getTracks, getPaths, commitPaths, commit, publishPlayback, lookup, resolve, parentFrame, transform }) {
+const assetKeys = clip => [...new Set([...clip.channels, ...(clip.route ? [clip.route] : [])].map(row => row.targetId))];
+
+async function checkAsset(asset) {
+  const { clip } = asset;
+  const keys = assetKeys(clip);
+  if (!asset.name.trim() || keys.some(key => invalid(key, bindingKey))) reject('Use symbolic clip target keys and a nonblank name.');
+  if (clip.layer && clip.route) reject('A routed clip cannot be layered.');
+  if (clip.route && clip.loop === 'ping-pong') reject('Route clips support once and repeat playback.');
+  const duration = clip.times.at(-1);
+  const profile = clip.route && { ...clip.route, easing: clip.easing ?? 'linear' };
+  const routeDuration = profile && withPathMetrics(profile).duration;
+  const properties = new Set();
+  for (const { targetId, property, axis, space, values, phases } of clip.channels) {
+    const slot = targetId + ':' + property;
+    if (properties.has(slot) || (targetId === clip.route?.targetId &&
+        (property === 'position' || (property === 'rotation' && !['independent', undefined].includes(clip.route.orientation?.mode))))) {
+      reject('A clip asset cannot drive a target property twice.');
+    }
+    properties.add(slot);
+    if (values.length !== clip.times.length || (phases && !profile) || (!phases && profile && duration !== routeDuration)) {
+      reject('Clip asset channels need one value per time and valid route phase timing.');
+    }
+    const keyframes = clip.times.map((time, index) => ({ time, value: values[index] }));
+    await compile({ id: 'asset-check', targetId, property, ...(axis ? { axis } : {}), ...(space ? { space } : {}),
+      easing: clip.easing ?? 'linear', loop: clip.loop ?? 'repeat', speed: clip.speed ?? 1, keyframes },
+    { type: property === 'scale' && typeof values[0] === 'number' ? 'group' : 'box',
+      position: [0, 0, 0], rotation: [0, 0, 0, 1], material: {} }, undefined, () => null);
+    if (phases) validatePhases({ drive: profile, phases, keyframes, duration: routeDuration, loop: clip.loop });
+  }
+}
+
+export function restoreClipAssets(saved) {
+  if (invalid(saved, { type: 'array', maxItems: 128, items: clipAsset })) reject('Invalid saved clip assets.');
+  const assets = new Map(saved.map(asset => [asset.id, asset]));
+  if (assets.size !== saved.length || new Set(saved.map(asset => asset.name)).size !== saved.length) reject('Duplicate saved clip asset.');
+  return assets;
+}
+
+export function registerAnimationOperations({ registry, mutate, getTracks, getPaths, commitPaths, commit, publishPlayback, lookup, resolve, parentFrame, transform, getAssets, commitAssets }) {
   function findPath(id) {
     const asset = getPaths().get(id);
     if (!asset) throw new OperationError('PATH_NOT_FOUND', 'No saved path has that ID. Use path.list to find IDs.');
@@ -406,6 +542,142 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     return write(anchor(track, 0, 'paused', 0), signal);
   });
 
+  const clipRows = syncId => [...getTracks().values()].filter(track => track.syncId &&
+    !track.pathId && (syncId === undefined || track.syncId === syncId));
+  registry.registerDefinition(definitions.clipList, () => {
+    const groups = Map.groupBy(clipRows(), track => track.syncId);
+    const now = performance.now();
+    return [...groups].map(([id, tracks]) => ({
+      id, ...(tracks[0].name !== undefined ? { name: tracks[0].name } : {}), duration: tracks[0].duration, playback: inspect(tracks[0], now).playback,
+      ...(tracks[0].assetId ? { assetId: tracks[0].assetId } : {}),
+      ...(tracks.some(track => track.clip) ? { route: tracks.find(track => track.clip).id } : {}),
+      tracks: tracks.map(track => track.id),
+    }));
+  });
+  mutate(definitions.clipRoute, async ({ id, ...changes }, signal) => {
+    const selected = clipRows(id);
+    const route = selected.find(track => track.clip);
+    if (!route) throw new OperationError('ANIMATION_NOT_FOUND', 'No routed clip has that ID.');
+    const { playback: previousPlayback, ...definition } = route;
+    const replaced = await authorPath({ ...definition, ...changes }, lookup(route.targetId), false, signal);
+    const drive = { path: replaced.path, motion: replaced.motion, easing: replaced.easing };
+    const now = performance.now();
+    const status = playbackAt(route, now).status === 'playing' ? 'playing' : 'paused';
+    const updatedRoute = anchor(replaced, 0, status, now);
+    const tracks = new Map(getTracks());
+    const upsert = selected.map(track => {
+      if (track.id === route.id) return updatedRoute;
+      if (!track.drive && track.keyframes.at(-1).time !== replaced.duration) {
+        reject('Map every channel to route phases before changing the route duration.');
+      }
+      const updated = { ...track, duration: replaced.duration, playback: updatedRoute.playback,
+        ...(track.drive ? { drive } : {}) };
+      validatePhases(updated);
+      return updated;
+    });
+    for (const track of upsert) {
+      checkConflicts(track, [...tracks.values()].filter(other => other.targetId === track.targetId));
+      tracks.set(track.id, track);
+    }
+    await commit(tracks, signal, upsert);
+    return { id, tracks: upsert.map(track => inspect(track, now)) };
+  });
+  mutate(definitions.clipDelete, async ({ id }, signal) => {
+    const selected = clipRows(id);
+    if (!selected.length) throw new OperationError('ANIMATION_NOT_FOUND', 'No clip has that ID.');
+    const tracks = new Map(getTracks());
+    for (const track of selected) tracks.delete(track.id);
+    await commit(tracks, signal, [], selected.map(track => track.id));
+    return { id, deleted: true };
+  });
+
+  async function createClip({ times, channels, route, name, layer, easing = 'linear', loop = 'repeat', speed = 1 }, signal, assetId) {
+    if (times[0] !== 0 || times.some((time, index) => index && time <= times[index - 1])) {
+      reject('Clip times must start at zero and strictly increase.');
+    }
+    if (route && layer) reject('A routed clip cannot be layered. Put the route on the base clip.');
+    if (route && loop === 'ping-pong') reject('Route clips support once and repeat playback.');
+    const syncId = randomUUID();
+    const shared = { syncId, ...(layer ? { layer } : {}), ...(name !== undefined ? { name } : {}), easing, loop, speed };
+    const tracks = new Map(getTracks());
+    const upsert = [];
+    function stage(track) {
+      checkConflicts(track, [...tracks.values()].filter(other => other.targetId === track.targetId));
+      const next = upsert.length ? { ...track, playback: upsert[0].playback } : anchor(track, 0, 'paused', 0);
+      tracks.set(next.id, next);
+      upsert.push(next);
+    }
+    let routeTrack;
+    if (route) {
+      const target = lookup(route.targetId);
+      routeTrack = await authorPath({ ...shared, ...route, id: randomUUID(), targetId: target.id,
+        clip: true, ...(assetId ? { assetId } : {}), property: 'position', space: 'world' }, target, true, signal);
+      stage(routeTrack);
+    }
+    const duration = routeTrack?.duration ?? times.at(-1);
+    const routeDrive = route && { path: route.path, motion: route.motion, easing };
+    for (const { targetId, values, phases, ...channel } of channels) {
+      if (values.length !== times.length) reject('Each channel must supply one value per clip time.');
+      if (phases && !route) reject('Distance and time phases require a route.');
+      if (!phases && times.at(-1) !== duration) reject('Unmapped channels must end at the route duration.');
+      const target = lookup(targetId);
+      const frames = times.map((time, index) => ({ time, value: values[index] }));
+      const compiled = await compile({ ...shared, ...channel, targetId: target.id, id: randomUUID(), keyframes: frames },
+        target, resolve, parentFrame, signal);
+      const track = { ...compiled, ...(assetId ? { assetId } : {}),
+        ...(phases ? { duration, drive: routeDrive, phases } : {}) };
+      validatePhases(track);
+      stage(track);
+    }
+    await commit(tracks, signal, upsert);
+    return { id: syncId, syncId, tracks: upsert.map(track => inspect(track, 0)) };
+  }
+  mutate(definitions.clip, createClip);
+
+  function findAsset(id) {
+    const asset = getAssets().get(id);
+    if (!asset) throw new OperationError('ANIMATION_NOT_FOUND', 'No reusable clip has that ID. Use clip.list.');
+    return asset;
+  }
+  registry.registerDefinition(definitions.assetGet, ({ id }) => findAsset(id));
+  registry.registerDefinition(definitions.assetList, () => [...getAssets().values()].map(({ id, name, clip }) =>
+    ({ id, name, keys: assetKeys(clip), routed: Boolean(clip.route) })));
+  mutate(definitions.assetCreate, async (params, signal) => {
+    if (getAssets().size >= 128 || [...getAssets().values()].some(asset => asset.name === params.name)) {
+      reject('Use a unique clip name. A scene can save up to 128 reusable clips.');
+    }
+    await checkAsset(params);
+    const asset = { ...params, id: randomUUID() };
+    await commitAssets(new Map(getAssets()).set(asset.id, asset), signal);
+    return asset;
+  });
+  mutate(definitions.assetDelete, async ({ id }, signal) => {
+    findAsset(id);
+    const assets = new Map(getAssets());
+    assets.delete(id);
+    await commitAssets(assets, signal);
+    return { id, deleted: true };
+  });
+  mutate(definitions.assetBind, ({ id, group, bindings, route, ...options }, signal) => {
+    const { clip, name } = findAsset(id);
+    const root = lookup(group);
+    if (root.type !== 'group') reject('Bind the reusable clip to a group.');
+    const targets = new Map();
+    for (const { key, targetId } of bindings) {
+      const target = lookup(targetId);
+      let entry = target;
+      while (entry.id !== root.id && entry.parent?.kind === 'group') entry = lookup(entry.parent.id);
+      if (entry.id !== root.id || targets.has(key)) reject('Bindings must map distinct keys to targets within the group.');
+      targets.set(key, target.id);
+    }
+    const keys = assetKeys(clip);
+    if (keys.length !== targets.size || keys.some(key => !targets.has(key))) reject('Provide exactly the symbolic keys returned by clip.list.');
+    if (route && !clip.route) reject('Only routed clips accept a route override.');
+    const bind = ({ targetId, ...channel }) => ({ ...channel, targetId: targets.get(targetId) });
+    return createClip({ ...clip, name, ...options, channels: clip.channels.map(bind),
+      ...(clip.route ? { route: bind({ ...clip.route, ...route }) } : {}) }, signal, id);
+  });
+
   mutate(definitions.follow, async ({ pathId, motion, followers, easing = 'linear', speed = 1, loop = 'once' }, signal) => {
     const { path } = findPath(pathId);
     const syncId = randomUUID();
@@ -426,7 +698,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
 
   mutate(definitions.update, async ({ id, ...changes }, signal) => {
     const { playback, ...previous } = find(id);
-    if (previous.syncId) reject('Synchronized follower definitions are fixed. Create a replacement set to change them.');
+    if (previous.syncId) reject('Synchronized track definitions are fixed. Create a replacement set to change them.');
     if (previous.pathId && (changes.path || changes.space === 'parent')) reject('Saved paths use their original world geometry.');
     let track;
     if (previous.translation) {
@@ -479,7 +751,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
       const matches = params.syncId === undefined ? select(params)
         : [...getTracks().values()].filter(track => track.syncId === params.syncId);
       if (params.syncId !== undefined && !matches.length) {
-        throw new OperationError('ANIMATION_NOT_FOUND', 'No followers have that synchronization ID.');
+        throw new OperationError('ANIMATION_NOT_FOUND', 'No tracks have that synchronization ID.');
       }
       const selected = synchronizedTracks(matches, getTracks());
       if (operation === 'seek' && selected.some(track => params.time > (track.duration ?? Infinity))) {

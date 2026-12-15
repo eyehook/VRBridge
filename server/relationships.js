@@ -79,6 +79,11 @@ export function visitBehavior(kind, d, visit) {
           `${path}.suspendWithPlayer.animationId`);
       }
       if (action.pathId) visit('path', action, 'pathId', `${path}.pathId`);
+      if (action.type === 'animation.crossfade') visit('animation', action, 'from', `${path}.from`);
+      if (action.type === 'animation.crossfade' || action.type === 'animation.setLayer') {
+        action.targets?.forEach((_, index) => visit('entity', action.targets, index, `${path}.targets[${index}]`));
+      }
+
       if (isStateAction(action.type)) {
         for (const id of stateActionKeys(action)) visit('state', { id }, 'id', `${path}`);
       }

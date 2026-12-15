@@ -301,7 +301,7 @@ export function sceneOperations(limits) {
         state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
         controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean, thumbsticks: array(thumbstickAxis) }),
-        animations: array(object({ id, targetId: id, property: string, pathId: id }, ['id', 'targetId', 'property'])),
+        animations: array(object({ id, targetId: id, property: string, pathId: id, syncId: id }, ['id', 'targetId', 'property'])),
       }, ['source', 'objectCount', 'entities', 'volumes', 'pressables', 'triggers', 'state', 'timers', 'controls', 'animations'])),
     createGroup: operation('group.create', 'Create a labeled group from root entities or create an empty group. Position defaults to the center of the current world bounds or the origin.',
       object({ ...groupSpec, children: members }, ['label']), group),
