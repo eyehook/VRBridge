@@ -8,7 +8,7 @@ import { sweepSphere } from '../client/motion.js';
 import { createSceneState } from '../server/scene.js';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-7, `${a} ≠ ${b}`);
-const box = (id, dimensions = [.02, 4, 4]) => ({ anchor: { kind: 'entity', id }, dimensions });
+const box = (id, dimensions = [.02, 4, 4]) => ({ anchor: { ref: 'entity', id }, dimensions });
 async function fixture(initial = { objects: [], nextId: 0 }) {
   const scene = new Scene();
   const registry = createRegistry();
@@ -78,7 +78,7 @@ test('moving sphere reports relative velocity, matched target and ordered action
   const { run, tick, make } = await fixture();
   const target = await make(0), obstacle = await make(2);
   const { id } = await run('motion.create',{target,radius:.1});
-  const source = { type:'collision', motion:id, target:{ anchor:box(obstacle).anchor,radius:.4 } };
+  const source = { type:'collision', motion:id, targets:[{ anchor:box(obstacle).anchor,radius:.4 }] };
   const { id: trigger } = await run('trigger.create',{source,actions:[
     {type:'motion.setVelocity',target:id,velocity:{ref:'relativeVelocity'}},
     {type:'motion.scaleVelocity',target:id,factor:-.5},
@@ -100,16 +100,16 @@ test('slide removes normal velocity, stop holds, reset restores the authored pos
   const target = await make(0), wall = await make(1.11);
   const {id} = await run('motion.create',{target,radius:.1});
   const action = type => ({type:'motion.'+type,target:id});
-  await run('trigger.create',{source:{type:'collision',motion:id,target:box(wall)},actions:[action('slide')]});
-  await run('action.execute',{...action('setVelocity'),velocity:[10,1,0]});
+  await run('trigger.create',{source:{type:'collision',motion:id,targets:[box(wall)]},actions:[action('slide')]});
+  await run('action.execute',{ actions: [{...action('setVelocity'),velocity:[10,1,0]}] });
   tick(0);
   tick(.2);
-  await run('action.execute',action('stop'));
+  await run('action.execute',{ actions: [action('stop')] });
   tick(.3);
   const info = await run('motion.inspect',{id});
   near(info.offset[0],1);
   near(info.offset[1],.2);
-  await run('action.execute',action('reset'));
+  await run('action.execute',{ actions: [action('reset')] });
   assert.deepEqual((await run('motion.inspect',{id})).offset,[0,0,0]);
 });
 
@@ -134,7 +134,7 @@ test('a rotated box stops a parented mover in world meters and wins a tie by cre
   const wall = await make(1.11);
   await run('scene.update',{id:wall,rotation});
   const { id } = await run('motion.create',{target:mover.id,radius:.1,velocity:[10,0,0]});
-  const source = { type:'collision', motion:id, target:box(wall,[4,.02,4]) };
+  const source = { type:'collision', motion:id, targets:[box(wall,[4,.02,4])] };
   for (const type of ['motion.stop','motion.reflect']) {
     await run('trigger.create',{source,actions:[{type,target:id}]});
   }
@@ -154,7 +154,7 @@ test('a pass-through collision fires once across frames inside a thick box', asy
   const target = await make(0), wall = await make(1);
   const { id } = await run('motion.create',{target,radius:.2,velocity:[1,0,0]});
   await run('state.create',{key:'hits',initial:0});
-  await run('trigger.create',{source:{type:'collision',motion:id,target:box(wall,[1,1,1])},
+  await run('trigger.create',{source:{type:'collision',motion:id,targets:[box(wall,[1,1,1])]},
     actions:[{type:'state.add',key:'hits',operand:{literal:1}}]});
   tick(0);
   for (let i=0; i<100; i++) tick(.02);
@@ -189,10 +189,10 @@ test('Prism aims continuously from vertical to ±60 degrees without changing spe
   const [response] = (await run('trigger.list')).filter(t => t.definition.name === 'Return');
   await assert.rejects(run('trigger.invoke', { id: response.id }));
   for (const x of [-1, -.5, -.17, 0, .17, .5, 1]) {
-    await run('action.execute', { type: 'motion.reset', target: id });
+    await run('action.execute', { actions: [{ type: 'motion.reset', target: id }] });
     await run('control.setValue', { id: paddle.id, value: -.395 * x });
     tick(.01);
-    await run('action.execute', { type: 'motion.setVelocity', target: id, velocity: [0,-2,0] });
+    await run('action.execute', { actions: [{ type: 'motion.setVelocity', target: id, velocity: [0,-2,0] }] });
     tick(.04);
     const { last, velocity } = await run('motion.inspect', { id });
     near(last.normalizedContact[0], x);
@@ -209,7 +209,7 @@ test('mapping uses the moving box at impact, including rotation, scale and offse
   const wall = await run('scene.create', { type: 'box', position: [1.2,-2,0],
     rotation: [0,0,Math.SQRT1_2,Math.SQRT1_2], scale: [2,1,1] });
   const { id } = await run('motion.create', { target, radius: .1, velocity: [10,0,0] });
-  const source = { type: 'collision', motion: id, target: { ...box(wall.id,[2,.2,2]), offset: [.25,0,0] } };
+  const source = { type: 'collision', motion: id, targets: [{ ...box(wall.id,[2,.2,2]), offset: [.25,0,0] }] };
   const operand = { ref: 'normalizedContact', axis: 'x', range: [0,8] };
   await run('state.create', { key: 'reading', initial: 0 });
   await run('trigger.create', { source, actions: [
@@ -232,7 +232,7 @@ test('invalid mappings are rejected before saving', async () => {
   const { run, make } = await fixture();
   const target = await make(0);
   const { id } = await run('motion.create', { target, radius: .1 });
-  const source = { type: 'collision', motion: id, target: box(await make(2)) };
+  const source = { type: 'collision', motion: id, targets: [box(await make(2))] };
   const angleDegrees = { ref: 'normalizedContact', axis: 'x', range: [-60,60] };
   const action = { type: 'motion.setDirection', target: id, direction: [0,1,0], axis: [0,0,-1], angleDegrees };
   for (const patch of [{ direction: [0,0,0] }, { axis: [0,0,0] }, { angleDegrees: { ...angleDegrees, axis: 'w' } },
@@ -253,7 +253,7 @@ test('runtime sample includes a moving parent, local playback and a scaled off-c
   await run('motion.create', { target: parent.id, velocity: [2,0,0], radius: 0.1 });
   const track = await run('animation.create', { targetId: child.id, property: 'position',
     keyframes: [{ time: 0, value: [0,0,0] }, { time: 1, value: [0,2,0] }] });
-  await run('action.execute', { type: 'animation.seek', target: track.id, time: 0.5 });
+  await run('action.execute', { actions: [{ type: 'animation.seek', target: track.id, time: 0.5 }] });
   tick(0);
   tick(0.05);
   const before = structuredClone(saved());
@@ -278,7 +278,7 @@ test('collision bursts use the original contact after reset and reject manual in
   const { id: target } = await run('scene.create', { type: 'particleEmitter',
     particles: { simulationSpace: 'world', enabled: false, spawnShape: { type: 'point' } } });
   const burst = { type: 'particles.burst', target, count: 2, position: { ref: 'contactPosition' } };
-  const source = { type: 'collision', motion, target: box(wall) };
+  const source = { type: 'collision', motion, targets: [box(wall)] };
   const { id } = await run('trigger.create', { source, actions: [{ type: 'motion.reset', target: motion }, burst] });
   const only = await run('trigger.create', { source, actions: [burst], enabled: false });
   await assert.rejects(run('trigger.invoke', { id: only.id }), /match/);
@@ -302,24 +302,26 @@ test('burst preview, ordered saturation, paused failure, saved validation and cl
   const contact = { ...burst, position: { ref: 'contactPosition' } };
   for (const count of [0, 1.5, 4, 257]) {
     await assert.rejects(run('trigger.create', { source, actions: [{ ...burst, count }] }));
-    await assert.rejects(run('action.execute', { ...burst, count }));
+    const result = run('action.execute', { actions: [{ ...burst, count }] });
+    if (count === 4) assert.equal((await result).error.code, 'INVALID_PARAMETERS');
+    else await assert.rejects(result);
   }
   await assert.rejects(run('trigger.create', { source, actions: [contact] }), /contactPosition/);
-  await assert.rejects(run('action.execute', contact));
-  await assert.rejects(run('action.executeBatch', { actions: [burst, contact] }));
+  await assert.rejects(run('action.execute', { actions: [contact] }));
+  await assert.rejects(run('action.execute', { actions: [burst, contact] }));
   const local = await run('scene.create', { type: 'particleEmitter' });
   await assert.rejects(run('trigger.create', { source, actions: [{ ...burst, target: local.id }] }), /world/);
-  await assert.rejects(run('action.execute', { ...burst, target: local.id }), /world/);
+  assert.match((await run('action.execute', { actions: [{ ...burst, target: local.id }] })).error.message, /world/);
   const { id } = await run('trigger.create', { source, actions: [burst] });
-  const preview = await run('action.execute', burst);
-  assert.deepEqual(preview.burst, { requested: 2, spawned: 2, skipped: 0, position });
-  const batch = await run('action.executeBatch', { actions: [burst, burst] });
+  const preview = await run('action.execute', { actions: [burst] });
+  assert.deepEqual(preview.bursts[0], { index: 0, target, requested: 2, spawned: 2, skipped: 0, position });
+  const batch = await run('action.execute', { actions: [burst, burst] });
   assert.deepEqual(batch.bursts.map(b => [b.index, b.spawned, b.skipped]), [[0, 1, 1], [1, 0, 2]]);
   tick(0);
-  await run('action.execute', { type: 'particles.pause', target });
+  await run('action.execute', { actions: [{ type: 'particles.pause', target }] });
   await run('trigger.invoke', { id });
   assert.equal((await run('trigger.inspect', { id })).last.error.code, 'EMITTER_PAUSED');
-  await assert.rejects(run('action.execute', burst), /Resume/);
+  assert.match((await run('action.execute', { actions: [burst] })).error.message, /Resume/);
   for (const particles of [{ capacity: 1 }, { simulationSpace: 'local' }]) {
     await assert.rejects(run('scene.update', { id: target, particles }));
     const bad = structuredClone(saved());
@@ -327,8 +329,8 @@ test('burst preview, ordered saturation, paused failure, saved validation and cl
     await assert.rejects(fixture(bad), /Invalid saved trigger/);
   }
   const restart = await fixture(saved());
-  const fresh = await restart.run('action.execute', burst);
-  assert.equal(fresh.burst.spawned, 2);
+  const fresh = await restart.run('action.execute', { actions: [burst] });
+  assert.equal(fresh.bursts[0].spawned, 2);
   assert.equal((await run('scene.summary')).triggers[0].actions[0].target, target);
   assert.equal((await run('scene.dependencies', { id: target })).inbound[0].from.id, id);
   await run('scene.delete', { id: target });

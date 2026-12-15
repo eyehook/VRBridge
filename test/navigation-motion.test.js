@@ -96,7 +96,7 @@ test('sliced planning, cancellation, retarget, frame cap, reconnect, replacement
   const definition = { ...binding(groupId, mapId), speed: 10 };
   const { id } = await run('navigation.create', definition);
   await connect();
-  const action = a => run('action.execute', a);
+  const action = a => run('action.execute', { actions: [a] });
   tick(0);
   await action(go(id, [10,0,0]));
   tick(100);
@@ -137,7 +137,7 @@ test('sliced planning, cancellation, retarget, frame cap, reconnect, replacement
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.reason, 'mapStale');
   near(blocked.foot, [1,0,0]);
-  assert.equal((await call('action.execute', go(id, [4,0,0]))).error.code, 'NAVIGATION_STALE');
+  assert.equal((await call('action.execute', { actions: [go(id, [4,0,0])] })).error.code, 'NAVIGATION_STALE');
   await run('navigation.bake', { ...settings, mapId });
   tick(2000);
   assert.equal((await inspect(id)).status, 'blocked');
@@ -149,7 +149,7 @@ test('first-frame arrival, offline trigger actions, evaluated target sampling an
   const marker = await run('group.create', { label: 'Station', position: [3,0,0] });
   const { id } = await run('navigation.create', { ...binding(groupId, mapId), destination: [0,0,0], autoStart: true });
   const trigger = await run('trigger.create', { source: { type: 'manual' },
-    actions: [go(id, { ref: 'entityPosition', target: marker.id })] });
+    actions: [go(id, { ref: 'entity', id: marker.id })] });
   await connect();
   tick(0);
   assert.equal((await inspect(id)).status, 'arrived');
@@ -157,7 +157,7 @@ test('first-frame arrival, offline trigger actions, evaluated target sampling an
   await run('scene.update', { id: marker.id, position: [5,0,0] });
   tick(100);
   near((await inspect(id)).sampledDestination, [3,0,0]);
-  await run('action.execute', go(id, [11,0,0]));
+  await run('action.execute', { actions: [go(id, [11,0,0])] });
   tick(200);
   assert.equal((await inspect(id)).reason, 'outsideBounds');
   await connect();
@@ -178,7 +178,7 @@ test('exclusive root ownership in both edit orders and protected deletion previe
       keyframes: [{ time: 0, value: [0,0,0] }, { time: 1, value: [0,1,0] }] }],
   ];
   const conflict = async (op, params) => assert.equal((await call(op, params)).error?.code, 'NAVIGATION_CONFLICT', op);
-  const def = { ...binding(groupId, mapId), destination: { kind: 'entity', id: station.id } };
+  const def = { ...binding(groupId, mapId), destination: { ref: 'entity', id: station.id } };
   for (const [kind, data] of drivers) {
     const { id } = await run(kind + '.create', data);
     await conflict('navigation.create', def);
@@ -198,7 +198,7 @@ test('exclusive root ownership in both edit orders and protected deletion previe
   await conflict('scene.update', { id: groupId, position: [1,0,0] });
   await conflict('navigation.deleteMap', { mapId });
   await conflict('group.ungroup', { id: groupId });
-  await conflict('group.delete', { id: station.id });
+  await conflict('scene.delete', { cascade: true, id: station.id });
   const preview = await run('scene.delete', { id: station.id, preview: true });
   assert.equal(preview.report.blockedBy[0].id, id);
   const links = await run('scene.dependencies', { kind: 'navigation', id });
@@ -207,7 +207,7 @@ test('exclusive root ownership in both edit orders and protected deletion previe
   assert.equal((await run('navigation.list')).length, 1);
   assert.equal((await run('navigation.get', { id })).definition.autoStart, false);
   await run('navigation.delete', { id });
-  await run('group.delete', { id: groupId });
+  await run('scene.delete', { cascade: true, id: groupId });
 });
 
 test('batch aliases, cloning, nested action dependencies and clear', async t => {
@@ -217,7 +217,7 @@ test('batch aliases, cloning, nested action dependencies and clear', async t => 
     { operation: 'group.create', as: 'station', params: { label: 'Child',
       parent: { kind: 'group', id: { $ref: 'root' } } } },
     { operation: 'navigation.create', as: 'trip', params: { ...binding({ $ref: 'root' }, mapId),
-      destination: { kind: 'entity', id: { $ref: 'station' } } } },
+      destination: { ref: 'entity', id: { $ref: 'station' } } } },
   ];
   assert.equal((await run('scene.validateBatch', { operations })).valid, true);
   assert.deepEqual(await run('navigation.list'), []);
@@ -231,11 +231,11 @@ test('batch aliases, cloning, nested action dependencies and clear', async t => 
   await run('state.create', { key: 'ready', initial: false });
   const { id } = await run('trigger.create', { source: { type: 'manual' }, actions: [{ type: 'flow.if',
     condition: { op: 'eq', left: { state: 'ready' }, right: { literal: true } },
-    then: [go(aliases.trip, { ref: 'entityPosition', target: target.id })], else: [stop(copy.id)] }] });
+    then: [go(aliases.trip, { ref: 'entity', id: target.id })], else: [stop(copy.id)] }] });
   for (const bindingId of [aliases.trip, copy.id]) {
     assert.equal((await call('navigation.delete', { id: bindingId })).error.code, 'NAVIGATION_CONFLICT');
   }
-  assert.equal((await call('group.delete', { id: target.id })).error.code, 'NAVIGATION_CONFLICT');
+  assert.equal((await call('scene.delete', { cascade: true, id: target.id })).error.code, 'NAVIGATION_CONFLICT');
   assert.equal((await run('scene.dependencies', { id: target.id })).inbound[0].from.id, id);
   const restored = createSceneState(limits, { initial: saved() });
   assert.equal((await restored.execute('navigation.list', {})).result.length, 2);
@@ -266,7 +266,7 @@ test('one verified load per generation, stale startup and map download failure',
   tick(0);
   assert.equal((await inspect(a.id)).reason, 'mapUnavailable');
   assert.equal((await inspect(a.id)).status, 'idle');
-  assert.equal((await call('action.execute', go(a.id, [2,0,0]))).error.code, 'NAVIGATION_UNAVAILABLE');
+  assert.equal((await call('action.execute', { actions: [go(a.id, [2,0,0])] })).result.error.code, 'NAVIGATION_UNAVAILABLE');
   await run('scene.create', { type: 'box', collidable: true, position: [3,1,1] });
   await connect();
   tick(0);
@@ -278,9 +278,9 @@ test('a spatial trigger sees the new pose on the same frame and can stop the nex
   const { run, connect, tick, mapId, groupId, inspect } = await fixture(t);
   const { id } = await run('navigation.create', { ...binding(groupId, mapId), speed: 10, autoStart: true });
   const gate = await run('group.create', { label: 'Gate', position: [1,0,0] });
-  const volume = await run('volume.create', { anchor: { kind: 'entity', id: gate.id }, shape: { type: 'sphere', radius: 0.1 } });
+  const volume = await run('volume.create', { anchor: { ref: 'entity', id: gate.id }, shape: { type: 'sphere', radius: 0.1 } });
   await run('trigger.create', { source: { type: 'spatial', event: 'enter', volume: volume.id,
-    target: { anchor: { kind: 'entity', id: groupId } } }, actions: [stop(id)] });
+    targets: [{ anchor: { ref: 'entity', id: groupId } }] }, actions: [stop(id)] });
   await connect();
   tick(0);
   tick(100);
@@ -308,12 +308,12 @@ test('a closing door clips a fast sweep, then a blocked handler reopens and retr
   const arrived = await run('trigger.create', { source: sourceFor(id, 'arrived'), actions: [increment('arrivals')] });
   await connect();
   const before = requests();
-  await run('action.execute', { type: 'animation.pause', target: track.id });
-  await run('action.execute', seek(0));
+  await run('action.execute', { actions: [{ type: 'animation.pause', target: track.id }] });
+  await run('action.execute', { actions: [seek(0)] });
   tick(0);
   tick(30);
   near((await inspect(id)).foot, [0.9,0,0]);
-  await run('action.execute', seek(1));
+  await run('action.execute', { actions: [seek(1)] });
   tick(130);
   const retry = await inspect(id);
   assert.equal(retry.status, 'planning');
@@ -362,14 +362,14 @@ test('cancelled plans stay silent, unavailable destinations and stale retries re
   const failure = await run('trigger.create', { source: sourceFor(id, 'unreachable'), actions: [increment('failed')] });
   const retry = await run('trigger.create', { source: sourceFor(id, 'blocked'), actions: [go(id, [1,0,0])] });
   await connect();
-  const request = destination => run('action.execute', go(id, destination));
+  const request = destination => run('action.execute', { actions: [go(id, destination)] });
   await request([20,0,0]);
-  await run('action.execute', stop(id));
+  await run('action.execute', { actions: [stop(id)] });
   tick(0);
   assert.equal((await run('trigger.inspect', { id: failure.id })).last, null);
   const before = await inspect(id);
-  const unavailable = await call('action.execute', go(id, { ref: 'entityPosition', target: marker.id }));
-  assert.equal(unavailable.error.code, 'TRACKING_UNAVAILABLE');
+  const unavailable = await call('action.execute', { actions: [go(id, { ref: 'entity', id: marker.id })] });
+  assert.equal(unavailable.result.error.code, 'TRACKING_UNAVAILABLE');
   tick(100);
   assert.equal((await inspect(id)).requestId, before.requestId);
   await request([20,0,0]);
@@ -413,9 +413,9 @@ test('timer, navigation and update handlers see preceding effects and respect on
   await connect();
   tick(0);
   for (const time of [100,200]) {
-    await run('action.execute', { type: 'state.set', key: 'phase', operand: { literal: 0 } });
-    await run('action.execute', { type: 'timer.create', target: 'signal', delay: 0 });
-    await run('action.execute', go(id, [0,0,0]));
+    await run('action.execute', { actions: [{ type: 'state.set', key: 'phase', operand: { literal: 0 } }] });
+    await run('action.execute', { actions: [{ type: 'timer.create', target: 'signal', delay: 0 }] });
+    await run('action.execute', { actions: [go(id, [0,0,0])] });
     tick(time);
     assert.equal((await run('state.inspect', { key: 'phase' })).value, time === 100 ? 4 : 1);
   }
@@ -460,7 +460,7 @@ test('a direct visibility action reveals a hidden solid without rebaking', async
   await connect();
   tick(0);
   tick(100);
-  await run('action.execute', { type: 'entity.setVisible', target: door.id, value: true });
+  await run('action.execute', { actions: [{ type: 'entity.setVisible', target: door.id, value: true }] });
   tick(200);
   const result = await inspect(id);
   assert.equal(result.blockerId, door.id);
@@ -516,7 +516,7 @@ test('point-and-go example shares one offline controller hit and preserves runti
   for (let i = 1; i <= 360; i++) tick(20 + i * 1000 / 72);
   assert.equal((await inspect(trip)).status, 'arrived');
   assert.equal(requests(), before);
-  assert.equal((await call('action.execute', { type: 'entity.setPosition', target: rover, position: [0,0,0] })).error.code, 'POSITION_OWNED');
+  assert.equal((await call('action.execute', { actions: [{ type: 'entity.setPosition', target: rover, position: [0,0,0] }] })).error.code, 'POSITION_OWNED');
   await connect(false);
   near((await location()).world.position, [2,0,-3]);
   await connect();
@@ -529,7 +529,7 @@ test('direct placement respects baked geometry and authored edits clear temporar
   const action = { type: 'entity.setPosition', target: id, position: [1,0,0] };
   await run('navigation.bake', { ...settings, mapId });
   await connect();
-  assert.equal((await call('action.execute', action)).error.code, 'NAVIGATION_CONFLICT');
+  assert.equal((await call('action.execute', { actions: [action] })).error.code, 'NAVIGATION_CONFLICT');
   const trigger = await run('trigger.create', { source: { type: 'manual' }, actions: [action] });
   await run('navigation.bake', { ...settings, mapId });
   await run('trigger.invoke', { id: trigger.id });

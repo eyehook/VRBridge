@@ -195,7 +195,7 @@ test('pressable panel links and cascades remain independent after copy and offli
   const preview = await run('scene.delete', { id: clone.id, preview: true });
   await run('scene.update', { id: clone.id, visible: false });
   assert.equal((await call('scene.delete', { id: clone.id, cascade: true, revision: preview.revision })).success, false);
-  await run('group.delete', { id: clone.id });
+  await run('scene.delete', { cascade: true, id: clone.id });
   assert.equal((await run('pressable.list')).length, 3);
   assert.equal((await run('trigger.list')).length, 9);
   const viewer = new Scene();
@@ -239,7 +239,7 @@ test('shared ride example validates and publishes the ride geometry with its tri
 
 test('sight dependencies follow endpoint deletion and exclusion removal', async () => {
   const { run } = fixture();
-  const create = async () => ({ kind: 'entity', id: (await run('scene.create', { type: 'box' })).id });
+  const create = async () => ({ ref: 'entity', id: (await run('scene.create', { type: 'box' })).id });
   const from = await create(), to = await create();
   const { id: excluded } = await run('volume.create', { anchor: from, shape: { type: 'sphere', radius: 1 }, querySets: ['wall'] });
   const { id } = await run('trigger.create', {
@@ -301,6 +301,6 @@ test('update and timer deltas validate in context including unselected branches 
     { source, actions: [{ ...add, type: 'state.set', key: 'flag' }] },
     { source: { ...source, interval: 0.1 }, actions: [add] },
   ]) assert.equal((await call('trigger.create', params)).error.code, 'INVALID_PARAMETERS');
-  assert.equal((await call('action.executeBatch', { actions: [flow] })).error.code, 'INVALID_PARAMETERS');
-  assert.equal((await call('action.execute', add)).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', { actions: [flow] })).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', { actions: [add] })).error.code, 'INVALID_PARAMETERS');
 });

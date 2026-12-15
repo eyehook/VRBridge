@@ -285,6 +285,7 @@ const playerMotion = createPlayerMotion((position, jump, controlled, rotation) =
 });
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
 const renderScene = createSceneRenderer(scene, parentTracking.frames, {
+  readMark: spatialMark.readPosition,
   ground, terrain, surfaces, textures, setSky, playerMotion,
   setLocomotion(settings = defaultLocomotion) { locomotion = settings; },
 });

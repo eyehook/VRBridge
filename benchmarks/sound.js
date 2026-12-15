@@ -17,7 +17,7 @@ try {
   const runtime = createSoundRuntime(a => a.id ? emitter : listener, () => context);
   await runtime.sync(['tone', 'mp3']);
   if (!runtime.inspect().ready) throw Error(JSON.stringify(runtime.inspect()));
-  const anchor = { kind: 'entity', id: 'panel' };
+  const anchor = { ref: 'entity', id: 'panel' };
   for (let i = 0; i < 16; i++) runtime.execute({ type: 'sound.play', soundId: 'tone', volume: 0.1, anchor,
     loop: true, channel: String(i) });
   const samples = [];

@@ -1,6 +1,6 @@
 import { Vector3, Quaternion } from 'three';
 import { OperationError, wasEdited } from './operations.js';
-import { contactValue, behaviorLiveOperations, spatialTargets } from './behavior-schema.js';
+import { contactValue, behaviorLiveOperations } from './behavior-schema.js';
 
 const epsilon = 1e-9;
 const axes = ['x', 'y', 'z'];
@@ -95,7 +95,7 @@ export function createMotions(resolve) {
       const signature = JSON.stringify(definition);
       const old = states.get(id);
       const state = !reset && !wasEdited(edited, id) && old?.signature === signature ? old : {
-        id, definition, signature, anchor: { kind: 'entity', id: definition.target },
+        id, definition, signature, anchor: { ref: 'entity', id: definition.target },
         velocity: new Vector3().fromArray(definition.velocity ?? zero), offset: new Vector3(),
         last: null, limitedSteps: 0, available: false,
       };
@@ -109,7 +109,7 @@ export function createMotions(resolve) {
       const state = next.get(source.motion);
       if (!state) continue;
       if (state !== states.get(source.motion)) trigger.colliders = undefined;
-      trigger.colliders ??= spatialTargets(source).map((target, index) => collider(trigger, target, index));
+      trigger.colliders ??= source.targets.map((target, index) => collider(trigger, target, index));
       state.colliders.push(...trigger.colliders);
     }
     states = next;

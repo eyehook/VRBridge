@@ -27,7 +27,7 @@ import { primitive } from './primitive.js';
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 const errorReason = error => String(error?.message ?? error).slice(0, 512);
 
-export function createSceneRenderer(scene, referenceFrames = new Map(), { createAudioContext, ground, terrain, setSky: updateSky, textures = createTextureCache(), playerMotion, surfaces, setLocomotion } = {}) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { createAudioContext, ground, terrain, setSky: updateSky, textures = createTextureCache(), readMark, playerMotion, surfaces, setLocomotion } = {}) {
   const managed = new Map();
   const errors = new Map();
   const unavailableScatter = new Map();
@@ -125,8 +125,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function resolveBehaviorAnchor(anchor) {
-    if (anchor.kind === 'reference') {
-      const frame = referenceFrames.get(anchor.reference);
+    if (anchor.ref === 'markedPosition') {
+      const point = readMark?.();
+      return point && new THREE.Matrix4().makeTranslation(...point);
+    }
+    if (anchor.ref !== 'entity') {
+      const frame = referenceFrames.get(anchor.ref);
       return frame?.status === 'current' ? frame.matrix : null;
     }
     const entry = managed.get(anchor.id);
@@ -232,7 +236,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         if (controls.owns(action.suspendWithPlayer?.animationId)) {
           throw new OperationError('INVALID_PARAMETERS', 'Cannot suspend a controlled animation.');
         }
-        const frame = resolveBehaviorAnchor({ kind: 'entity', id: action.targetId });
+        const frame = resolveBehaviorAnchor({ ref: 'entity', id: action.targetId });
         if (!frame) throw new OperationError('OBJECT_NOT_FOUND', 'Seat is unavailable.');
         playerMotion.attach(action, frame);
       } else playerMotion.execute(resolveRide(action, ridePaths));
@@ -347,7 +351,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     controls.placePlayer();
     const seat = playerMotion?.attachment;
     if (seat) {
-      playerMotion.sampleSeat(resolveBehaviorAnchor({ kind: 'entity', id: seat.targetId }));
+      playerMotion.sampleSeat(resolveBehaviorAnchor({ ref: 'entity', id: seat.targetId }));
     }
     for (const id of pressables.targets()) evaluateEntry(id, now);
     if (pressableFrame) {
@@ -358,7 +362,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       pressableFrame = undefined;
       if (changed) {
         evaluated.clear();
-        if (seat) playerMotion.sampleSeat(resolveBehaviorAnchor({ kind: 'entity', id: seat.targetId }));
+        if (seat) playerMotion.sampleSeat(resolveBehaviorAnchor({ ref: 'entity', id: seat.targetId }));
       }
     }
     for (const id of travel.targets()) evaluateEntry(id, now);

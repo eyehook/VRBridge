@@ -1,17 +1,17 @@
 # VRBridge handoff
 
-December 14, 2026 · `codex/shared-position-expressions` · `0.3.1`
+December 14, 2026 · `codex/shared-position-expressions` · `0.3.2`
 
-## Changes in this push
+## API consolidation
 
-Shared world position expressions work in entity placement, navigation, teleports and particle bursts. Controller plane filters capture one hit for all actions. Temporary pivot overrides respect parenting and transform ownership. See the [API guide](API.md#shared-position-expressions) and [point-and-go example](examples/point-and-go.json).
+The [migration guide](API.md#operation-conventions-and-migration) covers breaking changes for callers and saved definitions. Positions and anchors use `ref`, spatial and collision sources use `targets`, and `scene.delete` handles group cascades. Pass an `actions` array to `action.execute` and check `result.error` for execution failures. Detach accepts a position expression. Segment casts can supply world points and share endpoint schemas with controller filters and line of sight.
 
-Migrate entity destinations in saved `navigation.goTo` actions from `{"kind":"entity","id":"<ID>"}` to `{"ref":"entityPosition","target":"<ID>"}`. Navigation binding startup destinations retain their existing format.
+The Duck Gallery and Prism examples use the new forms. Parent relationships and dependency records retain `kind`. The [point-and-go example](examples/point-and-go.json) demonstrates an offline event snapshot shared by placement, navigation and particles.
 
 ## Verification
 
-All 192 tests passed with `node --test`, including simulated offline controller input, navigation, reconnects and HTTP transport. The Apple M2 CPU benchmark measured 0.017 ms median and 0.020 ms p95 for 32 placements per simulated tick.
+All 194 tests passed with `node --test`. Desktop checks included controller casts, sound, shared positions and a 20 m navigation benchmark at 0.25 m resolution. Duck Gallery, Prism, Hillside and the local scene loaded and returned summaries.
 
 ## Remaining work
 
-No Quest was attached. Complete [headset qualification](benchmarks/shared-position.md) before the planned 0.4.0 release. The [navigation performance checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) also remain open.
+Complete [headset qualification](benchmarks/shared-position.md) and [navigation performance checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) before the planned 0.4.0 release.

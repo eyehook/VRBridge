@@ -22,7 +22,7 @@ test('drivers and visibility propagate through groups and identify affected supp
   const target = group.id;
   const rows = [{ definition: { target } }];
   const trigger = [{ definition: {
-    source: { type: 'spatial', targets: [{ anchor: { kind: 'entity', id: target } }] },
+    source: { type: 'spatial', targets: [{ anchor: { ref: 'entity', id: target } }] },
     actions: [{ type: 'flow.if', then: [], else: [
       { type: 'entity.setVisible', target: { ref: 'matchedTarget' }, value: true },
     ] }],

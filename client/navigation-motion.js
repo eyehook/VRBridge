@@ -1,3 +1,4 @@
+import { resolvePosition } from './position.js';
 import { frameLimits } from './navigation-format.js';
 import { Quaternion, Vector3 } from 'three';
 import { OperationError } from './operations.js';
@@ -139,8 +140,12 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
   }
 
   function sample(destination) {
-    const matrix = anchor(destination);
-    return matrix && new Vector3().setFromMatrixPosition(matrix).toArray();
+    try {
+      return resolvePosition(destination, anchor);
+    } catch (error) {
+      if (!(error instanceof OperationError)) throw error;
+      return null;
+    }
   }
 
   function plan(b) {

@@ -311,7 +311,7 @@ test('a saved player binding moves the rig and cabin with the reversible control
   definition.playerPosition = { atMin: [0, 0, 0], atMax: [0, -10, 0] };
   const { id } = await run('control.create', definition);
   assert.equal((await call('control.create', definition)).error.code, 'INVALID_PARAMETERS');
-  assert.equal((await call('action.execute', { type: 'player.teleport', position: [1, 2, 3] })).error.code, 'PLAYER_CONTROLLED');
+  assert.equal((await call('action.execute', { actions: [{ type: 'player.teleport', position: [1, 2, 3] }] })).result.error.code, 'PLAYER_CONTROLLED');
   const inspect = () => run('control.inspect', { id });
   const check = async value => {
     near((await inspect()).value, value);
@@ -342,7 +342,7 @@ test('a saved player binding moves the rig and cabin with the reversible control
   close(restart.rig.position.toArray(), [0, -3, 0]);
   await run('control.delete', { id });
   close(rig.position.toArray(), [0, -10, 0]);
-  await run('action.execute', { type: 'player.teleport', position: [1, 2, 3] });
+  await run('action.execute', { actions: [{ type: 'player.teleport', position: [1, 2, 3] }] });
   close(rig.position.toArray(), [1, 2, 3]);
 });
 
@@ -352,7 +352,7 @@ test('temporary action batches update indexed playback in order and stop at fail
   const {id} = await run('animation.create',{targetId:lamp.id,property:'position',
     keyframes:[{time:0,value:[0,0,0]},{time:1,value:[1,0,0]}]});
   const seek = time => ({type:'animation.seek',target:id,time});
-  const result = await run('action.executeBatch',{actions:[seek(.2),seek(.7),seek(2),seek(0)]});
+  const result = await run('action.execute',{actions:[seek(.2),seek(.7),seek(2),seek(0)]});
   assert.equal(result.completed,2);
   assert.equal(result.error.index,2);
   tick();

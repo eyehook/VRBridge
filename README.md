@@ -30,7 +30,7 @@ In **Admin**, press right **B** to open or close settings. Aim with the right co
 
 Ask Codex “Where is the mark?” to call `player.getMarkedPosition` with no parameters. It returns `{available, position}`, with a world-space `[x,y,z]` in meters or `null` before the first confirmation. A replacement preview leaves the previous mark available to Codex.
 
-For “Create a red sphere at the mark,” “Move the blue box to the mark,” or “Create a cube half a meter above the mark,” Codex can pass `{"relativeTo":"markedPosition","offset":[0,0,0]}` as the `scene.create` or `scene.update` position. Use `[0,0.5,0]` for half a meter above. Offsets use world axes and resolve once, so later marks leave placed objects in place. “Create a cylinder extending from the ground to the mark” also needs the mark's height to calculate the cylinder dimensions and center.
+For “Create a red sphere at the mark,” “Move the blue box to the mark,” or “Create a cube half a meter above the mark,” Codex can pass `{"ref":"markedPosition","offset":[0,0,0]}` as the `scene.create` or `scene.update` position. Use `[0,0.5,0]` for half a meter above. Offsets use world axes and resolve once, so later marks leave placed objects in place. “Create a cylinder extending from the ground to the mark” also needs the mark's height to calculate the cylinder dimensions and center.
 
 For a Mac-only preview, run `./start.sh --desktop` and open the printed URL in a browser. Positions and scene operations work in the desktop view. Press the **B** key to toggle the desktop settings preview, which opens on Console. Use the mouse to select tabs and adjust the slider. Tracked poses and device-relative placement require an immersive session.
 
@@ -61,7 +61,7 @@ curl --silent --show-error --fail-with-body http://localhost:8080/execute \
 
 curl --silent --show-error --fail-with-body http://localhost:8080/execute \
   -H 'Content-Type: application/json' \
-  --data '{"operation":"scene.create","params":{"type":"sphere","material":{"color":"#ff0000"},"position":{"relativeTo":"headset","offset":[0,0,-1]}}}'
+  --data '{"operation":"scene.create","params":{"type":"sphere","material":{"color":"#ff0000"},"position":{"ref":"headset","offset":[0,0,-1]}}}'
 ```
 
 Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The bridge saves the scene in the Git-ignored `scene-data/` directory. Reloading the viewer or restarting the bridge restores saved objects. Run `scene.clear` to empty the saved scene. For details, see the [API reference](API.md).

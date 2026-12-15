@@ -18,7 +18,7 @@ import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
-import { actionSchema, triggerAction, uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, spatialTargets, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
+import { actionSchema, triggerAction, uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
 import { burstIssue, maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
@@ -110,7 +110,7 @@ function normalizeLight(light) {
 
 function removeOrphanedBehaviors(behaviors, objects, tracks) {
   const { timer } = behaviors;
-  const anchorExists = anchor => anchor.kind === 'reference' || objects.has(anchor.id);
+  const anchorExists = anchor => anchor.ref !== 'entity' || objects.has(anchor.id);
   const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
   const trigger = new Map(behaviors.trigger);
   const pressable = new Map([...behaviors.pressable].filter(([, { definition }]) => objects.has(definition.target)));
@@ -125,7 +125,8 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   function hasTarget(action) {
     if (action.type === 'flow.if') return leaves([action]).every(hasTarget);
     const { type, target } = action;
-    if (action.position?.ref === 'entityPosition' && !objects.has(action.position.target)) return false;
+    if (action.position && !anchorExists(action.position)) return false;
+    if (action.position?.type === 'cast' && (!anchorExists(action.position.from) || !anchorExists(action.position.to))) return false;
     if (type === 'sound.play') return !action.anchor || anchorExists(action.anchor);
     if (type === 'sound.stop') return true;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
@@ -145,7 +146,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     removed = false;
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
-      const targets = ['collision', 'spatial'].includes(source.type) ? spatialTargets(source).filter(target => anchorExists(target.anchor)) : [];
+      const targets = ['collision', 'spatial'].includes(source.type) ? source.targets.filter(target => anchorExists(target.anchor)) : [];
       const hasSource = source.cast ? anchorExists(source.cast.from) && anchorExists(source.cast.to) && volume.has(source.cast.volume)
         : source.type === 'lineOfSight' ? anchorExists(source.from) && anchorExists(source.to)
         : source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
@@ -333,8 +334,8 @@ export function createSceneState(limits, {
 
   async function placementContext(target, parent, signal) {
     let targetParent;
-    if (target.relativeTo === 'entity') targetParent = reference(target.id).parent;
-    if (target.relativeTo === 'player') targetParent = { kind: 'reference', reference: 'player' };
+    if (target.ref === 'entity') targetParent = reference(target.id).parent;
+    if (target.ref === 'player') targetParent = { kind: 'reference', reference: 'player' };
     return evaluation([parent, targetParent], signal);
   }
 
@@ -427,13 +428,6 @@ export function createSceneState(limits, {
     return { id: group.id, children: children.map(child => child.id) };
   });
 
-  mutate(definitions.deleteGroup, async ({ id: value }, signal) => {
-    const group = groupReference(value);
-    const deleted = [group.id, ...descendants(objects, group.id)];
-    await deleteEntity({ id: group.id, cascade: true }, signal);
-    return { id: group.id, deleted };
-  });
-
   function lookupCollection(id) {
     lookup(id);
     const collection = collections.get(id);
@@ -448,29 +442,29 @@ export function createSceneState(limits, {
   }
 
   async function resolve(target, signal, sampledContext) {
-    const offset = new Vector3().fromArray(target.offset);
-    if (target.relativeTo === 'entity') {
+    const offset = new Vector3().fromArray(target.offset ?? [0, 0, 0]);
+    if (target.ref === 'entity') {
       const entity = reference(target.id);
       const context = sampledContext ?? await evaluation([entity.parent], signal);
       const matrix = world(entity, context);
       const pivot = new Vector3().fromArray(entity.pivot ?? [0, 0, 0]).applyMatrix4(matrix);
       return offset.applyQuaternion(orthogonalTransform(matrix).rotation).add(pivot).toArray();
     }
-    if (target.relativeTo === 'player') {
+    if (target.ref === 'player') {
       const parent = { kind: 'reference', reference: 'player', orientationInheritance: 'full' };
       const context = sampledContext ?? await evaluation([parent], signal);
       return offset.applyMatrix4(frameFor(parent, context)).toArray();
     }
-    const operation = target.relativeTo === 'markedPosition' ? markOperation : poseOperation;
+    const operation = target.ref === 'markedPosition' ? markOperation : poseOperation;
     const reply = await queryViewer(operation.name, {}, signal);
     if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
     if (invalid(reply.result, operation.response)) {
       throw new OperationError('INVALID_RESPONSE', 'The viewer returned invalid tracking data.');
     }
-    const pose = operation === markOperation ? reply.result : reply.result[target.relativeTo];
+    const pose = operation === markOperation ? reply.result : reply.result[target.ref];
     if (!pose.available) {
       if (operation === markOperation) throw new OperationError('MARK_UNAVAILABLE', 'No spatial mark has been confirmed.');
-      throw new OperationError('TRACKING_UNAVAILABLE', `${target.relativeTo} tracking is unavailable.`);
+      throw new OperationError('TRACKING_UNAVAILABLE', `${target.ref} tracking is unavailable.`);
     }
     if (pose.orientation) offset.applyQuaternion(new Quaternion().fromArray(pose.orientation));
     const result = offset.add(new Vector3().fromArray(pose.position)).toArray();
@@ -808,10 +802,18 @@ export function createSceneState(limits, {
     return action.type === 'player.attach' ? { ...action, targetId: reference(action.targetId).id } : action;
   }
 
+  function validatePoint(point, entities) {
+    if (!point) return;
+    if (point.ref === 'entity') lookup(point.id, entities);
+    validatePlane(point);
+    if (point.type === 'cast') {
+      validatePoint(point.from, entities);
+      validatePoint(point.to, entities);
+    }
+  }
+
   function validatePosition(action, entities, availableTracks, definitions) {
-    const expression = action.destination ?? action.position;
-    validatePlane(expression);
-    if (expression?.ref === 'entityPosition') lookup(expression.target, entities);
+    validatePoint(action.destination ?? action.position, entities);
     if (!['entity.setPosition', 'entity.resetPosition'].includes(action.type)) return;
     const id = action.target;
     lookup(id, entities);
@@ -828,7 +830,7 @@ export function createSceneState(limits, {
       if (action.type === 'sound.stop') continue;
       if (action.type === 'sound.play') {
         if (!sounds.has(action.soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Use a soundId from sound.list.');
-        if (action.anchor?.kind === 'entity') lookup(action.anchor.id, entities);
+        if (action.anchor?.ref === 'entity') lookup(action.anchor.id, entities);
         continue;
       }
       if (action.type.startsWith('navigation.')) {
@@ -867,7 +869,7 @@ export function createSceneState(limits, {
   }
 
   function validateBehavior(kind, id, definition, availableTracks = tracks, definitions = behaviors, entities = objects) {
-    if (kind === 'volume' && definition.anchor.kind === 'entity') lookup(definition.anchor.id, entities);
+    if (kind === 'volume' && definition.anchor.ref === 'entity') lookup(definition.anchor.id, entities);
     if (kind === 'motion') {
       lookup(definition.target, entities);
       for (const row of definitions.motion.values()) {
@@ -923,7 +925,7 @@ export function createSceneState(limits, {
     if (kind === 'trigger') {
       const { source, actions } = definition;
       if (source.type === 'lineOfSight') {
-        for (const anchor of [source.from, source.to]) if (anchor.kind === 'entity') lookup(anchor.id, entities);
+        for (const point of [source.from, source.to]) validatePoint(point, entities);
         for (const key of source.exclude ?? []) if (!definitions.volume.has(key)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded volume.');
         }
@@ -932,7 +934,7 @@ export function createSceneState(limits, {
       if (source.cast && source.intersection) throw new OperationError('INVALID_PARAMETERS', 'Choose one controller filter.');
       if (source.cast) {
         const { from, to, volume, set } = source.cast;
-        for (const anchor of [from, to]) if (anchor.kind === 'entity') lookup(anchor.id, entities);
+        for (const point of [from, to]) validatePoint(point, entities);
         const member = definitions.volume.get(volume);
         if (!member) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown cast filter volume.');
         if (!member.definition.querySets?.includes(set)) {
@@ -948,8 +950,8 @@ export function createSceneState(limits, {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown source motion.');
         }
         if (source.type === 'spatial' && !definitions.volume.has(source.volume)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown detection volume.');
-        for (const { anchor } of spatialTargets(source)) {
-          if (anchor.kind === 'entity') lookup(anchor.id, entities);
+        for (const { anchor } of source.targets) {
+          if (anchor.ref === 'entity') lookup(anchor.id, entities);
         }
       }
       if (source.type === 'navigation' && !definitions.navigation.has(source.navigation)) {
@@ -1026,9 +1028,11 @@ export function createSceneState(limits, {
       if (!queryViewer && definition === behaviorLiveOperations.inspectNavigation) {
         throw new OperationError('DISCONNECTED', 'Connect a viewer to inspect group navigation.');
       }
-      const single = definition === behaviorLiveOperations.execute;
-      if (single || definition === behaviorLiveOperations.batch) {
-        const actions = single ? [params] : params.actions;
+      if (definition === behaviorLiveOperations.cast || definition === behaviorLiveOperations.spatialQuery) {
+        for (const point of [params.from, params.to, params.position]) validatePoint(point, objects);
+      }
+      if (definition === behaviorLiveOperations.execute) {
+        const { actions } = params;
         validateFlow(actions, undefined, actionSchema, key => initialStateValue(behaviors.state, key));
         const resolved = actions.map(resolveSeat);
         for (const action of leaves(resolved)) {
@@ -1054,7 +1058,7 @@ export function createSceneState(limits, {
             validatePlayerAction(action, paths);
           }
         }
-        params = single ? resolved[0] : { actions: resolved };
+        params = { actions: resolved };
       }
       const reply = await queryViewer(definition.name, params, signal);
       if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
@@ -1461,9 +1465,9 @@ export function createSceneState(limits, {
       motions: links('motion', ({ target }) => ({ target })),
       volumes: links('volume', ({ anchor, querySets }) => ({ anchor, ...(querySets?.length ? { querySets } : {}) })),
       pressables: links('pressable', ({ target }) => ({ target })),
-      triggers: links('trigger', ({ source: { target, targets, ...source }, actions, condition }) => ({
+      triggers: links('trigger', ({ source: { targets, ...source }, actions, condition }) => ({
         ...(condition && { conditionKeys: [...new Set(conditionKeys(condition))] }),
-        source: { ...source, ...(targets ? { targetCount: targets.length } : {}), ...(target ? { anchor: target.anchor } : {}) },
+        source: { ...source, ...(targets ? { targetCount: targets.length } : {}) },
         actions: actions.map(action => {
           const { type, target, scope } = action;
           if (type === 'flow.if') {
@@ -1472,7 +1476,7 @@ export function createSceneState(limits, {
               stateKeys: [...new Set(nodes.flatMap(a => a.condition ? conditionKeys(a.condition) : isStateAction(a.type) ? stateActionKeys(a) : []))] };
           }
           const point = action.destination ?? action.position;
-          return { type, ...(point?.ref === 'entityPosition' ? { positionTarget: point.target } : {}),
+          return { type, ...(point?.ref === 'entity' ? { positionTarget: point.id } : {}),
             ...(action.soundId ? { soundId: action.soundId } : {}),
             ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
             ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
@@ -1514,7 +1518,7 @@ export function createSceneState(limits, {
     }
     const change = type === 'group' ? { type: 'scene.hierarchy', objects: [], deleted } : { type: 'scene.delete', id };
     await commit(next, nextId, change, signal, { collections: nextCollections, tracks: nextTracks, behaviors: retained });
-    return { id, deleted: true };
+    return { id, deleted: true, deletedIds: deleted };
   }
   mutate(definitions.delete, deleteEntity);
   const environment = () => ({ floor, floorVisible, sky, terrain });
@@ -1714,7 +1718,7 @@ export function createSceneState(limits, {
           count(behaviors[kind].size, (behaviorCollections[kind] ?? stateDefinitions).list.maxItems)])),
         maxDimension: limits.maxDimension, maxScale: limits.maxScale,
         maxBatchOperations: validateBatchOperation.parameters.properties.operations.maxItems,
-        maxBatchActions: behaviorLiveOperations.batch.parameters.properties.actions.maxItems,
+        maxBatchActions: behaviorLiveOperations.execute.parameters.properties.actions.maxItems,
       };
     },
     authoredGeometry,

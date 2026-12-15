@@ -1,4 +1,6 @@
-import { navigationSummary, navigationDestination } from './navigation-schema.js';
+import { worldPosition, anchor as summaryAnchor, segment, castFilter, intersection, navigationDestination, relativePosition } from './position-schema.js';
+export { relativePosition, worldPosition } from './position-schema.js';
+import { navigationSummary } from './navigation-schema.js';
 import { terrainSelection, terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
@@ -62,11 +64,6 @@ export const inspectTransformOperation = operation('scene.inspectTransform',
       [...sampleKeys, 'reason', 'world']),
   ] });
 
-export const worldPosition = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
-export const planeFields = {
-  plane: object({ point: worldPosition, normal: tuple(3) }, ['point', 'normal']),
-  maxDistance: { type: 'number', exclusiveMinimum: 0 },
-};
 export const animationEasing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
 export const animationTime = { type: 'number', minimum: 0, maximum: 86400 };
 export const worldPath = object({
@@ -165,12 +162,6 @@ export function geometryIssue(type, geometry) {
   }
   return null;
 }
-
-export const relativePosition = offset => ({ oneOf: [
-  object({ relativeTo: { enum: [...parentReferences, 'markedPosition'] }, offset }, ['relativeTo', 'offset']),
-  object({ relativeTo: { enum: ['entity'] }, id: { type: 'string', minLength: 1, maxLength: 120 }, offset },
-    ['relativeTo', 'id', 'offset']),
-] });
 
 export function sceneOperations(limits) {
   const uniformScale = { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale };
@@ -273,18 +264,13 @@ export function sceneOperations(limits) {
     id, type: string, name, parent: storedParent, label, childCount: nonnegativeInteger,
     instanceCount: count, generator, lightKind: { enum: ['hemisphere', 'directional', 'point'] },
   };
-  const summaryAnchor = { oneOf: [
-    object({ kind: { enum: ['entity'] }, id }, ['kind', 'id']),
-    object({ kind: { enum: ['reference'] }, reference: { enum: parentReferences } }, ['kind', 'reference']),
-  ] };
   const behaviorLink = (fields, optional = {}) =>
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
-    key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id, anchor: summaryAnchor,
-    from: summaryAnchor, to: summaryAnchor, set: id, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
-    intersection: object({ type: { enum: ['rayPlane'] }, ...planeFields }, ['type', 'plane', 'maxDistance']),
-    cast: object({ from: summaryAnchor, to: summaryAnchor, set: id, volume: id }, ['from', 'to', 'set', 'volume']),
+    key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id,
+    ...segment, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
+    intersection, cast: castFilter,
   }, ['type']);
   return {
     createMaterial: operation('material.create', 'Create shared material properties.', object({ name, material: object(materialProperties) }, ['material']), shared),
@@ -326,8 +312,6 @@ export function sceneOperations(limits) {
         preserve: { enum: ['local', 'world'] }, localTransform }, ['parent', 'children']), sceneDescriptors),
     ungroup: operation('group.ungroup', 'Delete the group and move its direct children to the scene root while keeping their current world pivot positions.',
       groupRef, hierarchyResult),
-    deleteGroup: operation('group.delete', 'Delete the group and all descendants.',
-      groupRef, object({ id, deleted: { type: 'array', items: id } }, ['id', 'deleted'])),
     createInstances: operation('instances.create', 'Create one collection with explicit local instances (default empty) or a seeded scatter recipe.',
       object({ ...transforms, parent, meshId: meshIdSchema, instances: rows, recipe }, ['meshId']), collectionDescriptor),
     replacePopulation: operation('instances.replace', 'Replace all rows with instances or a scatter recipe. Row IDs restart at 1.',
@@ -364,7 +348,7 @@ export function sceneOperations(limits) {
     query, { oneOf: [sceneDescriptors, page] }),
     delete: operation('scene.delete', 'Preview a cascade with preview:true. Supply revision to guard against stale previews. Groups require cascade:true for deletion.',
     object({ id: reference, preview: boolean, cascade: boolean, revision: id }, ['id']),
-    { oneOf: [object({ id, deleted: boolean }, ['id', 'deleted']), object({ id, revision: id, report }, ['id', 'revision', 'report'])] }),
+    { oneOf: [object({ id, deleted: boolean, deletedIds: array(id) }, ['id', 'deleted', 'deletedIds']), object({ id, revision: id, report }, ['id', 'revision', 'report'])] }),
     environment: operation('environment.get', 'Read saved floor, visibility, sky and terrain.', object(), overview),
     environmentUpdate: operation('environment.update', 'Replace supplied environment sections together. Null restores defaults for appearance and terrain.', object(environment), overview),
     environmentReset: operation('environment.reset', 'Reset all settings or selected sections.', object({ sections: batch({ enum: Object.keys(environment) }, 4) }), overview),

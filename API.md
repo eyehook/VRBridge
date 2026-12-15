@@ -26,7 +26,7 @@ The viewer reports its page version during session bootstrap and WebSocket conne
 For operations that query the viewer over WebSocket, the bridge adds a unique `requestId` and a relative `timeoutMs` budget. The application uses the same ID in its reply. The HTTP response contains that reply.
 
 ```json
-{"requestId":"809cee42-b330-4386-bb41-8c8aaaf3cad4","success":true,"result":{"id":"object-1","deleted":true}}
+{"requestId":"809cee42-b330-4386-bb41-8c8aaaf3cad4","success":true,"result":{"id":"object-1","deleted":true,"deletedIds":["object-1"]}}
 ```
 
 ```json
@@ -52,11 +52,14 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 
 Use `id` to identify an existing resource, `key` for a state variable and `target` for an action recipient. A group ID can also be a label where documented. `get` reads an authored resource and `inspect` samples runtime state. Explicit player and input queries such as `player.getPose` are live. Animation reads also include playback information.
 
-Changes in v0.2.75 affect API callers and dry-run payloads.
+Use `list` for collections, `create` for new definitions, `update` for patches, `replace` for complete definitions, `delete` for removal and `reset` to restore initial or default settings.
 
-- For `group.get`, `group.ungroup` and `group.delete`, change the request field `group` to `id`. The group read result still contains `group` and `children`.
-- Rename the former `.update` operation to `.replace` for volume, trigger, pressable, control, timer and motion definitions. Supply the full `{id, definition}`. Use `instances.replace` with `{id, recipe}` for full recipe regeneration. Other update operations change selected fields.
-- Saved definition shapes stay the same. Loading, dry runs and edits now check the same behavior relationships and constraints, including player paths, controls and seek ranges. Loading fails with the affected kind and ID for invalid relationships. Repair dangling references before retrying. Ordinary API deletions still prune dependent behavior.
+**Migration to 0.3.2** applies to saved definitions, API requests and dry runs. Convert affected files before loading them.
+
+- Replace `relativeTo` with `ref`. Use `{"ref":"entity","id":"<ID>"}` for entity anchors, entity positions and navigation destinations. Use `{"ref":"headset"}` for a device anchor. Parent relationships and dependency records retain `kind`.
+- Put spatial and collision source targets in `targets`, even for a single entry. Remove `preserveWorld` from detach actions.
+- Replace `group.delete` with `scene.delete` and `cascade:true`. Preview first and pass the returned revision for guarded deletion.
+- Replace `action.executeBatch` and single-action requests with `action.execute` and `{"actions":[...]}`. Check `result.error` for execution failures. Read completed particle results from `result.bursts`.
 
 ### Discovery, limits and readiness
 
@@ -151,7 +154,7 @@ Supported operations cover scene edits (including cloning), material, group, par
 
 Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
-The bridge sends one transaction with any binary placements. The viewer preloads resources before applying changes together. A successful write confirms persistence. Check `diagnostics.sceneLoad` for asset failures. A lost connection recovers from a snapshot. Temporary `action.executeBatch` still allows ordered partial completion.
+The bridge sends one transaction with any binary placements. The viewer preloads resources before applying changes together. A successful write confirms persistence. Check `diagnostics.sceneLoad` for asset failures. A lost connection recovers from a snapshot. Temporary `action.execute` still allows ordered partial completion.
 
 ### Assembly authoring
 
@@ -181,7 +184,7 @@ The default space is parent-local. World queries compose authored transforms inc
 {"operation":"scene.delete","params":{"id":"Second floor","preview":true}}
 ```
 
-Inspect `report.removed` for deleted entities and definitions. Each entry in `report.rewritten` identifies a trigger, its deletion flag and the zero-based action and target indices removed. Shared resources remain. To apply, omit `preview`, pass the returned `revision` to reject intervening edits and include `cascade:true` for groups. Preview and revision checks are standalone only. `group.delete` uses the same cleanup.
+Inspect `report.removed` for deleted entities and definitions. Each entry in `report.rewritten` identifies a trigger, its deletion flag and the zero-based action and target indices removed. Shared resources remain. To apply, omit `preview`, pass the returned `revision` to reject intervening edits and include `cascade:true` for groups. Preview and revision checks are standalone only. The response lists all removed entity IDs in `deletedIds`.
 
 #### Cloning
 
@@ -201,7 +204,7 @@ By default no tracks or behaviors copy. `animations:true` starts copied tracks f
 | `scene.list` | Returns an array without parameters. See [selective reads](#selective-reads) for filtered pages. |
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
 | `scene.inspectTransform` | Takes an ID or group label in `id`. Samples the viewer's latest world pivot and matrix after queued scene edits. Requires a connected viewer. |
-| `scene.delete` | Takes `id`, removes a managed entity from the saved scene, and returns `{id, deleted: true}`. |
+| `scene.delete` | Takes `id`, removes a managed entity from the saved scene, and returns `{id, deleted: true, deletedIds}`. |
 | `scene.clear` | Saves an empty scene, including removal of lights, navigation maps and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
 
 ### Transform ownership and frame order
@@ -286,9 +289,9 @@ Use a primitive's geometry fields to tune individual objects. To repeat one of t
 
 Scene transforms and XR poses use the same right-handed application world. The XR renderer uses the browser's active `local-floor` reference space plus the player's locomotion transform, with Y up and initial forward along negative Z. Headset and controller poses include the same player transform, including any local seated height offset, so relative placements remain aligned with the world after walking, turning, or adjusting height. The offset is a browser preference and is outside scene definitions and bridge operations. Positions and offsets are meters in `[x,y,z]` order. Scale uses three positive values. Rotations are unit quaternions in `[x,y,z,w]` order. Browser recentering follows WebXR's active reference space. Each pose sample reads the same space used to render the scene.
 
-For one-time relative placement, set position to an object such as `{"relativeTo":"leftController","offset":[0,0,0]}`. Supported device references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
+For one-time relative placement, set position to an object such as `{"ref":"leftController","offset":[0,0,0]}`. Supported device references are `headset`, `leftController`, and `rightController`. Offsets are in device-local coordinates. A headset offset of `[0,0,-1]` places the object one meter along the headset's forward axis. The handler samples a fresh frame, resolves the position once, and returns the absolute position. The object remains stationary as the device moves. Missing tracking returns `TRACKING_UNAVAILABLE`.
 
-Scene create and update also accept `{"relativeTo":"markedPosition","offset":[0,0.5,0]}` to place an object half a meter above the confirmed mark. Mark offsets use world axes. The reference resolves once at execution, so replacing the mark leaves existing objects stationary. Missing confirmation returns `MARK_UNAVAILABLE`.
+Scene create and update also accept `{"ref":"markedPosition","offset":[0,0.5,0]}` to place an object half a meter above the confirmed mark. Mark offsets use world axes. The reference resolves once at execution, so replacing the mark leaves existing objects stationary. Missing confirmation returns `MARK_UNAVAILABLE`.
 
 `player.getMarkedPosition` takes no parameters. Its result is `{"available":true,"position":[2.25,1.5,-3.75]}` when a mark is confirmed or `{"available":false,"position":null}` before confirmation. The previous confirmed mark remains available during replacement. It survives bridge reconnects while the client is running. Mark visuals are application-owned and survive `scene.clear`.
 
@@ -484,7 +487,7 @@ Use `navigation.create` to bind an upright root group to a saved map. A loaded v
 }
 ```
 
-Supply `groupId`, `mapId`, a destination, positive speed in meters per second and a nonnegative arrival radius in meters. Use a world XYZ foot position or `{"kind":"entity","id":"<entity ID>"}`. The viewer samples the entity's evaluated world pivot once per request. Choose an accessible ground-level marker. Optional `snapDistance` follows the [route query rules](#navigation-route-queries).
+Supply `groupId`, `mapId`, a destination, positive speed in meters per second and a nonnegative arrival radius in meters. Use a world XYZ foot position or `{"ref":"entity","id":"<entity ID>"}`. The viewer samples the entity's evaluated world pivot once per request. Choose an accessible ground-level marker. Optional `snapDistance` follows the [route query rules](#navigation-route-queries).
 
 The default `pivotOffset` is zero. It runs from foot to group pivot along the group's yaw-local axes, in world meters regardless of group scale. With `faceRoute:true`, local −Z faces horizontal travel. Vertical segments retain the last yaw. Both `faceRoute` and `autoStart` default to false.
 
@@ -501,16 +504,16 @@ Use `scene.dependencies` with `kind:"navigation"` and the binding ID for map, gr
 
 ### Navigation actions and inspection
 
-For `navigation.goTo`, use a [shared position expression](#shared-position-expressions). Migrate older action destinations from `{"kind":"entity","id":"<ID>"}` to `{"ref":"entityPosition","target":"<ID>"}`. The authored navigation binding still uses the startup destination format above.
+Use a [shared position expression](#shared-position-expressions) for `navigation.goTo.destination`. A saved binding accepts a literal or an entity reference with optional offset.
 
 Use these temporary actions in triggers or through `action.execute`. The first starts a new request from the current foot position and supersedes any pending request. The second cancels planning or travel and holds the current pose. Cancellation emits no terminal event.
 
 ```json
-{"operation":"action.execute","params":{"type":"navigation.goTo","target":"<binding ID>","destination":[2,0,-3]}}
+{"operation":"action.execute","params":{"actions":[{"type":"navigation.goTo","target":"<binding ID>","destination":[2,0,-3]}]}}
 ```
 
 ```json
-{"operation":"action.execute","params":{"type":"navigation.stop","target":"<binding ID>"}}
+{"operation":"action.execute","params":{"actions":[{"type":"navigation.stop","target":"<binding ID>"}]}}
 ```
 
 Acceptance acknowledges the request. Check its progress separately.
@@ -618,10 +621,10 @@ Deleting an entity, animation, volume, or trigger removes actions that reference
 Use `volume.create` with an anchor and a shape. The following example attaches a two-meter cone to a managed entity's evaluated pivot.
 
 ```json
-{"anchor":{"kind":"entity","id":"object-1"},"shape":{"type":"cone","length":2,"halfAngle":30},"debug":true}
+{"anchor":{"ref":"entity","id":"object-1"},"shape":{"type":"cone","length":2,"halfAngle":30},"debug":true}
 ```
 
-The cone starts at the anchor origin and extends along local negative Z. Its half-angle uses degrees. A sphere uses `radius`. A box uses `dimensions` in local X, Y, Z order. Sphere and box volumes are centered on the anchor. Debug outlines default to hidden. Use an empty group as an independently positioned, parented, or animated anchor. A volume can also anchor directly to `{"kind":"reference","reference":"headset"}`. Supported references are `player`, `headset`, `leftController`, and `rightController`.
+The cone starts at the anchor origin and extends along local negative Z. Its half-angle uses degrees. A sphere uses `radius`. A box uses `dimensions` in local X, Y, Z order. Sphere and box volumes are centered on the anchor. Debug outlines default to hidden. Use an empty group as an independently positioned, parented, or animated anchor. A volume can also anchor directly to `{"ref":"headset"}`. Supported references are `player`, `headset`, `leftController`, and `rightController`.
 
 Box and sphere volumes can also join named sets for [spatial queries](#spatial-queries).
 
@@ -634,13 +637,13 @@ Use the returned volume ID in a spatial trigger.
     "type": "spatial",
     "event": "enter",
     "volume": "<volume ID>",
-    "target": {"anchor":{"kind":"reference","reference":"headset"}}
+    "targets": [{"anchor":{"ref":"headset"}}]
   },
   "actions": [{"type":"particles.setEnabled","target":"object-2","value":true}]
 }
 ```
 
-- Spatial sources support `enter` and `exit`. Use `target` for one target or `targets` for an ordered array of 1 to 1,024 target definitions. Each target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
+- Spatial sources support `enter` and `exit`. Use `targets` for an ordered array of 1 to 1,024 target definitions. Each target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
 - The first valid sample establishes a baseline for each target. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make their pair inactive until it is valid again. Same-frame matches within a trigger run in target declaration order. Enablement, `once`, and cooldown apply to the trigger across all its targets. Deleting an entity removes its target entries and removes the trigger if its source loses all targets.
 - For a spatial firing, `trigger.inspect` reports the latest match in `last.match` with a zero-based `index`, its `anchor`, and the `event`. The top-level `overlap` is true when any target overlaps, false when at least one target has a valid sample and none overlap, and null when there is no valid sample.
 - To use the matched entity in a visibility action, use `{"type":"entity.setVisible","target":{"ref":"matchedTarget"},"value":false}`. All spatial targets of that trigger must be managed entities. Use an explicit target ID for direct actions or manual trigger invocation.
@@ -671,21 +674,25 @@ Use the returned volume ID in a spatial trigger.
 | `player.detach` | Releases the rig upright at its current position or an explicit world `position`. |
 | `state.*` | A declared key and any operands required by the action. See [scene state](#scene-state). |
 
-An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
+An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with a one-element `actions` array to test it in the viewer.
 
 Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Replace takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
 
 ### Shared position expressions
 
-Use a world point in `entity.setPosition.position`, `player.teleport.position`, `particles.burst.position` or `navigation.goTo.destination`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
+Use a world point in `entity.setPosition.position`, `player.teleport.position`, `player.detach.position`, `particles.burst.position` or `navigation.goTo.destination`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
 
 | Input | Meaning |
 | --- | --- |
 | `[2,0,-3]` | Literal world point. Teleport also accepts random numeric components. |
-| `{"ref":"entityPosition","target":"<ID>"}` | Current evaluated world pivot of a managed entity or group. |
-| `{"relativeTo":"leftController","offset":[0,0,-1]}` | Local offset in meters from a current controller grip, headset or player frame. Other references are `rightController`, `headset` and `player`. |
+| `{"ref":"entity","id":"<ID>"}` | Current evaluated world pivot of a managed entity or group. Optional `offset` follows its orientation in meters, independent of scale. |
+| `{"ref":"leftController","offset":[0,0,-1]}` | Local offset in meters from a current controller grip, headset or player frame. Other references are `rightController`, `headset` and `player`. |
+| `{"ref":"markedPosition"}` | Last confirmed spatial mark with optional world-axis offset. Fails with `MARK_UNAVAILABLE` before confirmation. |
+| `{"type":"cast","set":"walls","from":{"ref":"headset"},"to":{"ref":"headset","offset":[0,0,-10]}}` | Nearest hit in a query set. Fails with `NO_INTERSECTION` for a miss or `TRACKING_UNAVAILABLE` if any participating volume is unavailable. |
 | `{"ref":"contactPosition"}` | Original world point captured by a collision, controller cast or controller plane filter. Available only inside that event's actions, including conditional branches. |
 | `{"type":"rayPlane","ray":{"source":"leftController"},"plane":{"point":[0,0,0],"normal":[0,1,0]},"maxDistance":30}` | Fresh intersection of the left or right controller's tracked target ray with an infinite world plane. |
+
+Offsets default to zero. Anchors for volumes, sound and trigger targets use the same entity and device references without an offset. An anchor supplies a frame. A position expression samples a point. Scene edits and animation destinations resolve references once at authoring time. Actions read the live viewer.
 
 The plane normal must have finite length of at least 1e-12. The viewer normalizes it. The distance range includes zero and the required positive `maxDistance` in meters. A parallel ray (absolute normalized dot product below 1e-9) or a point behind the origin produces `NO_INTERSECTION`. A farther hit produces `OUT_OF_RANGE`. Missing current tracking produces `TRACKING_UNAVAILABLE`. A computed point outside the world limits produces `POSITION_OUT_OF_BOUNDS`.
 
@@ -717,7 +724,7 @@ A filter miss skips the firing, preserving `once` and cooldown. Check `trigger.i
 
 ### Batched actions
 
-`action.executeBatch` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs`, and `remaining` (unattempted actions after the failed one, otherwise zero). On failure read `error.index` (zero-based), `error.code` and `error.message`. Single actions use the same executor and return a top-level operation failure on error. A trigger that did not fire returns `{"fired":false}`. A fired trigger includes the batch result and optional match. Trigger inspection records that result in `last`, initially null. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
+`action.execute` takes `{"actions":[...]}` with 1–32 ordinary actions. Trigger lists use the same executor. Playback actions share one viewer clock sample and update only affected index entries. The result reports `completed`, `actionMs`, and `remaining` (unattempted actions after the failed one, otherwise zero). On failure read `error.index` (zero-based), `error.code` and `error.message`. A one-element list follows the same rules. Inspect `result.error` even with `success:true`. A trigger that did not fire returns `{"fired":false}`. A fired trigger includes the batch result and optional match. Trigger inspection records that result in `last`, initially null. Check the result even when the request succeeds. Earlier effects remain applied. Malformed requests fail validation before execution. `trigger.inspect` includes the start timestamp in `last.actionMs`.
 
 ### Sound effects
 
@@ -728,7 +735,7 @@ Upload a clip once, then reuse its `soundId` in saved triggers or temporary acti
 ```
 
 ```json
-{"operation":"action.execute","params":{"type":"sound.play","soundId":"<soundId>","volume":0.6}}
+{"operation":"action.execute","params":{"actions":[{"type":"sound.play","soundId":"<soundId>","volume":0.6}]}}
 ```
 
 ```json
@@ -738,7 +745,7 @@ Upload a clip once, then reuse its `soundId` in saved triggers or temporary acti
 For a physical button, use a pressable source. A sound anchored to the cap follows its evaluated pivot, including travel, parenting and animation.
 
 ```json
-{"operation":"trigger.create","params":{"source":{"type":"pressable","pressable":"<pressable ID>","event":"press"},"actions":[{"type":"sound.play","soundId":"<soundId>","anchor":{"kind":"entity","id":"<cap ID>"}}]}}
+{"operation":"trigger.create","params":{"source":{"type":"pressable","pressable":"<pressable ID>","event":"press"},"actions":[{"type":"sound.play","soundId":"<soundId>","anchor":{"ref":"entity","id":"<cap ID>"}}]}}
 ```
 
 #### Assets
@@ -757,17 +764,17 @@ Use `scene.dependencies` with `{"kind":"sound","id":"<soundId>"}` to find saved 
 #### Channels and spatial playback
 
 ```json
-{"operation":"action.execute","params":{"type":"sound.play","soundId":"<soundId>","anchor":{"kind":"entity","id":"<motor ID>"},"volume":0.4,"channel":"motor","loop":true}}
+{"operation":"action.execute","params":{"actions":[{"type":"sound.play","soundId":"<soundId>","anchor":{"ref":"entity","id":"<motor ID>"},"volume":0.4,"channel":"motor","loop":true}]}}
 ```
 
 ```json
-{"operation":"action.execute","params":{"type":"sound.stop","channel":"motor"}}
+{"operation":"action.execute","params":{"actions":[{"type":"sound.stop","channel":"motor"}]}}
 ```
 
 - `volume` is linear gain from 0 to 1, default 1. `loop` defaults to false. Unnamed one-shots can overlap. A loop requires a nonempty `channel` of at most 128 characters.
 - Channel names are case-sensitive and shared across the viewer. Successful playback on an occupied channel replaces its current voice. Stopping an idle channel succeeds. For a held effect, bind stop to release and, for physical buttons, cancel.
 - Up to 16 voices can play at once. At capacity a new voice fails with `VOICE_LIMIT`. Replacing a channel still works. Finished voices release their resources automatically.
-- Omit `anchor` for listener-independent playback. Use an entity or group ID, or a reference such as `{"kind":"reference","reference":"leftController"}`, for spatial audio. The listener follows the headset or desktop camera. Binaural direction uses the listener's orientation. Distance gain is 1 within one meter and decreases inversely with distance, reaching 0.5 at two meters.
+- Omit `anchor` for listener-independent playback. Use an entity or group ID, or a reference such as `{"ref":"leftController"}`, for spatial audio. The listener follows the headset or desktop camera. Binaural direction uses the listener's orientation. Distance gain is 1 within one meter and decreases inversely with distance, reaching 0.5 at two meters.
 - Starting without a current source or listener pose fails with `ANCHOR_UNAVAILABLE`. During tracking loss an existing spatial voice advances silently and resumes at its current playback position when tracking returns.
 - Active voices are temporary. Reconnecting to the same bridge preserves playback. Reloading the viewer, connecting to a new bridge session or clearing the scene stops playback. The catalog survives `scene.clear`.
 
@@ -835,7 +842,7 @@ Use `{"type":"timer","timer":"<temporary name>","scope":"temporary"}` to subscri
 Use player movement actions in a trigger’s ordered `actions` list or run one immediately through `action.execute`. Positions are absolute world XYZ in meters and place the virtual player rig origin, which is the floor-level reference in XR. The physical headset and controller offsets and the player's facing direction are preserved.
 
 ```json
-{"operation":"action.execute","params":{"type":"player.teleport","position":[0,2,-6]}}
+{"operation":"action.execute","params":{"actions":[{"type":"player.teleport","position":[0,2,-6]}]}}
 ```
 
 A ride starts immediately at the first position sampled by the motion profile, moves locally in the viewer, and stays at its final position. Use a linear path for straight segments or Catmull–Rom for a smooth curve. The action accepts the same [motion profiles as object paths](#path-animation). A constant speed is in meters per second. Use spatial speed for speed changes along the route, or distance-time keyframes to set timing and station dwells. Supply exactly one of `path` and `pathId`. Saved paths are world-only. Supplying a space or an unknown ID fails validation.
@@ -847,7 +854,7 @@ A closed path can travel one complete circuit and end back at its start.
 ```json
 {
   "operation": "action.execute",
-  "params": {
+  "params": {"actions": [{
     "type": "player.followPath",
     "path": {
       "points": [[0,2,-6],[0,5,-10],[3,8,-16],[8,3,-22],[12,2,-24]],
@@ -863,7 +870,7 @@ A closed path can travel one complete circuit and end back at its start.
         {"time":11,"distance":1}
       ]
     }
-  }
+  }]}
 }
 ```
 
@@ -873,7 +880,7 @@ One ride runs at a time. A new ride replaces it. Teleport interrupts it and sets
 
 The [banked ride example](examples/banked-ride.json) is an atomic batch. Preview its `params` with `scene.validateBatch`, apply with `scene.applyBatch`, then pass the returned `aliases.depart` as the `id` to `trigger.invoke`. The car and seat share one animated parent. A 27.7-second circuit includes a climb, banked turns and a two-second station dwell. The animation completion trigger releases the rider. Invoke departure again to repeat.
 
-Use these actions in a trigger or with `action.executeBatch`. Replace the example IDs with IDs returned by creation.
+Use these actions in a trigger or with `action.execute`. Replace the example IDs with IDs returned by creation.
 
 ```json
 {"actions":[
@@ -887,7 +894,7 @@ Use these actions in a trigger or with `action.executeBatch`. Replace the exampl
 - **Boarding.** The rig origin snaps to the evaluated group pivot plus its optional local position and unit quaternion. Defaults are zero offset and identity rotation. Group labels resolve to IDs when authored. The physical headset and hand poses remain relative to the rig. Position the seat at the tracking origin, allowing for the rider's actual eye height. Desktop preview adds 1.55 m along local up. Stick walking and turning wait until release.
 - **Ownership.** A new attachment replaces the current ride. The seat requires unit world scale, no scale tracks on itself or its ancestors, and no player reference ancestor. A player position control conflicts with attachment. Give the moving group a single position track and use tangent orientation with [banking](#path-animation) for a coaster.
 - **Interruptions.** Optional `suspendWithPlayer.animationId` selects a position track on the group or an ancestor. Admin, settings and missing headset tracking hold that track and its synchronized followers at the last evaluated phase. Recovery resumes playback only if the automatic pause still owns it. A subsequent explicit pause keeps the drive paused. Control-bound tracks cannot be suspended. Other tracks keep their own clocks. Without this option the seat continues moving. Losing the server connection leaves playback local.
-- **Release.** `{"type":"player.detach"}` keeps the rig origin and horizontal heading, removing pitch and bank. Vertical headings use the last valid yaw, initially zero. `preserveWorld:true` is the default. Supply `position` for a world exit instead. Detaching an unattached rig has no effect. Teleport, stop and independent path movement also release the rig. Release leaves the car free to move. Use an animation pause to stop the car with the rider aboard.
+- **Release.** `{"type":"player.detach"}` keeps the rig origin and horizontal heading, removing pitch and bank. Vertical headings use the last valid yaw, initially zero. Supply `position` for a world exit instead. Detaching an unattached rig has no effect. Teleport, stop and independent path movement also release the rig. Release leaves the car free to move. Use an animation pause to stop the car with the rider aboard.
 - **Inspection.** Call `player.inspectAttachment` without parameters. It returns runtime `attached`, `suspended`, `suspensionReason` and, while attached, `targetId` and rig world `position` and `rotation`. A selected drive adds `animationId` and `playback`. Path drives include sampled `distance`, profile `speed` adjusted for playback, and `rollDegrees`. Use `scene.inspectTransform` for the live car and `trigger.inspect` for action errors. Deleting the target or selected drive releases the rig and reports `releaseReason`. Saved triggers retain their bindings until a dependency is deleted. A fresh viewer starts detached.
 
 ### Spatial queries
@@ -895,7 +902,7 @@ Use these actions in a trigger or with `action.executeBatch`. Replace the exampl
 Give a saved box or sphere volume up to 32 set names in `querySets` when creating or replacing its definition. Set names are case-sensitive. The same volume can belong to several sets and appears once per query. For example:
 
 ```json
-{"operation":"volume.create","params":{"anchor":{"kind":"entity","id":"door-1"},"shape":{"type":"box","dimensions":[1.2,2.1,0.15]},"querySets":["solid","occluders"]}}
+{"operation":"volume.create","params":{"anchor":{"ref":"entity","id":"door-1"},"shape":{"type":"box","dimensions":[1.2,2.1,0.15]},"querySets":["solid","occluders"]}}
 ```
 
 Call `spatial.query` with a set name, a world-space center in meters, and an axis-aligned box or sphere:
@@ -918,20 +925,22 @@ The viewer checks registered volumes at their current evaluated world transforms
 {"operation":"spatial.cast","params":{"set":"occluders","from":[0,1,0],"to":[0,1,-8],"exclude":["volume-self"]}}
 ```
 
+Direct casts, cast expressions, controller cast filters and line-of-sight triggers share `set`, `from` and `to`. Endpoints accept literal points, references with optional offsets and ray–plane intersections. Nested casts and event contacts are excluded from endpoints. `spatial.query.position` also accepts a cast expression. Only event actions can read a captured contact.
+
 The closed segment uses world meters and the same box and sphere membership, cached bounds and counters as `spatial.query`. Only declared volumes participate. Optional `exclude` lists volume IDs. Unknown exclusions have no effect on a live cast. The first available hit reports `id`, `anchor`, world `position` and `distance` from the start. Starting inside counts at zero, including a zero-length segment. Saved volume order breaks equal-distance ties. A miss returns `hit:null`. Check `unavailable` for missing or singular transforms before treating a miss as clear or a hit as nearest overall.
 
 ```json
-{"operation":"trigger.create","params":{"source":{"type":"lineOfSight","from":{"kind":"reference","reference":"headset"},"to":{"kind":"entity","id":"beacon"},"set":"occluders","event":"clear"},"actions":[{"type":"entity.setVisible","target":"indicator","value":true}]}}
+{"operation":"trigger.create","params":{"source":{"type":"lineOfSight","from":{"ref":"headset"},"to":{"ref":"entity","id":"beacon"},"set":"occluders","event":"clear"},"actions":[{"type":"entity.setVisible","target":"indicator","value":true}]}}
 ```
 
-Use managed IDs for the beacon and indicator. The viewer casts between the current anchor origins each frame, automatically excluding volumes on either endpoint. Optional additional `exclude` IDs must exist when saved. Deleting an excluded volume removes its exclusion. Deleting an endpoint removes the trigger. `scene.dependencies` exposes these links.
+Use managed IDs for the beacon and indicator. The viewer resolves both endpoints each frame, automatically excluding volumes on either endpoint. Optional additional `exclude` IDs must exist when saved. Deleting an excluded volume removes its exclusion. Deleting an endpoint removes the trigger. `scene.dependencies` exposes these links.
 
 `trigger.inspect.overlap` is true for clear, false for blocked, and null for unavailable endpoints or an inconclusive miss. Any known hit establishes blocking. The first known sample after startup or lost information establishes a baseline. Only transitions fire the specified `clear` or `blocked` event. Trigger creation is atomic. Saved definitions survive restart, while samples and action effects are temporary and continue locally after disconnect.
 
 Use an optional `cast` on a controller source to require that a segment's nearest hit is a particular saved volume. Its `from` and `to` anchors specify evaluated pivot positions and can be tracked references or managed entities. The volume must belong to the named query set. Other members of the set can occlude it.
 
 ```json
-{"source":{"type":"controller","hand":"right","button":"trigger","event":"press","cast":{"from":{"kind":"entity","id":"object-1"},"to":{"kind":"entity","id":"object-2"},"set":"targets","volume":"volume-target"}},"actions":[{"type":"animation.play","target":"animation-response"}]}
+{"source":{"type":"controller","hand":"right","button":"trigger","event":"press","cast":{"from":{"ref":"entity","id":"object-1"},"to":{"ref":"entity","id":"object-2"},"set":"targets","volume":"volume-target"}},"actions":[{"type":"animation.play","target":"animation-response"}]}
 ```
 
 The viewer samples enabled filters during the controller event phase before executing the phase's queued actions. Identical endpoint and set combinations share a cast within that phase. Hits use the same distance and saved order rules as `spatial.cast`. If either endpoint or any query member is unavailable, the filter does not fire. `trigger.inspect` returns `lastCast` for the latest evaluated filter, including misses, or null when an endpoint was unavailable. A successful filter also reports the nearest hit in `last.match`. Cast-filtered triggers require the controller event and cannot be invoked manually. They execute locally after a bridge disconnect.
@@ -948,7 +957,7 @@ Use `{"ref":"random"}` in a supported numeric action field to draw a number in t
 
 Each expression occurrence owns an independent sequence. Set an optional unsigned 32-bit `seed` to reproduce that sequence across fresh loads. The viewer chooses the seed when omitted. A reconnect or trigger rearm preserves the runtime sequence. A fresh scene load or replacement of a trigger definition starts its sequences again. An action draws once per occurrence when reached, even if applying the sampled value subsequently fails. To reuse one draw, store it in numeric state and read that key from subsequent actions.
 
-`trigger.inspect` reports a `random` array for triggers with random expressions. Each row has a zero-based action `index`, a JSON Pointer `path` within that action, the effective `seed`, the number of `draws` and the `last` sample (null before the first draw). `action.execute` and `action.executeBatch` accept the same expressions and return the same diagnostics for the request. These calls start fresh sequences each time. Saved triggers continue drawing locally if the bridge disconnects.
+`trigger.inspect` reports a `random` array for triggers with random expressions. Each row has a zero-based action `index`, a JSON Pointer `path` within that action, the effective `seed`, the number of `draws` and the `last` sample (null before the first draw). `action.execute` accepts the same expressions, starts fresh sequences and returns diagnostics for the request. Saved triggers continue drawing locally if the bridge disconnects.
 
 ## Scene state
 
@@ -970,7 +979,7 @@ A new viewer initializes its live store from the saved values before startup tim
 
 ### State actions
 
-Use any state action in a trigger's ordered `actions` list or invoke one through `action.execute`. Use `action.executeBatch` to execute an ordered list immediately. Each action sees the live results of preceding actions. Use `{"literal": value}` for a literal operand or `{"state": "otherKey"}` to read a declared key at execution time. For example, the string literal `{"literal":"bonus"}` is the text “bonus”.
+Use any state action in a trigger's ordered `actions` list. Use `action.execute` to execute an ordered list immediately. Each action sees the live results of preceding actions. Use `{"literal": value}` for a literal operand or `{"state": "otherKey"}` to read a declared key at execution time. For example, the string literal `{"literal":"bonus"}` is the text “bonus”.
 
 | Action type | Allowed target value | Fields besides `type` | Effect |
 | --- | --- | --- | --- |
@@ -985,7 +994,7 @@ Use any state action in a trigger's ordered `actions` list or invoke one through
 | `state.and`, `state.or` | Boolean | `key`, `operand` | Apply logical AND or OR |
 | `state.append` | String | `key`, `operand` | Concatenate the operand after the current value |
 
-Reset actions restore state entries and can cause a state threshold crossing. Values and operands must match the declared types exactly. VRBridge rejects undeclared keys, duplicate declarations, incompatible type changes, division or remainder by zero, reversed clamp bounds, and non-finite numbers or results. Saved triggers are checked when authored and loaded. Live operands may still make an action fail at execution time. The failed action leaves its target unchanged. An ordered sequence stops at the failing action and keeps earlier effects. Check the error from `action.execute`, the batch result's `error`, or `trigger.inspect` under `last.error`.
+Reset actions restore state entries and can cause a state threshold crossing. Values and operands must match the declared types exactly. VRBridge rejects undeclared keys, duplicate declarations, incompatible type changes, division or remainder by zero, reversed clamp bounds, and non-finite numbers or results. Saved triggers are checked when authored and loaded. Live operands may still make an action fail at execution time. The failed action leaves its target unchanged. An ordered sequence stops at the failing action and keeps earlier effects. Check `action.execute` under `result.error` or `trigger.inspect` under `last.error`.
 
 For example, with `score` initially 100 and `bonus` initially 50, the following `trigger.create` parameters set `score` to 300 when the right trigger is pressed in Default mode.
 
@@ -1028,7 +1037,7 @@ With power off, the press is discarded. With power on, the example deducts the p
 - After checking enablement, consumption and cooldown, each eligible trigger reads live state immediately before firing in normal dispatch order. False skips the event without consuming `once` or starting cooldown. A later state change never replays it. The same rule applies to eligible manual invocations.
 - A `flow.if` reads live state once when reached, including earlier effects. It runs only the selected list in order with the original event context and batch clock. Skipped branches consume no random draws. Execution resumes after the conditional, including when false with no `else`. A failure stops the entire list and keeps earlier effects. A fired trigger keeps its usual consumption and cooldown.
 - Supply a nonempty `then` and, if present, a nonempty `else`. Both branches must validate, including target references and event requirements. Each trigger or immediate request allows 32 actions total counting conditional nodes and both branches, four nested conditionals, 64 condition nodes including the trigger condition, and eight levels per condition tree. A comparison counts as one node.
-- Use `action.execute` with the conditional itself or `action.executeBatch` with an action list. Batch counts and indexes refer to top-level actions. Results and `trigger.inspect.last` include `branches` in execution order with `result`, `selected` (`then`, `else` or `none`) and a JSON Pointer `path`. Nested errors and bursts identify the step, e.g. `/actions/0/then/2`. Single execution uses index zero and includes the failure path in its error message. Random sample paths remain relative to the indexed action.
+- Use `action.execute` with an action list containing the conditional. Batch counts and indexes refer to top-level actions. Results and `trigger.inspect.last` include `branches` in execution order with `result`, `selected` (`then`, `else` or `none`) and a JSON Pointer `path`. Nested errors and bursts identify the step, e.g. `/actions/0/then/2`. Random sample paths remain relative to the indexed action.
 - For guarded triggers, `trigger.inspect.lastCondition` is null before evaluation and then reports `result` and viewer `actionMs`, even on rejection. `last` still describes the last actual firing. Use `scene.summary` for guard keys, conditional counts and referenced state keys, `trigger.get` for the saved tree and `scene.dependencies` for links. Preview deletions with `scene.delete` and `preview:true`. Losing a required target removes its entire enclosing top-level conditional, and removing the last action removes the trigger.
 
 ### State threshold triggers
@@ -1066,10 +1075,10 @@ Create the motion with `motion.create` and use the returned ID in `trigger.creat
   "name": "Panel contact",
   "source": {
     "type": "collision", "motion": "<motion ID>",
-    "target": {
-      "anchor": {"kind":"entity","id":"object-4"},
+    "targets": [{
+      "anchor": {"ref":"entity","id":"object-4"},
       "dimensions": [0.02, 2, 2]
-    }
+    }]
   },
   "actions": [{"type":"motion.reflect","target":"<motion ID>"}]
 }
@@ -1094,7 +1103,7 @@ Each action takes a motion ID in `target`. Actions run in authored order. A coll
 | `motion.reflect` | Reflect current world velocity across the contact plane, preserving speed. Collision triggers only. |
 | `motion.slide` | Remove the component along the contact normal. Collision triggers only. |
 
-Results above 2,000 m/s fail without changing velocity. Contact-dependent actions require a real collision and cannot run via manual invocation. Other actions also work with `action.execute` and `action.executeBatch`. A collision trigger can hide a matched managed target using `entity.setVisible` with `{"ref":"matchedTarget"}`. Visibility alone leaves detection active. Use `once:true` to consume a trigger on contact.
+Results above 2,000 m/s fail without changing velocity. Contact-dependent actions require a real collision and cannot run via manual invocation. Other actions also work with `action.execute`. A collision trigger can hide a matched managed target using `entity.setVisible` with `{"ref":"matchedTarget"}`. Visibility alone leaves detection active. Use `once:true` to consume a trigger on contact.
 
 ### Mapping contact position to actions
 
@@ -1118,7 +1127,7 @@ The same mapping works for `motion.scaleVelocity.factor` and numeric `state.set`
 
 ### Sweep rules and limits
 
-Use `target` or an ordered `targets` list of 1–1,024 entries. Each entry has a managed entity or tracked reference anchor, optional local `offset`, and either local box `dimensions` or a sphere `radius` in world meters. Boxes use the evaluated orientation and scale. A sphere sweep tests faces, edges and rounded corners. Tests report approaching contacts. Initial penetration has no automatic separation response. Missing tracking suspends affected pairs.
+Use an ordered `targets` list of 1–1,024 entries. Each entry has a managed entity or tracked reference anchor, optional local `offset`, and either local box `dimensions` or a sphere `radius` in world meters. Boxes use the evaluated orientation and scale. A sphere sweep tests faces, edges and rounded corners. Tests report approaching contacts. Initial penetration has no automatic separation response. Missing tracking suspends affected pairs.
 
 After controls and before ordinary spatial and controller dispatch, the viewer steps motions in creation order. For each motion it chooses the earliest impact, breaking ties by trigger creation order and then target order. It runs actions immediately and sweeps the remaining time with the new velocity. After eight contacts in a frame it drops any remaining time for that motion and increments `limitedSteps`. Cooldown and one-shot consumption apply across an entire trigger. State thresholds still sample final values after timers.
 
@@ -1227,7 +1236,6 @@ A group has a stable ID, a unique case-sensitive `label`, a pivot, visibility, a
 | `group.create` | Requires `label`. Optionally takes `children` (root entity IDs or group labels), `parent`, `position`, `pivot`, `rotation`, `scale`, and `visible`. Returns the group. |
 | `group.get` | Takes `id` (ID or label). Returns the group and direct child IDs. |
 | `group.ungroup` | Takes `id`. Promotes its direct children to the scene root, preserving world placement, and deletes the group. Returns its ID and promoted child IDs. |
-| `group.delete` | Takes `id`. Deletes it and its descendants, including associated tracks and instance transforms. Returns its ID and all deleted IDs. |
 
 When grouping existing entities, the default pivot position is the center of their combined world-aligned bounds. VRBridge uses each mesh’s local bounding box and includes placed instances. Rotated shapes can produce conservative bounds. An empty group defaults to the origin of its parent frame. Supply `position` to place the pivot and `pivot` to choose its point in the group’s own geometry coordinates. Membership changes leave the group pivot where it was authored. Rename a group with `scene.update` using `id` and `label`. IDs and animation targets survive renaming.
 
@@ -1277,7 +1285,7 @@ Use a `particles.burst` action to spawn particles once at a world position. Crea
 ```
 
 ```json
-{"operation":"action.execute","params":{"type":"particles.burst","target":"<emitter ID>","count":12,"position":[0,1.5,-2]}}
+{"operation":"action.execute","params":{"actions":[{"type":"particles.burst","target":"<emitter ID>","count":12,"position":[0,1.5,-2]}]}}
 ```
 
 In the ordered actions of a [plane-filtered controller trigger](#shared-position-expressions), a [cast-filtered controller trigger](#segment-casts-and-line-of-sight) or a [motion collision trigger](#kinematic-motion-and-collision-events), use the sampled contact instead.
@@ -1286,12 +1294,12 @@ In the ordered actions of a [plane-filtered controller trigger](#shared-position
 {"type":"particles.burst","target":"<emitter ID>","count":12,"position":{"ref":"contactPosition"}}
 ```
 
-The reference uses the current event's `match.position` in world meters. Earlier actions can move a participant without changing that point. The viewer performs no additional cast. Other sources, `trigger.invoke`, `action.execute` and `action.executeBatch` cannot supply a contact. A literal world position works in any action list.
+The reference uses the current event's `match.position` in world meters. Earlier actions can move a participant without changing that point. The viewer performs no additional cast. Other sources, `trigger.invoke`, `action.execute` cannot supply a contact. A literal world position works in any action list.
 
 - Set `count` to an integer from 1 through 256 within the target's capacity. Saved actions require a world-space emitter. The server rejects incompatible capacity and space edits until those bindings are changed. Deleting the emitter removes its dependent actions.
 - The point is the origin of the configured spawn shape. Offsets and direction use world axes and unit scale. A point shape starts every particle at the provided coordinate. Bursts ignore emitter motion and velocity inheritance. They use the same seeded sequence, lifetime, speed, size, appearance and forces as continuous births.
 - Bursts preserve the clock, continuous schedule and living particles. Paused emitters return `EMITTER_PAUSED`. Enablement only gates continuous emission. Bursts share capacity in action order and skip excess births without failing, even when no slots remain. Skipped particles consume no burst random draws.
-- `action.execute` returns `applied:true` and a `burst` object with `position`, `requested`, `spawned` and `skipped`. Batch results and `trigger.inspect.last` include a `bursts` array for completed bursts, each with its zero-based action `index` and emitter `target`. Failures use the ordinary action error and stop the list.
+- `action.execute` results and `trigger.inspect.last` include a `bursts` array. Each completed burst reports its zero-based action `index`, emitter `target`, `position`, `requested`, `spawned` and `skipped`. Failures stop the list.
 - `particles.stats.lastBurst` reports the most recent successful burst, including a fully skipped one. `skippedBirths` includes burst and continuous skips. Reset, buffer replacement and a fresh viewer clear the population and omit `lastBurst`. Saved scenes contain only the definitions.
 
 See the [gallery example](examples/duck-gallery/scene-data/scene.json) and [measurements](benchmarks/particle-bursts.md).
@@ -1412,7 +1420,7 @@ Attach an object just forward of the right controller’s grip.
 {"operation":"parent.set","params":{"parent":{"kind":"reference","reference":"rightController"},"children":["object-7"],"localTransform":{"position":[0,0,-0.15],"rotation":[0,0,0,1]}}}
 ```
 
-For one-time placement, use `{"relativeTo":"player","offset":[0,2,0]}` or `{"relativeTo":"entity","id":"object-7","offset":[0,1,0]}`. An entity reference uses its evaluated world pivot and orientation. Offsets are in meters.
+For one-time placement, use `{"ref":"player","offset":[0,2,0]}` or `{"ref":"entity","id":"object-7","offset":[0,1,0]}`. An entity reference uses its evaluated world pivot and orientation. Offsets are in meters.
 
 ## Transform animation
 
@@ -1476,7 +1484,7 @@ Set the hinge or attachment point locally, then add a repeating turn at one revo
 Move that same object's pivot to the confirmed mark in three seconds. Play both tracks after authoring them.
 
 ```json
-{"operation":"animation.create","params":{"targetId":"object-1","property":"position","easing":"ease-in-out","keyframes":[{"time":0,"value":[0,0,0]},{"time":3,"destination":{"relativeTo":"markedPosition","offset":[0,0,0]}}]}}
+{"operation":"animation.create","params":{"targetId":"object-1","property":"position","easing":"ease-in-out","keyframes":[{"time":0,"value":[0,0,0]},{"time":3,"destination":{"ref":"markedPosition","offset":[0,0,0]}}]}}
 ```
 
 ```json
@@ -1676,7 +1684,7 @@ The operation envelope returns `result.meshId`, `vertexCount`, `triangleCount`, 
 Use the ID with `scene.create` to place an independent instance, or with `scene.update` to replace the geometry of an existing mesh object.
 
 ```json
-{"operation":"scene.create","params":{"type":"mesh","meshId":"<mesh ID>","position":{"relativeTo":"markedPosition","offset":[0,0,0]}}}
+{"operation":"scene.create","params":{"type":"mesh","meshId":"<mesh ID>","position":{"ref":"markedPosition","offset":[0,0,0]}}}
 ```
 
 ```json

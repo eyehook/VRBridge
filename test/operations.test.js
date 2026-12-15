@@ -135,7 +135,7 @@ test('invalid inputs have no side effects and partial material updates merge', a
 test('relative placement resolves world coordinates once and unavailable tracking rejects', async () => {
   const headset = { available: true, position: [0, 2, 0], orientation: [0, Math.SQRT1_2, 0, Math.SQRT1_2], emulatedPosition: false };
   const { call } = setup(async () => ({ headset }));
-  const target = { relativeTo: 'headset', offset: [0, 0, -1] };
+  const target = { ref: 'headset', offset: [0, 0, -1] };
   const { result } = await call('scene.create', { type: 'box', position: target });
   assert.ok(Math.abs(result.position[0] + 1) < 1e-12);
   assert.equal(result.position[1], 2);
@@ -416,7 +416,7 @@ test('grouping preserves evaluated pivots, uniform group scale, and playback', a
   near(await getPivot(), [9, 4, 2]);
   await run('animation.seek', { targetId: box.id, time: 2 });
   near(await getPivot(), [9, 6, 2]);
-  await run('group.delete', { id: 'Renamed' });
+  await run('scene.delete', { cascade: true, id: 'Renamed' });
   assert.deepEqual(await run('scene.list', {}), []);
   assert.deepEqual(await run('animation.list', {}), []);
 });
@@ -600,7 +600,7 @@ test('tracked parenting composes all inheritance modes, holds yaw and freezes lo
   near((await world(headset.id)).world.evaluated.position, [0, 0, 2]);
   await run('scene.delete', { id: player.id });
   const placed = await run('scene.create', { type: 'sphere',
-    position: { relativeTo: 'entity', id: headset.id, offset: [0, 1, 0] } });
+    position: { ref: 'entity', id: headset.id, offset: [0, 1, 0] } });
   near(placed.position, [0, 1, 2]);
 });
 
@@ -708,7 +708,7 @@ test('collection spatial triggers save ordered targets and prune deleted entries
     return reply.result;
   }
   const createBox = () => run('scene.create', { type: 'box' });
-  const target = id => ({ anchor: { kind: 'entity', id } });
+  const target = id => ({ anchor: { ref: 'entity', id } });
   const center = target((await createBox()).id);
   const first = target((await createBox()).id);
   const second = target((await createBox()).id);
@@ -716,7 +716,7 @@ test('collection spatial triggers save ordered targets and prune deleted entries
   const actions = [{ type: 'entity.setVisible', target: { ref: 'matchedTarget' }, value: false }];
   const source = { type: 'spatial', event: 'enter', volume, targets: [second, first] };
   const mixed = await state.execute('trigger.create', { actions, source: {
-    ...source, targets: [first, { anchor: { kind: 'reference', reference: 'headset' } }],
+    ...source, targets: [first, { anchor: { ref: 'headset' } }],
   } });
   assert.equal(mixed.error.code, 'INVALID_PARAMETERS');
   const unknown = await state.execute('trigger.create', { actions, source: { ...source, targets: [target('missing')] } });

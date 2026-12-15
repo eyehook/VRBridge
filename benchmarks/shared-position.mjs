@@ -14,7 +14,7 @@ const objects = Array.from({ length: 32 }, (_, i) => ({
 const source = { type: 'controller', hand: 'left', button: 'primary', event: 'press',
   intersection: { type: 'rayPlane', plane: { point: [0,0,0], normal: [0,1,0] }, maxDistance: 30 } };
 const actions = objects.map(({ id }, i) => ({ type: 'entity.setPosition', target: id,
-  position: i ? { ref: 'entityPosition', target: objects[i-1].id } : { ref: 'contactPosition' } }));
+  position: i ? { ref: 'entity', id: objects[i-1].id } : { ref: 'contactPosition' } }));
 await render({ type: 'scene.snapshot', objects, behaviors: { trigger: [{ id: 'test', definition: { source, actions } }] } });
 const events = [{ hand: 'left', button: 4, event: 'press' }];
 const samples = [];

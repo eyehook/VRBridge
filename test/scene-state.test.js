@@ -33,7 +33,7 @@ function viewer() {
   runtime.sync(definitions, true);
   return {
     runtime, definitions, run, call,
-    execute: definition => run('action.execute', definition),
+    execute: definition => run('action.execute', { actions: [definition] }),
     read: async key => (await run('state.inspect', { key })).value,
     tick: next => { time = next; runtime.evaluate([], true); },
   };
@@ -90,10 +90,11 @@ test('invalid state actions preserve values and report the first failing batch a
     [action('multiply', 'score', literal(Number.MAX_VALUE)), 'INVALID_PARAMETERS'],
     [{ ...action('clamp', 'score'), min: ref('bonus'), max: literal(10) }, 'INVALID_PARAMETERS'],
   ]) {
-    assert.equal((await call('action.execute', definition)).error.code, code);
+    const reply = await call('action.execute', { actions: [definition] });
+    assert.equal((reply.error ?? reply.result.error).code, code);
     assert.equal(await read('score'), 100);
   }
-  const batch = await run('action.executeBatch', { actions: [
+  const batch = await run('action.execute', { actions: [
     action('add', 'score', literal(1)), action('divide', 'score', literal(0)), action('resetAll'),
   ] });
   assert.equal(batch.completed, 1);
@@ -144,7 +145,7 @@ test('thresholds sample final state values, preserve trigger order, and defer ca
   ] }, true);
   tick(0);
   assert.equal(await read('status'), 'Ready');
-  await run('action.executeBatch', { actions: [action('set', 'score', literal(-1)), action('reset', 'score')] });
+  await run('action.execute', { actions: [action('set', 'score', literal(-1)), action('reset', 'score')] });
   tick(1);
   assert.equal(await read('status'), 'Ready');
 
@@ -201,7 +202,7 @@ test('conditional batches stop on nested failure and report the full path', asyn
   const toggle = action('toggle', 'active');
   assert.equal((await execute(branch(guard, toggle))).branches[0].selected, 'none');
   const check = { op: 'any', conditions: [guard, compare('ne', ref('status'), literal('Ready'))] };
-  const result = await run('action.executeBatch', { actions: [toggle, branch(check,
+  const result = await run('action.execute', { actions: [toggle, branch(check,
     action('set', 'bonus', literal(0)), branch(guard, action('divide', 'score', ref('bonus'))), toggle), toggle] });
   assert.equal(result.error.path, '/actions/1/then/1/then/0');
   assert.equal(result.completed, 1);
@@ -221,7 +222,7 @@ test('flow limits and types apply before any effects, even in skipped branches',
     branch(compare('gt', ref('active'), literal(false)), toggle),
     branch(compare('eq', ref('score'), literal('100')), toggle),
     branch(guard, { type: 'unknown' }), branch(guard, branch({ op: 'not', condition: {} }, toggle))]) {
-    const reply = await call('action.executeBatch', { actions: [toggle, invalid] });
+    const reply = await call('action.execute', { actions: [toggle, invalid] });
     assert.equal(reply.error.code, 'INVALID_PARAMETERS');
     assert.equal(await read('active'), false);
   }
@@ -300,5 +301,5 @@ test('timer deltas measure actual expirations, include missed intervals once and
   tick(6.5);
   assert.equal(await read('bonus'), 0.5);
   assert.equal((await call('trigger.invoke', { id: 't' })).error.code, 'INVALID_PARAMETERS');
-  assert.equal((await call('action.execute', action('set', 'bonus', dt))).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', { actions: [action('set', 'bonus', dt)] })).error.code, 'INVALID_PARAMETERS');
 });

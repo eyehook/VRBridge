@@ -1,3 +1,4 @@
+import { navigationDestination } from './position-schema.js';
 import { object } from './operations.js';
 
 const text = { type: 'string', minLength: 1, maxLength: 128 };
@@ -56,7 +57,6 @@ export const navigationOperations = {
   delete: { name: 'navigation.deleteMap', description: 'Delete an unreferenced navigation map.', parameters: byId, response: byId },
 };
 
-export const navigationDestination = { oneOf: [point, required({ kind: { enum: ['entity'] }, id: text })] };
 export const navigationBinding = object({
   name: text, groupId: text, mapId: text, destination: navigationDestination, speed: positive,
   pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, arrivalRadius: distance,

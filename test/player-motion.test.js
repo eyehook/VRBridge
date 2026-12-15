@@ -104,9 +104,9 @@ test('player actions validate, persist as bindings, and execute locally from tri
 
   const invalid = { ...route, motion: { mode: 'constant-speed', speed: Number.MIN_VALUE } };
   const bind = actions => ({ source: { type: 'manual' }, actions });
-  assert.equal((await call('action.execute', invalid)).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', { actions: [invalid] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('trigger.create', bind([invalid]))).error.code, 'INVALID_PARAMETERS');
-  assert.equal((await call('action.execute', { type: 'player.teleport', position: [0, 1, Infinity] })).error.code,
+  assert.equal((await call('action.execute', { actions: [{ type: 'player.teleport', position: [0, 1, Infinity] }] })).error.code,
     'INVALID_PARAMETERS');
 
   const obj = await run('scene.create', { type: 'box' });
@@ -118,11 +118,11 @@ test('player actions validate, persist as bindings, and execute locally from tri
   assert.deepEqual(position.toArray(), [0, 2, 0]);
   motion.advance(1);
   assert.deepEqual(position.toArray(), [0, 3.5, 0]);
-  assert.equal((await run('action.execute', teleport)).applied, true);
+  assert.equal((await run('action.execute', { actions: [teleport] })).completed, 1);
   assert.deepEqual(position.toArray(), [2, 8, 1]);
   assert.equal(motion.riding, false);
   assert.equal(Object.hasOwn(saved, 'playerMotion'), false);
-  await run('action.execute', route);
+  await run('action.execute', { actions: [route] });
   await run('scene.clear', {});
   assert.equal(motion.riding, false);
 });
@@ -227,10 +227,10 @@ test('banked ride batch restores offline, follows the seat and suspends one shar
   assert.equal((await inspect()).releaseReason, 'detached');
   assert.equal((await depart()).completed, 2);
   tick(40, 'admin');
-  await live('action.execute', { type: 'animation.pause', target: aliases.drive });
+  await live('action.execute', { actions: [{ type: 'animation.pause', target: aliases.drive }] });
   tick(41);
   assert.equal((await inspect()).playback, 'paused');
-  await live('action.execute', { type: 'player.teleport', position: [1, 2, 3] });
+  await live('action.execute', { actions: [{ type: 'player.teleport', position: [1, 2, 3] }] });
   assert.equal((await inspect()).attached, false);
 });
 
@@ -257,17 +257,17 @@ test('seat labels, offsets, dependencies, control conflicts and live deletion', 
   assert.equal(trigger.definition.actions[0].targetId, id);
   assert.equal((await run('scene.dependencies', { kind: 'entity', id })).inbound[0].from.id, trigger.id);
   for (const [op, params] of [
-    ['action.execute', { ...attach, localTransform: { rotation: [0, 0, 0, 0] } }],
-    ['action.execute', { ...attach, suspendWithPlayer: { animationId: 'unknown' } }],
+    ['action.execute', { actions: [{ ...attach, localTransform: { rotation: [0, 0, 0, 0] } }] }],
+    ['action.execute', { actions: [{ ...attach, suspendWithPlayer: { animationId: 'unknown' } }] }],
     ['parent.set', { children: [id], preserve: 'local', parent: { kind: 'reference', reference: 'player' } }],
     ['scene.update', { id, scale: 2 }],
     ['control.create', { min: 0, max: 1, initial: 0, inputs: [{ thumbstick: { hand: 'left', axis: 'x' }, rate: 1 }],
       tracks: [], playerPosition: { atMin: [0,0,0], atMax: [1,0,0] } }],
     ['animation.create', { targetId: id, property: 'scale', keyframes: [{ time: 0, value: 1 }, { time: 1, value: 2 }] }],
   ]) assert.equal((await state.execute(op, params)).success, false, op);
-  await run('action.execute', attach);
+  await run('action.execute', { actions: [attach] });
   assert.deepEqual((await run('player.inspectAttachment')).position, [2, 2, 1]);
-  await run('group.delete', { id });
+  await run('scene.delete', { cascade: true, id });
   assert.deepEqual(await run('trigger.list'), []);
   assert.equal((await run('player.inspectAttachment')).releaseReason, 'OBJECT_NOT_FOUND');
 });
@@ -298,7 +298,7 @@ test('suspension freezes banked followers as a set, including after reconnect', 
   render.registerDiagnostics(registry);
   const reconnect = () => render(structuredClone(state.snapshot().next().value[0]));
   await reconnect();
-  const { result } = await registry.dispatch({ operation: 'action.executeBatch', params: { actions: [
+  const { result } = await registry.dispatch({ operation: 'action.execute', params: { actions: [
     { type: 'player.attach', targetId: seat, suspendWithPlayer: { animationId: drive } },
     { type: 'animation.play', target: drive },
   ] } });

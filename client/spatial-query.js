@@ -1,4 +1,6 @@
 import { Box3, Matrix4, Ray, Sphere, Vector3 } from 'three';
+import { resolvePosition } from './position.js';
+import { OperationError } from './operations.js';
 import { setVolumeBounds } from './detection.js';
 
 export function createSpatialQueries(resolve, overlap) {
@@ -59,7 +61,7 @@ export function createSpatialQueries(resolve, overlap) {
 
   function query({ set, position, shape }) {
     const result = { source: 'runtime', matches: [], unavailable: [], indeterminate: [], boundsUpdated: 0, tested: 0 };
-    queryFrame.makeTranslation(...position);
+    queryFrame.makeTranslation(...resolvePosition(position, resolve, { cast }));
     setVolumeBounds(queryBounds, queryFrame, shape, padding);
     candidates(set, result, entry => {
       const found = overlap(shape, queryFrame, entry.frame, entry.target);
@@ -71,12 +73,12 @@ export function createSpatialQueries(resolve, overlap) {
 
   const start = new Vector3(), end = new Vector3(), point = new Vector3();
   const inverse = new Matrix4(), ray = new Ray(), sphere = new Sphere(), box = new Box3();
-  const sameAnchor = (a, b) => a.kind === b.kind && a.id === b.id && a.reference === b.reference;
+  const sameAnchor = (a, b) => a.ref === b.ref && a.id === b.id;
 
   function cast({ set, from, to, exclude }, endpoints) {
     const result = { source: 'runtime', hit: null, unavailable: [], boundsUpdated: 0, tested: 0 };
-    start.fromArray(from);
-    end.fromArray(to);
+    start.fromArray(resolvePosition(from, resolve, { field: 'from' }));
+    end.fromArray(resolvePosition(to, resolve, { field: 'to' }));
     queryBounds.set(start, start).expandByPoint(end);
     const length = start.distanceTo(end);
     let best = Infinity;
@@ -106,10 +108,12 @@ export function createSpatialQueries(resolve, overlap) {
   }
 
   function castBetween(source, excludeEndpoints = false) {
-    const from = resolve(source.from)?.elements.slice(12, 15);
-    const to = resolve(source.to)?.elements.slice(12, 15);
-    if (!from || !to) return null;
-    return cast({ ...source, from, to }, excludeEndpoints ? source : undefined);
+    try {
+      return cast(source, excludeEndpoints ? source : undefined);
+    } catch (error) {
+      if (!(error instanceof OperationError)) throw error;
+      return null;
+    }
   }
 
   function sight(source) {

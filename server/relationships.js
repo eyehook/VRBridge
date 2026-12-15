@@ -21,7 +21,7 @@ export function descendants(objects, root, recursive = true) {
 // timer names may be identical to IDs and must never be rewritten.
 export function visitBehavior(kind, d, visit) {
   const anchor = (value, path) => {
-    if (value?.kind === 'entity') visit('entity', value, 'id', path + '.id');
+    if (value?.ref === 'entity') visit('entity', value, 'id', path + '.id');
   };
   if (kind === 'navigation') {
     visit('entity', d, 'groupId', 'groupId');
@@ -50,7 +50,6 @@ export function visitBehavior(kind, d, visit) {
     visit('volume', source.cast, 'volume', 'source.cast.volume');
   }
   source.exclude?.forEach((_, i) => visit('volume', source.exclude, i, `source.exclude[${i}]`));
-  anchor(source.target?.anchor, 'source.target.anchor');
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
   for (const id of conditionKeys(d.condition)) visit('state', { id }, 'id', 'condition');
   function walk(list, base) {
@@ -64,7 +63,11 @@ export function visitBehavior(kind, d, visit) {
       }
       for (const field of ['position', 'destination']) {
         const point = action[field];
-        if (point?.ref === 'entityPosition') visit('entity', point, 'target', path + '.' + field + '.target');
+        anchor(point, path + '.' + field);
+        if (point?.type === 'cast') {
+          anchor(point.from, path + '.' + field + '.from');
+          anchor(point.to, path + '.' + field + '.to');
+        }
       }
       if (action.soundId) {
         visit('sound', action, 'soundId', `${path}.soundId`);

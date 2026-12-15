@@ -37,7 +37,7 @@ const authoringOperations = new Set([
   ...idCreators, 'navigation.replace', 'navigation.delete',
   'material.update', 'material.delete', 'scene.update', 'scene.delete', 'scene.clear', 'scene.setLocomotion',
   'environment.update', 'environment.reset',
-  'group.ungroup', 'group.delete', 'parent.set',
+  'group.ungroup', 'parent.set',
   'instances.add', 'instances.update', 'instances.remove', 'instances.replace',
   'path.delete', 'animation.follow', 'animation.update', 'animation.delete',
   'volume.replace', 'volume.delete', 'trigger.replace', 'trigger.delete', 'pressable.replace', 'pressable.delete', 'control.replace', 'control.delete',

@@ -8,7 +8,7 @@ import { resolvePosition } from '../client/position.js';
 import { createSceneState } from '../server/scene.js';
 
 const set = (target, position) => ({ type: 'entity.setPosition', target, position });
-const pivot = target => ({ ref: 'entityPosition', target });
+const pivot = target => ({ ref: 'entity', id: target });
 const plane = { type: 'rayPlane', plane: { point: [0,0,0], normal: [0,2,0] }, maxDistance: 5 };
 const ray = { ...plane, ray: { source: 'leftController' } };
 const source = { type: 'controller', hand: 'left', button: 'primary', event: 'press', intersection: plane };
@@ -24,11 +24,11 @@ test('current grip and target ray remain distinct through rig movement and track
   pointer.rotation.x = -Math.PI / 4;
   const input = { handedness: 'left', gripSpace: grip, targetRaySpace: pointer, targetRayMode: 'tracked-pointer' };
   tracking.update({ session: { inputSources: [input] }, getPose: transform => ({ transform }) }, {}, { transform: rig });
-  const resolve = ({ reference }) => {
-    const frame = tracking.frames.get(reference);
+  const resolve = ({ ref }) => {
+    const frame = tracking.frames.get(ref);
     return frame.status === 'current' && frame.matrix;
   };
-  near(resolvePosition({ relativeTo: 'leftController', offset: [0,0,-1] }, resolve), [2,2,1]);
+  near(resolvePosition({ ref: 'leftController', offset: [0,0,-1] }, resolve), [2,2,1]);
   near(resolvePosition(ray, resolve), [0,0,-2]);
   tracking.translate({ x: 1, y: 0, z: 0 }, true);
   near(resolvePosition(ray, resolve), [1,0,-2]);
@@ -64,13 +64,13 @@ test('world pivot assignment, same-list reads, reset, misses and immutable conta
     { ...group, id: 'b', parent: { kind: 'group', id: 'a', orientationInheritance: 'full' } },
     { ...group, id: 'c' },
   ] });
-  const batch = actions => run('action.executeBatch', { actions });
+  const batch = actions => run('action.execute', { actions });
   const result = await batch([set('b', [3,4,6]), set('c', pivot('b')), set('a', [2,0,0])]);
   assert.equal(result.completed, 3);
   near((await read('c')).world.position, [3,4,6]);
   near((await read('b')).positionOverride, [-1,2,-3]);
   near((await read('b')).world.position, [4,4,6]);
-  await run('action.execute', { type: 'entity.resetPosition', target: 'b' });
+  await run('action.execute', { actions: [{ type: 'entity.resetPosition', target: 'b' }] });
   near((await read('b')).world.position, [2,0,0]);
   const event = [{ hand: 'left', button: 4, event: 'press' }];
   matrix.setPosition(0,-1,0);
@@ -119,4 +119,66 @@ test('saved expressions validate owners in either edit order and remap internal 
   await run('trigger.delete', { id: trigger.id });
   await run('animation.create', track);
   assert.equal((await bridge.execute('trigger.create', define(pivot(id)))).error.code, 'POSITION_OWNED');
+});
+
+test('one reference syntax for marked positions, offset casts, queries and detach actions', async () => {
+  const registry = createRegistry();
+  let mark, exit;
+  const playerMotion = { stop() {}, followControl() {}, execute(action) { exit = action.position; } };
+  const render = createSceneRenderer(new Scene(), new Map(), { playerMotion, readMark: () => mark });
+  render.registerBehaviors(registry);
+  render.registerDiagnostics(registry);
+  const group = { type: 'group', visible: true, scale: 1, rotation: [0,0,0,1] };
+  const wall = { anchor: pivot('wall'), querySets: ['test'], shape: { type: 'sphere', radius: 1 } };
+  await render({ type: 'scene.snapshot', objects: [
+    { ...group, id: 'wall', position: [0,0,-4] },
+    { ...group, id: 'origin', position: [0,0,0], scale: 3, rotation: [0,1,0,0] },
+  ], behaviors: { volume: [{ id: 'v', definition: wall }] } });
+  const call = (operation, params) => registry.dispatch({ requestId: 'point', operation, params });
+  const execute = actions => call('action.execute', { actions });
+  const from = { ref: 'markedPosition' };
+  const segment = { set: 'test', from, to: { ...pivot('origin'), offset: [0,0,6] } };
+  const cast = { type: 'cast', ...segment };
+  assert.equal((await call('spatial.cast', segment)).error.code, 'MARK_UNAVAILABLE');
+  mark = [0,0,0];
+  const { result: { hit } } = await call('spatial.cast', segment);
+  near(hit.position, [0,0,-3]);
+  const query = await call('spatial.query', { set: 'test', position: cast, shape: { type: 'sphere', radius: 0.1 } });
+  assert.equal(query.result.matches[0].id, 'v');
+  const result = await execute([{ type: 'player.detach', position: cast }, set('origin', { ...cast, set: 'empty' }),
+    set('origin', [10,0,0])]);
+  near(exit, hit.position);
+  assert.equal(result.result.completed, 1);
+  assert.equal(result.result.error.code, 'NO_INTERSECTION');
+  assert.equal(result.result.remaining, 1);
+  const read = await call('scene.inspectTransform', { id: 'origin' });
+  near(read.result.world.position, [0,0,0]);
+  assert.equal((await execute([set('origin', { ...cast, from: cast })])).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await execute([{ type: 'player.detach', preserveWorld: true }])).error.code, 'INVALID_PARAMETERS');
+});
+
+test('cast dependencies survive cloning and cascade cleanup lists deleted IDs', async () => {
+  const bridge = createSceneState({ maxObjects: 32, maxScale: 20, maxDimension: 20 },
+    { initial: { objects: [], nextId: 0 }, save: async () => {}, publish() {} });
+  async function run(op, params) {
+    const reply = await bridge.execute(op, params);
+    assert.ok(reply.success, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const { id } = await run('group.create', { label: 'Probe' });
+  const child = await run('scene.create', { type: 'box', parent: { kind: 'group', id } });
+  const cast = { type: 'cast', from: pivot(child.id), to: [1,0,0], set: 'walls' };
+  const definition = { source: { type: 'manual' }, actions: [set(id, cast)] };
+  const { id: trigger } = await run('trigger.create', definition);
+  const dependencies = await run('scene.dependencies', { id: child.id });
+  assert.ok(dependencies.inbound.some(edge => edge.field === 'actions[0].position.from.id'));
+  const { ids } = await run('scene.clone', { id, behaviors: 'internal', offset: [1,0,0] });
+  const copy = await run('trigger.get', { id: ids[trigger] });
+  assert.deepEqual(copy.definition.actions[0].position.from, pivot(ids[child.id]));
+  const { revision } = await run('scene.delete', { id: ids[id], preview: true });
+  const removed = await run('scene.delete', { id: ids[id], cascade: true, revision });
+  assert.deepEqual(removed.deletedIds, [ids[id], ids[child.id]]);
+  await run('scene.delete', { id: child.id });
+  assert.deepEqual(await run('trigger.list', {}), []);
+  assert.equal((await bridge.execute('trigger.create', definition)).error.code, 'OBJECT_NOT_FOUND');
 });

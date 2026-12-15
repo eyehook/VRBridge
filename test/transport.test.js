@@ -166,7 +166,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       socket.terminate();
     }
     for (const { id } of defaults) await run('scene.delete', { id });
-    await run('group.delete', { id: group.id });
+    await run('scene.delete', { cascade: true, id: group.id });
     await stopBridge();
     base = await startBridge();
     assert.deepEqual((await run('scene.list', { filter: { type: 'light' } })).items, []);
@@ -321,7 +321,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const { result: [savedArch] } = await call('scene.list');
   assert.equal(savedArch.name, 'Arch');
   assert.equal((await call('scene.create', {
-    type: 'box', position: { relativeTo: 'markedPosition', offset: [0, 0, 0] },
+    type: 'box', position: { ref: 'markedPosition', offset: [0, 0, 0] },
   })).error.code, 'DISCONNECTED');
   assert.equal((await post({ operation: 'test.echo' })).status, 404);
   assert.equal((await post({ operation: 'scene.create', params: { type: 'unknown' } })).status, 400);
@@ -348,7 +348,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
     'api.describe', 'api.capacity', 'diagnostics.status', 'material.create', 'material.update', 'material.get', 'material.list', 'material.delete', 'scene.dependencies', 'scene.clone',
-    'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup', 'group.delete',
+    'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup',
     'instances.create', 'instances.replace', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'environment.get', 'environment.update', 'environment.reset', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
     'terrain.getHeight',
@@ -366,8 +366,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
-    'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.executeBatch',
-    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'action.execute', 'scene.validateBatch', 'scene.applyBatch',
+    'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
@@ -510,7 +510,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     socket.on('message', receive);
   });
   const { result: movedArch } = await call('scene.update', {
-    id: savedArch.id, position: { relativeTo: 'markedPosition', offset: [0, 0.25, 0] },
+    id: savedArch.id, position: { ref: 'markedPosition', offset: [0, 0.25, 0] },
   });
   assert.deepEqual(movedArch.position, [5, 1.25, -6]);
   assert.deepEqual(await delta, { type: 'scene.upsert', object: movedArch,
@@ -991,9 +991,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(stats.paused, false);
     assert.equal(stats.submittedSlots, 30);
     const burst = { type: 'particles.burst', target: emitter.id, position: [1, 2, 3], count: 12 };
-    const preview = await call('action.execute', burst);
-    assert.deepEqual(preview.result.burst, { requested: 12, spawned: 12, skipped: 0, position: burst.position });
-    assert.deepEqual((await call('particles.stats', { id: emitter.id })).result.lastBurst, preview.result.burst);
+    const preview = await call('action.execute', { actions: [burst] });
+    const [{ index, target, ...statsBurst }] = preview.result.bursts;
+    assert.equal(index, 0);
+    assert.equal(target, emitter.id);
+    assert.deepEqual(statsBurst, { requested: 12, spawned: 12, skipped: 0, position: burst.position });
+    assert.deepEqual((await call('particles.stats', { id: emitter.id })).result.lastBurst, statsBurst);
     assert.equal(stats.simulationSpace, 'world');
     assert.equal((await call('particles.stats', { id: disabled.id })).result.submittedSlots, 0);
     await call('particles.pause', { id: emitter.id });
@@ -1103,7 +1106,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('navigation.inspect', bindingKey)).error.code, 'DISCONNECTED');
     assert.equal((await call('navigation.deleteMap', { mapId: baked.result.mapId })).error.code, 'NAVIGATION_CONFLICT');
     assert.deepEqual((await call('navigation.delete', bindingKey)).result, bindingKey);
-    await call('group.delete', { id: rover.id });
+    await call('scene.delete', { cascade: true, id: rover.id });
     const query = { mapId: baked.result.mapId, start: [10.25,0.75,20.25], destination: [10.75,2.25,20.75] };
     const route = await call('navigation.findPath', query);
     assert.equal(route.result?.found, true, JSON.stringify(route));
@@ -1282,12 +1285,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       path: { interpolation: 'linear', closed: false, points: [[0, 0, 0], [5, 0, 0]] },
       motion: { mode: 'constant-speed', speed: 5 },
     });
-    const anchor = { kind: 'entity', id: door.id };
+    const anchor = { ref: 'entity', id: door.id };
     const volume = await run('volume.create', {
       anchor, shape: { type: 'box', dimensions: [1, 2, 0.1] },
       querySets: ['occluders', 'solid'],
     });
-    const endpoint = async z => ({ kind: 'entity', id: (await run('scene.create', { type: 'box', position: [0,0,z] })).id });
+    const endpoint = async z => ({ ref: 'entity', id: (await run('scene.create', { type: 'box', position: [0,0,z] })).id });
     const from = await endpoint(-2), to = await endpoint(2);
     const sight = await run('trigger.create', {
       source: { type: 'lineOfSight', event: 'clear', set: 'occluders', from, to },
@@ -1334,7 +1337,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         assert.equal(reply.success, true, JSON.stringify(reply.error));
         return reply.result;
       }
-      await local('action.execute', { type: 'animation.seek', target: animation.id, time: 1 });
+      await local('action.execute', { actions: [{ type: 'animation.seek', target: animation.id, time: 1 }] });
       render.tick();
       const inspected = await local('trigger.inspect', { id: sight.id });
       assert.equal(inspected.overlap, true);
@@ -1357,13 +1360,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const { result: box } = await call('scene.create', { type: 'box' });
     const { result: assembly } = await call('group.create', { label: 'Controls', children: [box.id] });
     const { result: volume } = await call('volume.create', {
-      anchor: { kind: 'entity', id: box.id }, shape: { type: 'sphere', radius: 2 },
+      anchor: { ref: 'entity', id: box.id }, shape: { type: 'sphere', radius: 2 },
     });
     const { result: trigger } = await call('trigger.create', {
       once: true,
-      source: { type: 'spatial', event: 'enter', volume: volume.id, target: {
-        anchor: { kind: 'reference', reference: 'headset' },
-      } },
+      source: { type: 'spatial', event: 'enter', volume: volume.id, targets: [{
+        anchor: { ref: 'headset' },
+      }] },
       actions: [{ type: 'entity.setVisible', target: box.id, value: false }],
     });
     const { result: pressable } = await call('pressable.create', {
@@ -1394,13 +1397,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(summary.source, 'savedScene');
     assert.equal(summary.objectCount, 2);
     assert.deepEqual(summary.entities, [{ id: assembly.id, type: 'group', label: 'Controls', childCount: 1 }]);
-    assert.deepEqual(summary.volumes, [{ id: volume.id, anchor: { kind: 'entity', id: box.id } }]);
+    assert.deepEqual(summary.volumes, [{ id: volume.id, anchor: { ref: 'entity', id: box.id } }]);
     assert.deepEqual(summary.pressables, [{ id: pressable.id, target: box.id }]);
     assert.deepEqual(summary.controls, [{
       id: playerControl.result.id, pressables: [pressable.id], tracks: [], drivesPlayer: true,
     }]);
     assert.deepEqual(summary.triggers[0], {
-      id: trigger.id, source: { type: 'spatial', event: 'enter', volume: volume.id, anchor: { kind: 'reference', reference: 'headset' } },
+      id: trigger.id, source: { type: 'spatial', event: 'enter', volume: volume.id, targetCount: 1 },
       actions: [{ type: 'entity.setVisible', target: box.id }],
     });
     assert.equal((await call('diagnostics.sceneLoad')).error.code, 'DISCONNECTED');
@@ -1533,7 +1536,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         else await render(message);
       });
       assert.equal((await run('timer.inspect', { id: timer.id })).expirations, 1);
-      await run('action.execute', { type: 'timer.create', target: 'ephemeral', delay: 100 });
+      await run('action.execute', { actions: [{ type: 'timer.create', target: 'ephemeral', delay: 100 }] });
       assert.equal((await run('timer.inspect', { id: 'ephemeral', scope: 'temporary' })).running, true);
       assert.deepEqual(await run('timer.list'), [timer]);
       await run('timer.delete', { id: timer.id });
@@ -1576,12 +1579,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const guarded = await run('trigger.create', { source, condition, actions: [flow] });
     const badFlow = { ...flow, else: [{ type: 'state.reset', key: 'missing' }] };
     assert.equal((await call('trigger.replace', { id: guarded.id, definition: { source, actions: [badFlow] } })).error.code, 'OBJECT_NOT_FOUND');
-    assert.equal((await call('action.execute', badFlow)).error.code, 'OBJECT_NOT_FOUND');
+    assert.equal((await call('action.execute', { actions: [badFlow] })).error.code, 'OBJECT_NOT_FOUND');
     const badRandom = { ...randomAction, operand: { ref: 'random', range: [5, 5] } };
     assert.equal((await call('trigger.replace', {
       id: randomTrigger.id, definition: { source, actions: [badRandom] },
     })).error.code, 'INVALID_PARAMETERS');
-    assert.equal((await call('action.execute', badRandom)).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('action.execute', { actions: [badRandom] })).error.code, 'INVALID_PARAMETERS');
     const blocked = await call('state.delete', { key: 'bonus' });
     assert.equal(blocked.error.code, 'INVALID_PARAMETERS');
     assert.match(blocked.error.message, new RegExp(trigger.id));
@@ -1646,13 +1649,13 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.equal((await call('state.inspect', { key: 'unknown' })).error.code, 'OBJECT_NOT_FOUND');
       assert.equal((await run('trigger.invoke', { id: guarded.id })).branches[0].selected, 'then');
       assert.equal((await run('trigger.inspect', { id: guarded.id })).lastCondition.result, true);
-      assert.equal((await run('action.execute', flow)).branches[0].selected, 'then');
+      assert.equal((await run('action.execute', { actions: [flow] })).branches[0].selected, 'then');
       assert.equal((await run('trigger.invoke', { id: trigger.id })).completed, 2);
       assert.equal((await inspect()).value, 300);
       assert.deepEqual(await run('state.get', { key: 'score' }), score);
       await run('state.update', { key: 'score', initial: 75 });
       assert.equal((await inspect()).value, 300);
-      await run('action.execute', { type: 'state.reset', key: 'score' });
+      await run('action.execute', { actions: [{ type: 'state.reset', key: 'score' }] });
       assert.deepEqual(await run('state.inspectAll'), {
         source: 'runtime', entries: [{ key: 'score', value: 75 }, { key: 'bonus', value: 50 }, { key: 'rounds', value: 3 }],
       });
@@ -1840,7 +1843,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
     const action = await viewer.dispatch({
       requestId: 'test', operation: 'action.execute',
-      params: { type: 'animation.seek', target: tracks[2].id, time: 5 },
+      params: { actions: [{ type: 'animation.seek', target: tracks[2].id, time: 5 }] },
     });
     assert.equal(action.success, true, JSON.stringify(action.error));
     render.tick(performance.now());
@@ -2072,7 +2075,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         targetId: { $ref: 'lens' }, property: 'color',
         keyframes: [{ time: 0, value: '#000000' }, { time: 1, value: '#ffffff' }],
       } },
-      { operation: 'group.delete', params: { id: 'Existing' } },
+      { operation: 'scene.delete', params: { cascade: true, id: 'Existing' } },
       { operation: 'group.create', params: { label: 'Existing' } },
       { operation: 'input.setMode', params: { mode: 'admin' } },
       { operation: 'scene.validateBatch', params: { operations } },
@@ -2374,7 +2377,7 @@ test('portable courtyard uses published schemas and continues through an offline
   assert.equal((await run('state.inspect', { key: 'arrivals' })).value, 1);
   assert.deepEqual((await run('trigger.inspect', { id: aliases.arrival })).last.match, local.result.lastTerminal);
   assert.equal(loads, 1);
-  await run('action.execute', { type: 'navigation.goTo', target: key.id, destination: query.start });
+  await run('action.execute', { actions: [{ type: 'navigation.goTo', target: key.id, destination: query.start }] });
   await finish();
   await target.stopBridge();
   for (let i = 47; i <= 90; i++) render.tick(i * 100);

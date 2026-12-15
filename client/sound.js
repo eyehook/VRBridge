@@ -1,7 +1,7 @@
 import { OperationError } from './operations.js';
 
 const limit = 16;
-const headset = { kind: 'reference', reference: 'headset' };
+const headset = { ref: 'headset' };
 
 function position(node, m) {
   node.positionX.value = m[12];

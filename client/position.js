@@ -1,6 +1,6 @@
-import { Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { OperationError } from './operations.js';
-import { worldPosition } from './api-schema.js';
+import { worldPosition } from './position-schema.js';
 
 export function validatePlane(expression) {
   if (expression?.type !== 'rayPlane') return;
@@ -11,13 +11,14 @@ export function validatePlane(expression) {
   return length;
 }
 
-export function resolvePosition(e, resolve, match, field = 'position', hand) {
+export function resolvePosition(e, resolve, { match, field = 'position', hand, cast } = {}) {
   function fail(code, message) {
-    throw new OperationError(code, field + ' (' + (e.ref ?? e.type ?? e.relativeTo ?? 'literal') + '): ' + message);
+    throw new OperationError(code, field + ' (' + (e.ref ?? e.type ?? 'literal') + '): ' + message);
   }
   function frame(anchor) {
     const matrix = resolve(anchor);
-    if (!matrix) fail('TRACKING_UNAVAILABLE', 'No current frame for ' + (anchor.id ?? anchor.reference));
+    if (!matrix && anchor.ref === 'markedPosition') fail('MARK_UNAVAILABLE', 'No confirmed spatial mark.');
+    if (!matrix) fail('TRACKING_UNAVAILABLE', 'No current frame for ' + (anchor.id ?? anchor.ref));
     return matrix;
   }
   let point;
@@ -25,14 +26,24 @@ export function resolvePosition(e, resolve, match, field = 'position', hand) {
   else if (e.ref === 'contactPosition') {
     if (!match?.position) fail('CONTACT_UNAVAILABLE', 'This event has no hit.');
     point = match.position.slice();
-  } else if (e.ref === 'entityPosition') {
-    point = new Vector3().setFromMatrixPosition(frame({ kind: 'entity', id: e.target })).toArray();
-  } else if (e.relativeTo) {
-    point = new Vector3().fromArray(e.offset).applyMatrix4(frame({ kind: 'reference', reference: e.relativeTo })).toArray();
+  } else if (e.ref) {
+    const matrix = frame(e);
+    const pivot = new Vector3().setFromMatrixPosition(matrix);
+    if (e.offset) {
+      const rotation = new Quaternion();
+      matrix.decompose(pivot, rotation, new Vector3());
+      pivot.add(new Vector3().fromArray(e.offset).applyQuaternion(rotation));
+    }
+    point = pivot.toArray();
+  } else if (e.type === 'cast') {
+    const result = cast(e);
+    if (result.unavailable.length) fail('TRACKING_UNAVAILABLE', 'Cast has unavailable volumes.');
+    if (!result.hit) fail('NO_INTERSECTION', 'No volume hit in ' + e.set);
+    point = result.hit.position;
   } else {
     const length = validatePlane(e);
     const reference = (e.ray?.source ?? hand + 'Controller') + 'Ray';
-    const matrix = frame({ kind: 'reference', reference });
+    const matrix = frame({ ref: reference });
     const origin = new Vector3().setFromMatrixPosition(matrix);
     const direction = new Vector3(0, 0, -1).transformDirection(matrix);
     const normal = new Vector3().fromArray(e.plane.normal).divideScalar(length);

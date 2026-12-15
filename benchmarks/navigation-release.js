@@ -93,7 +93,10 @@ async function measure(directory) {
         assert.ok(reply.success, JSON.stringify(reply.error));
         return reply.result;
       }
-      const action = data => live('action.execute', data);
+      async function action(data) {
+        const result = await live('action.execute', { actions: [data] });
+        assert.equal(result.completed, 1, JSON.stringify(result.error));
+      }
       const seek = time => action({ type: 'animation.seek', target: track.id, time });
       await action({ type: 'animation.pause', target: track.id });
       await seek(0);

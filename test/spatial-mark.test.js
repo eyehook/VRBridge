@@ -85,7 +85,7 @@ test('only confirmed marks are discoverable and usable for independent managed o
   const { ready, call, frame, helpers, endSession } = setup();
   await ready;
   const [marker] = helpers;
-  const position = { relativeTo: 'markedPosition', offset: [0, 0.5, 0] };
+  const position = { ref: 'markedPosition', offset: [0, 0.5, 0] };
   const { operations } = (await call('api.describe')).result;
   assert.ok(operations.some(({ name }) => name === 'player.getMarkedPosition'));
   assert.equal((await call('player.getMarkedPosition', { preview: true })).error.code, 'INVALID_PARAMETERS');

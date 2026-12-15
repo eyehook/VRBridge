@@ -125,7 +125,7 @@ test('validation, live blocker motion, new support and visibility ownership', as
   assert.equal((await call('navigation.listMaps'))[0].fresh, false);
   await call('navigation.bake', { ...settings, mapId: map.mapId });
   const visibility = { type: 'entity.setVisible', target: floor.id, value: false };
-  assert.equal((await state.execute('action.execute', visibility)).error.code, 'NAVIGATION_CONFLICT');
+  assert.equal((await state.execute('action.execute', { actions: [visibility] })).error.code, 'NAVIGATION_CONFLICT');
   await call('trigger.create', { source: { type: 'manual' }, actions: [visibility] });
   assert.equal((await call('navigation.listMaps'))[0].fresh, false);
   assert.match((await state.execute('navigation.bake', settings)).error.message, new RegExp(floor.id));
@@ -183,7 +183,7 @@ test('viewer restores authored visibility on bake and protects support until inv
   const scene = new Scene(), render = createSceneRenderer(scene), registry = createRegistry();
   render.registerBehaviors(registry);
   const hide = () => registry.dispatch({ requestId: 'test', operation: 'action.execute',
-    params: { type: 'entity.setVisible', target: id, value: false } });
+    params: { actions: [{ type: 'entity.setVisible', target: id, value: false } ] }});
   await render(state.snapshot().next().value[0]);
   const mesh = scene.getObjectByProperty('isMesh', true);
   assert.equal((await hide()).success, true);
@@ -191,7 +191,7 @@ test('viewer restores authored visibility on bake and protects support until inv
   await call('navigation.bake', settings);
   await render(changes.at(-1));
   assert.equal(mesh.visible, true);
-  assert.equal((await hide()).error.code, 'NAVIGATION_CONFLICT');
+  assert.equal((await hide()).result.error.code, 'NAVIGATION_CONFLICT');
   await call('scene.update', { id, position: [0,1.5,0] });
   await render(changes.at(-1));
   assert.equal((await hide()).success, true);

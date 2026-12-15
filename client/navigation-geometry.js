@@ -1,6 +1,6 @@
 import { Box3, Matrix4, Ray, Triangle, Vector3 } from 'three';
 import { createTransformEvaluator, entityMatrix } from './animation.js';
-import { spatialTargets, usesMatchedTarget } from './behavior-schema.js';
+import { usesMatchedTarget } from './behavior-schema.js';
 import { leaves } from './conditions.js';
 import { buildIndex } from './detection.js';
 import { createHeightfield } from './heightfield.js';
@@ -22,7 +22,7 @@ export function navigationInputs({ objects, animations = [], behaviors = {} }, e
       if (action.type === 'entity.setPosition') driven.add(action.target);
       if (action.type !== 'entity.setVisible') continue;
       if (usesMatchedTarget(action)) {
-        for (const { anchor } of spatialTargets(source)) mutable.add(anchor.id);
+        for (const { anchor } of source.targets) mutable.add(anchor.id);
       } else mutable.add(action.target);
     }
   }

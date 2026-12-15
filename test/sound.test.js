@@ -50,14 +50,14 @@ async function fixture(t, initial = { objects: [], nextId: 0 }, ok = true) {
 test('audio activation, overlapping effects, replacement, limits and reset', async t => {
   const { context, render, run, call, restore, fetch } = await fixture(t);
   const inspect = () => run('sound.inspect');
-  assert.equal((await call('action.execute', play)).error.code, 'AUDIO_BLOCKED');
+  assert.equal((await call('action.execute', { actions: [play] })).result.error.code, 'AUDIO_BLOCKED');
   assert.equal((await inspect()).lastError.code, 'AUDIO_BLOCKED');
   render.activateAudio();
   assert.equal((await inspect()).ready, true);
   for (const bad of [{ ...play, loop: true }, { ...play, volume: 2 }, { ...stop, channel: '' }]) {
-    assert.equal((await call('action.execute', bad)).error.code, 'INVALID_PARAMETERS');
+    assert.equal((await call('action.execute', { actions: [bad] })).error.code, 'INVALID_PARAMETERS');
   }
-  const batch = await run('action.executeBatch', { actions: [play, play, loop, loop, { ...play, soundId: 'missing' }, stop] });
+  const batch = await run('action.execute', { actions: [play, play, loop, loop, { ...play, soundId: 'missing' }, stop] });
   assert.equal(batch.completed, 4);
   assert.equal(batch.error.code, 'SOUND_NOT_FOUND');
   assert.equal(batch.remaining, 1);
@@ -67,14 +67,14 @@ test('audio activation, overlapping effects, replacement, limits and reset', asy
   await restore();
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal((await inspect()).activeCount, 2);
-  await run('action.execute', stop);
-  await run('action.execute', stop);
+  await run('action.execute', { actions: [stop] });
+  await run('action.execute', { actions: [stop] });
   assert.equal((await inspect()).activeCount, 1);
-  for (let i = 1; i < 16; i++) await run('action.execute', play);
-  assert.equal((await call('action.execute', play)).error.code, 'VOICE_LIMIT');
+  for (let i = 1; i < 16; i++) await run('action.execute', { actions: [play] });
+  assert.equal((await call('action.execute', { actions: [play] })).result.error.code, 'VOICE_LIMIT');
   await render({ type: 'scene.clear' });
   assert.equal((await inspect()).activeCount, 0);
-  await run('action.execute', loop);
+  await run('action.execute', { actions: [loop] });
   await render({ type: 'scene.sounds', sounds: [] });
   assert.equal((await inspect()).activeCount, 0);
 });
@@ -86,7 +86,7 @@ test('saved controller and pressable sounds restore offline, track anchors and p
     target: id, axis: [0, 0, 1], shape: { type: 'box', dimensions: [0.2, 0.2, 0.1] },
     travel: 0.02, threshold: 0.015, returnSpeed: 0.1,
   });
-  const anchor = { kind: 'entity', id };
+  const anchor = { ref: 'entity', id };
   const source = { type: 'controller', hand: 'right', button: 'primary', event: 'press' };
   const trigger = { source, actions: [{ ...loop, anchor }] };
   const params = { operations: [{ operation: 'trigger.create', params: trigger }] };
@@ -128,7 +128,7 @@ test('missing assets are visible in scene load, sound inspection and execution e
   const report = await registry.dispatch({ operation: 'diagnostics.sceneLoad', params: {} });
   assert.equal(report.result.sounds[0].status, 'unavailable');
   assert.equal((await run('sound.inspect')).assets[0].status, 'unavailable');
-  assert.equal((await call('action.execute', play)).error.code, 'SOUND_UNAVAILABLE');
+  assert.equal((await call('action.execute', { actions: [play] })).result.error.code, 'SOUND_UNAVAILABLE');
 });
 
 test('spatial playback follows animated parents and cloned anchors share the asset', async t => {
@@ -141,12 +141,12 @@ test('spatial playback follows animated parents and cloned anchors share the ass
     keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [3, 0, 0] }],
   });
   const trigger = await run('trigger.create', { source: { type: 'manual' },
-    actions: [{ ...loop, anchor: { kind: 'entity', id: child.id } }] });
+    actions: [{ ...loop, anchor: { ref: 'entity', id: child.id } }] });
   await run('trigger.invoke', { id: trigger.id });
   await run('animation.seek', { id: track.id, time: 1 });
   render.tick();
   assert.equal(context.panners[0].positionX.value, 3);
   const clone = await run('scene.clone', { id: group.id, label: 'Second panel', behaviors: 'internal', externalReferences: 'reject' });
   const copy = await run('trigger.get', { id: clone.ids[trigger.id] });
-  assert.deepEqual(copy.definition.actions[0], { ...loop, anchor: { kind: 'entity', id: clone.ids[child.id] } });
+  assert.deepEqual(copy.definition.actions[0], { ...loop, anchor: { ref: 'entity', id: clone.ids[child.id] } });
 });

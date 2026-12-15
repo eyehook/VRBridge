@@ -4,8 +4,8 @@ import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
 import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
 import { object } from './operations.js';
-import { planeFields, pathMotion, thumbstickAxis, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
-import { parentReferences } from './parenting.js';
+import { pathMotion, thumbstickAxis, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
+import { anchor, segment, castFilter, intersection, positionExpression } from './position-schema.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
 const boolean = { type: 'boolean' };
@@ -20,7 +20,6 @@ const timerSchedule = {
   delay: { type: 'number', minimum: 0, maximum: 86400 },
   interval: { type: 'number', minimum: 0.05, maximum: 86400 },
 };
-const anchor = choices(tagged('kind', 'entity', { id }), tagged('kind', 'reference', { reference: { enum: parentReferences } }));
 const target = object({ anchor, dimensions: tuple(3, positive), offset: tuple(3) }, ['anchor']);
 const queryShape = choices(
   tagged('type', 'sphere', { radius: positive }),
@@ -35,26 +34,17 @@ const collisionTarget = choices(
 const velocity = tuple(3, { type: 'number', minimum: -1000, maximum: 1000 });
 const motion = object({ name: id, target: id, radius: positive, velocity }, ['target', 'radius']);
 const exclusions = list(id, 256);
-const expressions = [
-  tagged('ref', 'entityPosition', { target: id }),
-  object({ relativeTo: { enum: parentReferences }, offset: worldPosition }, ['relativeTo', 'offset']),
-  tagged('type', 'rayPlane', { ...planeFields,
-    ray: object({ source: { enum: ['leftController', 'rightController'] } }, ['source']) }),
-];
-const position = choices(worldPosition, ...expressions);
+const position = positionExpression();
 const contactPosition = tagged('ref', 'contactPosition');
 const source = choices(
-  tagged('type', 'lineOfSight', { from: anchor, to: anchor, set: id, exclude: exclusions,
+  tagged('type', 'lineOfSight', { ...segment, exclude: exclusions,
     event: { enum: ['clear', 'blocked'] } }, ['exclude']),
-  tagged('type', 'collision', { motion: id, target: collisionTarget }),
   tagged('type', 'collision', { motion: id, targets: { ...list(collisionTarget, 1024), minItems: 1 } }),
-  tagged('type', 'spatial', { ...spatialFields, target }),
   tagged('type', 'spatial', { ...spatialFields, targets: { ...list(target, 1024), minItems: 1 } }),
   tagged('type', 'controller', {
     hand: { enum: ['left', 'right'] }, event: { enum: ['press', 'release'] },
     button: { enum: ['trigger', 'grip', 'touchpad', 'thumbstick', 'primary', 'secondary'] },
-    cast: object({ from: anchor, to: anchor, set: id, volume: id }, ['from', 'to', 'set', 'volume']),
-    intersection: tagged('type', 'rayPlane', planeFields),
+    cast: castFilter, intersection,
   }, ['cast', 'intersection']),
   tagged('type', 'thumbstick', {
     hand: { enum: ['left', 'right'] }, direction: { enum: stickDirections }, event: { enum: ['enter', 'exit'] },
@@ -87,16 +77,27 @@ export function contactValue(mapping, match) {
 }
 
 const soundFields = { soundId: id, anchor, volume: { type: 'number', minimum: 0, maximum: 1 }, channel: id };
-export const actionSchema = choices(
+function positionActions(event) {
+  const field = schema => event ? choices(...schema.oneOf, contactPosition) : schema;
+  const point = field(position);
+  const teleport = field(positionExpression({ ...worldPosition, items: randomNumber(worldPosition.items) }));
+  return [
+    tagged('type', 'particles.burst', { target: id, count: burstCount, position: point }),
+    tagged('type', 'entity.setPosition', { target: id, position: point }),
+    tagged('type', 'navigation.goTo', { target: id, destination: point }),
+    tagged('type', 'player.detach', { position: point }, ['position']),
+    { ...tagged('type', 'player.teleport', { position: teleport }),
+      description: 'Set the player rig origin to a world position in meters. Ends an active ride.' },
+  ];
+}
+
+const commonActions = [
   flowSchema,
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [false] } }, ['anchor', 'volume', 'channel', 'loop']),
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [true] } }, ['anchor', 'volume']),
   tagged('type', 'sound.stop', { channel: id }),
-  tagged('type', 'particles.burst', { target: id, count: burstCount, position }),
-  tagged('type', 'entity.setPosition', { target: id, position }),
   tagged('type', 'entity.resetPosition', { target: id }),
   ...stateActions,
-  tagged('type', 'navigation.goTo', { target: id, destination: position }),
   tagged('type', 'navigation.stop', { target: id }),
   tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
@@ -105,9 +106,6 @@ export const actionSchema = choices(
     targetId: id, localTransform: object({ position: worldPosition, rotation: tuple(4) }),
     suspendWithPlayer: object({ animationId: id }, ['animationId']),
   }, ['localTransform', 'suspendWithPlayer']),
-  tagged('type', 'player.detach', { preserveWorld: { enum: [true] }, position: worldPosition }, ['preserveWorld', 'position']),
-  { ...tagged('type', 'player.teleport', { position: choices({ ...worldPosition, items: randomNumber(worldPosition.items) }, ...expressions) }),
-    description: 'Set the player rig origin to an absolute world position in meters. Ends an active ride.' },
   { ...tagged('type', 'player.followPath', { pathId: id, motion: pathMotion }),
     description: 'Ride a saved world path once with an independent motion profile.' },
   { ...tagged('type', 'player.followPath', { path: worldPath, motion: pathMotion }),
@@ -123,7 +121,8 @@ export const actionSchema = choices(
   tagged('type', 'timer.delete', { target: id, scope: { enum: ['temporary'] } }, ['scope']),
   ...['particles.setEnabled', 'entity.setVisible', 'trigger.setEnabled'].map(type =>
     tagged('type', type, { target: id, value: boolean })),
-);
+];
+export const actionSchema = choices(...commonActions, ...positionActions(false));
 
 const volume = choices(
   object({ anchor, shape: queryShape, debug: boolean, querySets: list(id, 32) }, ['anchor', 'shape']),
@@ -142,7 +141,6 @@ const pressable = object({
   threshold: description(positive, 'Activation in world meters, at or below travel.'),
   returnSpeed: description(positive, 'Return speed in world meters per second.'),
 }, ['target', 'shape', 'axis', 'travel', 'threshold', 'returnSpeed']);
-export const spatialTargets = source => source.targets ?? [source.target];
 export const usesMatchedTarget = action => action.target?.ref === 'matchedTarget';
 export const needsContact = action => ['motion.reflect', 'motion.slide'].includes(action.type) ||
   action.velocity?.ref === 'relativeVelocity' || action.type === 'motion.setDirection' ||
@@ -155,14 +153,10 @@ export const matchedTargetIssue = ({ source, actions }) =>
     (Math.hypot(...a.direction) < 1e-12 || Math.hypot(...a.axis) < 1e-12)) ? 'Direction and rotation axis must each have length at least 1e-12.' :
   source.type !== 'collision' && actions.some(needsContact) ? 'This action requires a collision source.' :
   actions.some(usesMatchedTarget) &&
-  (!['spatial', 'collision'].includes(source.type) || spatialTargets(source).some(target => target.anchor.kind !== 'entity'))
+  (!['spatial', 'collision'].includes(source.type) || source.targets.some(target => target.anchor.ref !== 'entity'))
     ? 'A matchedTarget action requires a spatial or collision source with managed entity targets.' : null;
 
-export const triggerAction = choices(...actionSchema.oneOf,
-  tagged('type', 'particles.burst', { target: id, count: burstCount, position: contactPosition }),
-  tagged('type', 'entity.setPosition', { target: id, position: contactPosition }),
-  tagged('type', 'player.teleport', { position: contactPosition }),
-  tagged('type', 'navigation.goTo', { target: id, destination: contactPosition }),
+export const triggerAction = choices(...commonActions, ...positionActions(true),
   tagged('type', 'motion.setDirection', {
     target: id, direction: tuple(3, factor), axis: tuple(3, factor),
     angleDegrees: contactMap({ type: 'number', minimum: -360, maximum: 360 }),
@@ -302,10 +296,10 @@ export const behaviorLiveOperations = {
         candidates: count, lastBlocked: choices({ enum: ['edge', 'steep', 'step', 'wall', 'ceiling'] }, { type: 'null' }),
       }, ['source', 'available', 'support', 'footY', 'displayY', 'slopeDegrees', 'candidates', 'lastBlocked']))),
   cast: operation('spatial.cast', 'Cast a closed world segment against query volumes. Exclude volume IDs. Equal distances use saved order.',
-    object({ set: id, from: worldPosition, to: worldPosition, exclude: exclusions }, ['set', 'from', 'to']),
+    object({ ...segment, exclude: exclusions }, ['set', 'from', 'to']),
     castResult),
   spatialQuery: operation('spatial.query', 'Find saved query volumes overlapping a world-space box or sphere in the viewer.',
-    object({ set: id, position: worldPosition, shape: queryShape }, ['set', 'position', 'shape']),
+    object({ set: id, position, shape: queryShape }, ['set', 'position', 'shape']),
     object({
       source: { enum: ['runtime'] }, matches: queryResultRows, unavailable: queryResultRows,
       indeterminate: queryResultRows, members: count, boundsUpdated: count, tested: count,
@@ -321,14 +315,13 @@ export const behaviorLiveOperations = {
   inspectControl: operation('control.inspect', 'Read the live bounded value, signed input rate and timing in viewer milliseconds.', byId, controlState),
   setControl: operation('control.setValue', 'Set the temporary shared playhead in control units, clamped to bounds.',
     object({ id, value: scalar }, ['id', 'value']), controlState),
-  batch: operation('action.executeBatch', 'Run ordered temporary actions together. Stop at the first failure.',
+  execute: operation('action.execute', 'Run 1–32 ordered temporary actions. Check result.error for the first failure even when the request succeeds.',
     object({ actions: { ...list(actionSchema, 32), minItems: 1 } }, ['actions']), batchResult),
-  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Updates, navigation events, triggers using deltaTime, controller cast filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
+  invoke: operation('trigger.invoke', 'Fire an enabled trigger subject to one-shot and cooldown rules. Updates, navigation events, triggers using deltaTime, controller cast or plane filters and actions requiring a matched target or contact cannot be invoked manually.', byId, invocation),
   rearm: operation('trigger.rearm', 'Clear runtime consumption and cooldown.', byId, object({ id, consumed: { enum: [false] } }, ['id', 'consumed'])),
   inspect: operation('trigger.inspect', 'Inspect runtime overlap, consumption, enablement, last action outcomes and random samples.', byId, triggerStatus),
   inspectPressable: operation('pressable.inspect', 'Read the viewer’s transient contact and depression state.', byId,
     object({ id, timing: object(contactTiming, ['contactMs', 'activationMs']), enabled: boolean, contact: boolean, activated: boolean, depression: { type: 'number', minimum: 0 },
       lastCancellation: { enum: [null, 'trackingLost', 'admin', 'disabled', 'edited', 'repositioned'] } },
     ['id', 'enabled', 'contact', 'activated', 'depression', 'lastCancellation'])),
-  execute: operation('action.execute', 'Execute one temporary action in the viewer.', actionSchema, object({ applied: boolean, branches, bursts: batchResult.properties.bursts, burst: burstResult, random: randomSamples }, ['applied'])),
 };

@@ -35,7 +35,7 @@ test('timers fire in order, skip missed repeats, and clean up temporary one-shot
     assert.equal(reply.success, true, JSON.stringify(reply.error));
     return reply.result;
   }
-  const execute = (type, target, fields) => run('action.execute', action(type, target, fields));
+  const execute = (type, target, fields) => run('action.execute', { actions: [action(type, target, fields)] });
   const inspect = (id, scope = 'saved') => run('timer.inspect', { id, scope });
   const tick = next => {
     time = next;
@@ -59,7 +59,7 @@ test('timers fire in order, skip missed repeats, and clean up temporary one-shot
   await execute('timer.stop', 'repeat');
   await execute('timer.start', 'saved');
   await execute('timer.create', 'pulse', { delay: 1, interval: 1 });
-  assert.equal((await call('action.execute', action('timer.create', 'pulse', { delay: 0 }))).error.code, 'INVALID_PARAMETERS');
+  assert.equal((await call('action.execute', { actions: [action('timer.create', 'pulse', { delay: 0 })] })).result.error.code, 'INVALID_PARAMETERS');
   tick(9.25);
   assert.equal(events.at(-1), 'pulse');
   await execute('timer.stop', 'pulse', { scope: 'temporary' });
@@ -70,7 +70,7 @@ test('timers fire in order, skip missed repeats, and clean up temporary one-shot
   assert.equal((await inspect('pulse', 'temporary')).expirations, 2);
   await execute('timer.delete', 'pulse');
   assert.equal((await call('timer.inspect', { id: 'pulse', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
-  assert.equal((await call('action.execute', action('timer.delete', 'saved'))).error.code, 'OBJECT_NOT_FOUND');
+  assert.equal((await call('action.execute', { actions: [action('timer.delete', 'saved')] })).result.error.code, 'OBJECT_NOT_FOUND');
   runtime.sync(definitions, true);
   assert.equal((await inspect('saved')).expirations, 0);
   assert.equal((await call('timer.inspect', { id: 'flash', scope: 'temporary' })).error.code, 'OBJECT_NOT_FOUND');
@@ -112,7 +112,7 @@ test('spatial baselines, one-shot rearm and Admin cleanup use browser actions', 
     volume: [{ id: 'v', definition: { anchor: { id: 'volume-anchor' }, shape: { type: 'sphere', radius: 1 } } }],
     trigger: [
       { id: 'enter', definition: { once: true, source: {
-        type: 'spatial', event: 'enter', volume: 'v', target: { anchor: { id: 'target' } },
+        type: 'spatial', event: 'enter', volume: 'v', targets: [{ anchor: { id: 'target' } }],
       }, actions: [action(true)] } },
       ...['press', 'release'].map(event => ({ id: event, definition: {
         source: { type: 'controller', event, hand: 'right', button: 'primary' },
@@ -161,7 +161,7 @@ test('indexed spatial targets report ordered matches and exits outside the query
     const id = `target-${index}`;
     // X and Z coincide with the volume. Separation is entirely along Y.
     frames.set(id, new Matrix4().makeTranslation(0, 10 + index, 0));
-    return { anchor: { kind: 'entity', id }, dimensions: [0.4, 0.4, 0.4],
+    return { anchor: { ref: 'entity', id }, dimensions: [0.4, 0.4, 0.4],
       ...(index === 30 ? { offset: [0.4, 0, 0] } : {}) };
   });
   const calls = [];
@@ -239,14 +239,14 @@ test('random expressions keep independent saved streams and restart for manual a
   assert.equal((await inspect('a')).random[0].draws, 2);
 
   const invalid = { ...sample, operand: { ref: 'random', range: [10, 2] } };
-  const rejected = await call('action.executeBatch', { actions: [
+  const rejected = await call('action.execute', { actions: [
     { ...sample, operand: { literal: 9 } }, invalid,
   ] });
   assert.equal(rejected.error.code, 'INVALID_PARAMETERS');
   assert.equal(await read(), first);
 
   for (let i = 0; i < 2; i++) {
-    const result = await run('action.execute', sample);
+    const result = await run('action.execute', { actions: [sample] });
     assert.equal(result.random[0].last, first);
   }
   runtime.sync(definitions, true);
@@ -259,8 +259,8 @@ test('spatial queries test actual shapes and report unavailable anchors', async 
   const wall = new Matrix4().makeRotationZ(Math.PI / 4);
   const runtime = createBehaviorRuntime(new Scene(), ({ id }) => id === 'wall' ? wall : null, () => {});
   runtime.register(registry);
-  const wallAnchor = { kind: 'entity', id: 'wall' };
-  const headset = { kind: 'reference', reference: 'headset' };
+  const wallAnchor = { ref: 'entity', id: 'wall' };
+  const headset = { ref: 'headset' };
   runtime.sync({ volume: [
     { id: 'wall-volume', definition: {
       anchor: wallAnchor, shape: { type: 'box', dimensions: [4, 0.2, 1] }, querySets: ['solid'],
@@ -289,7 +289,7 @@ test('saved and temporary timers with identical names remain independent across 
   const rows = { timer: [{ id: 'shared', definition: { delay: 10, autoStart: true } }] };
   runtime.sync(rows);
   const call = (operation, params) => registry.dispatch({ requestId: 'timer', operation, params });
-  const act = (type, scope, fields) => call('action.execute', { type, target: 'shared', scope, ...fields });
+  const act = (type, scope, fields) => call('action.execute', { actions: [{ type, target: 'shared', scope, ...fields }] });
   const inspect = scope => call('timer.inspect', { id: 'shared', scope });
   assert.equal((await act('timer.create', 'temporary', { delay: 2 })).success, true);
   await act('timer.stop', 'saved');
@@ -314,7 +314,7 @@ test('segment casts share bounds, respect exclusions and handle missing and scal
   const runtime = createBehaviorRuntime(new Scene(), anchor => frames.get(anchor.id), () => {});
   const registry = createRegistry();
   runtime.register(registry);
-  const volume = (id, shape) => ({ id, definition: { anchor: { kind: 'entity', id }, shape, querySets: ['walls'] } });
+  const volume = (id, shape) => ({ id, definition: { anchor: { ref: 'entity', id }, shape, querySets: ['walls'] } });
   const sphere = { type: 'sphere', radius: 1 };
   runtime.sync({ volume: [volume('a', sphere), volume('b', { type: 'box', dimensions: [4,1,1] }),
     volume('self', sphere), volume('missing', sphere)] });
@@ -336,7 +336,7 @@ test('segment casts share bounds, respect exclusions and handle missing and scal
 });
 
 test('sight ignores endpoint volumes and rebaselines after tracking loss', () => {
-  const anchor = id => ({ kind: 'entity', id });
+  const anchor = id => ({ ref: 'entity', id });
   const frames = new Map([['eye', new Matrix4()], ['goal', new Matrix4().makeTranslation(5,0,0)]]);
   const events = [];
   const runtime = createBehaviorRuntime(new Scene(), a => frames.get(a.id), a => events.push(a.target));
@@ -369,7 +369,7 @@ test('sight ignores endpoint volumes and rebaselines after tracking loss', () =>
 
 test('Admin and session reset evaluate release casts once using available endpoints', async () => {
   const registry = createRegistry();
-  const anchor = id => ({ kind: 'entity', id });
+  const anchor = id => ({ ref: 'entity', id });
   const frames = new Map([['start', new Matrix4()], ['end', new Matrix4().makeTranslation(4, 0, 0)],
     ['panel', new Matrix4().makeTranslation(2, 0, 0)]]);
   const actions = [];

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Matrix4, Scene } from 'three';
 import { createBehaviorRuntime } from '../client/behavior.js';
 
-const anchor = id => ({ kind: 'entity', id });
+const anchor = id => ({ ref: 'entity', id });
 const frames = new Map([['start', new Matrix4()], ['end', new Matrix4().makeTranslation(10, 0, 0)]]);
 let hits = 0;
 let samples = 0;

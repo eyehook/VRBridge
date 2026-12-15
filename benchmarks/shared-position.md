@@ -1,6 +1,6 @@
 # Shared position qualification
 
-Run `node benchmarks/shared-position.mjs`. On Apple M2 with Node v24.24.0, 10,000 simulated viewer ticks after 1,000 warmup ticks took 0.017 ms median and 0.020 ms p95 per tick. Each tick injected a left primary press, intersected one target ray with the floor, placed a group at the captured point and moved 31 more groups via chained pivot reads. The clock advanced at 72 Hz. This measures CPU time without WebXR pose acquisition, GPU drawing, navigation or network traffic.
+Run `node benchmarks/shared-position.mjs`. On Apple M2 with Node v24.24.0, 10,000 simulated viewer ticks after 1,000 warmup ticks took 0.017 ms median and 0.019 ms p95 per tick. Each tick injected a left primary press, intersected one target ray with the floor, placed a group at the captured point and moved 31 more groups via chained pivot reads. The clock advanced at 72 Hz. This measures CPU time without WebXR pose acquisition, GPU drawing, navigation or network traffic.
 
 ## Remaining Quest checks
 

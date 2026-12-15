@@ -7,7 +7,7 @@ function conflict(message) {
 }
 
 function validateDestination(destination, objects) {
-  if (destination?.kind === 'entity' && !objects.has(destination.id)) {
+  if (destination?.ref === 'entity' && !objects.has(destination.id)) {
     throw new OperationError('OBJECT_NOT_FOUND', 'Unknown navigation destination ' + destination.id);
   }
 }
@@ -59,7 +59,7 @@ export function navigationReferences(behaviors, removed, kind = 'entity') {
     for (const { id, definition } of behaviors[owner].values()) {
       visitBehavior(owner, definition, (type, object, key, field) => {
         if (type !== kind || !removed.has(object[key])) return;
-        if (owner === 'navigation' || type === 'navigation' || field.endsWith('.destination.target')) {
+        if (owner === 'navigation' || type === 'navigation' || field.includes('.destination.')) {
           blocked.push({ kind: owner, id, field });
         }
       });

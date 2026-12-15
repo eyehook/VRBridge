@@ -146,7 +146,7 @@ test('bursts share seeded sampling without disturbing continuous scheduling or i
 test('simultaneous casts at opposite edges share a burst pool in saved trigger order', async () => {
   const scene = new Scene();
   const render = createSceneRenderer(scene);
-  const anchor = id => ({ kind: 'entity', id });
+  const anchor = id => ({ ref: 'entity', id });
   const object = (id, position) => ({ id, position, type: 'group', scale: 1, visible: true, rotation: [0, 0, 0, 1] });
   const panel = object('panel', [0, 0, -2]);
   const objects = [panel, { ...object('pool', [5, 6, 7]), scale: [2, 2, 2], type: 'particleEmitter',

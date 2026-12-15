@@ -4,7 +4,7 @@ import { createSpatialQueries } from './spatial-query.js';
 import { createRandomAction, validateRandomAction } from './random-expression.js';
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
 import { createMotions } from './motion.js';
-import { actionSchema, contactValue, needsContact, behaviorLiveOperations, isTimerAction, spatialTargets, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
+import { actionSchema, contactValue, needsContact, behaviorLiveOperations, isTimerAction, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
 import { OperationError, wasEdited } from './operations.js';
 import { createSceneStateStore, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
@@ -89,7 +89,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       } else {
         const trigger = { id, definition, signature, random: randomActions(definition.actions), enabled: definition.enabled ?? true,
           consumed: !reset && previous?.consumed ? true : false, overlap: null,
-          spatial: definition.source.type === 'spatial' ? createSpatialTargets(spatialTargets(definition.source)) : null,
+          spatial: definition.source.type === 'spatial' ? createSpatialTargets(definition.source.targets) : null,
           nextTime: reset ? 0 : previous?.nextTime ?? 0, last: reset ? null : previous?.last ?? null };
         if (definition.source.type === 'update') {
           trigger.update = { evaluations: 0, executions: 0, clampedUpdates: 0, lastDeltaTime: null };
@@ -147,8 +147,8 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     }
     const field = action.type === 'navigation.goTo' ? 'destination' : 'position';
     const expression = action[field];
-    if (expression && action.type !== 'player.detach') {
-      const point = resolvePosition(expression, resolve, match, field);
+    if (expression) {
+      const point = resolvePosition(expression, resolve, { match, field, cast: queries.cast });
       if (point !== expression) action = { ...action, [field]: point };
     }
     return apply(action, batchTime);
@@ -267,7 +267,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
         if (source.intersection) {
           if (time < trigger.nextTime) continue;
           try {
-            const position = resolvePosition(source.intersection, resolve, null, 'intersection', source.hand);
+            const position = resolvePosition(source.intersection, resolve, { field: 'intersection', hand: source.hand });
             trigger.lastIntersection = { position };
             pending.push({ trigger, match: trigger.lastIntersection });
           } catch (error) {
@@ -341,28 +341,14 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     motions.register(registry);
     registry.registerDefinition(behaviorLiveOperations.cast, queries.cast);
     registry.registerDefinition(behaviorLiveOperations.spatialQuery, queries.query);
-    function run(actions, single = false) {
+    registry.registerDefinition(action, ({ actions }) => {
       validateFlow(actions, undefined, actionSchema, state.read);
       leaves(actions).forEach(validateRandomAction);
       const streams = randomActions(actions);
       const batch = executeBatch(actions, undefined, streams);
-      if (single && batch.error) {
-        const { code, path, message } = batch.error;
-        throw new OperationError(code, path ? `${path}: ${message}` : message);
-      }
       const random = inspectRandom(streams);
-      const result = single ? { applied: true } : batch;
-      if (single && batch.branches) {
-        result.branches = batch.branches;
-        if (batch.bursts) result.bursts = batch.bursts;
-      } else if (single && batch.bursts) {
-        const { position, requested, spawned, skipped } = batch.bursts[0];
-        result.burst = { position, requested, spawned, skipped };
-      }
-      return random.length ? { ...result, random } : result;
-    }
-    registry.registerDefinition(behaviorLiveOperations.batch, ({ actions }) => run(actions));
-    registry.registerDefinition(action, definition => run([definition], true));
+      return random.length ? { ...batch, random } : batch;
+    });
     registry.registerDefinition(behaviorLiveOperations.inspectState, state.inspect);
     registry.registerDefinition(behaviorLiveOperations.inspectAllState, state.inspectAll);
     registry.registerDefinition(behaviorLiveOperations.inspectTimer, timers.inspect);
