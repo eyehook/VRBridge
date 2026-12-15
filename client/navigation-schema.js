@@ -20,14 +20,15 @@ const byId = required({ mapId: text });
 const flag = { type: 'boolean' };
 const region = settings.bounds;
 const list = items => ({ type: 'array', items });
-const query = { mapId: text, start: point, destination: point, snapDistance: distance };
+const destinationFallback = { enum: ['nearestReachable'] };
+const query = { mapId: text, start: point, destination: point, snapDistance: distance, destinationFallback };
 const diagnostics = required({
   bounds: region, layers: list(required({ position: point, region: count, reachable: flag })),
   crossings: list(required({ from: point, to: point, allowed: flag })), blocked: list(point),
 });
 const route = object({
   mapId: text, generation: count, start: point, destination: point, found: flag,
-  resolvedStart: point, resolvedDestination: point, waypoints: list(point), length: distance,
+  resolvedStart: point, resolvedDestination: point, fallbackDestination: point, waypoints: list(point), length: distance,
   reason: { enum: ['outsideBounds', 'noSupport', 'insufficientClearance', 'noRoute'] },
   diagnostics,
 }, ['mapId', 'generation', 'start', 'destination', 'found']);
@@ -59,7 +60,7 @@ export const navigationOperations = {
 
 export const navigationBinding = object({
   name: text, groupId: text, mapId: text, destination: navigationDestination, speed: positive,
-  pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, arrivalRadius: distance,
+  pivotOffset: point, faceRoute: flag, autoStart: flag, snapDistance: distance, destinationFallback, arrivalRadius: distance,
 }, ['groupId', 'mapId', 'destination', 'speed', 'arrivalRadius']);
 export const navigationEvent = { enum: ['arrived', 'blocked', 'unreachable'] };
 export const navigationMatch = object({
@@ -71,7 +72,7 @@ export const navigationInspect = {
   response: object({
     source: { enum: ['runtime'] }, id: text, groupId: text, mapId: text, generation: count, requestId: count,
     status: { enum: ['idle', 'planning', 'moving', 'arrived', 'unreachable', 'blocked'] },
-    destination: navigationDestination, sampledDestination: point, resolvedStart: point, resolvedDestination: point,
+    destination: navigationDestination, sampledDestination: point, resolvedStart: point, resolvedDestination: point, fallbackDestination: point,
     foot: point, pivot: point, traveled: distance, remaining: distance, waypoints: list(point),
     reason: text, resetReason: text, blockerId: text, lastTerminal: navigationMatch,
   }, ['source', 'id', 'groupId', 'mapId', 'generation', 'requestId', 'status', 'destination', 'foot', 'pivot', 'traveled', 'remaining']),

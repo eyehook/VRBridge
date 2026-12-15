@@ -1,16 +1,16 @@
 # VRBridge handoff
 
-December 14, 2026 · `codex/shared-position-expressions` · `0.3.2`
+December 15, 2026 · `codex/shared-position-expressions` · `0.3.8`
 
-## API consolidation
+## Changes in this push
 
-The [migration guide](API.md#operation-conventions-and-migration) covers breaking changes for callers and saved definitions. Positions and anchors use `ref`, spatial and collision sources use `targets`, and `scene.delete` handles group cascades. Pass an `actions` array to `action.execute` and check `result.error` for execution failures. Detach accepts a position expression. Segment casts can supply world points and share endpoint schemas with controller filters and line of sight.
-
-The Duck Gallery and Prism examples use the new forms. Parent relationships and dependency records retain `kind`. The [point-and-go example](examples/point-and-go.json) demonstrates an offline event snapshot shared by placement, navigation and particles.
+- Ray–plane position expressions accept the controller grip pose. The `entity.setSegment` action stretches a noncollidable root box from a controller grip to a resolved endpoint.
+- Navigation queries and bindings accept `destinationFallback: "nearestReachable"`. For an unreachable destination, the planner selects the reachable node with the smallest 3D distance to the requested point. Route results and live inspection report the selected `fallbackDestination`.
+- The [API guide](API.md) documents the new fields and action. The local laser chase scene uses them and sends its final visible dot to navigation on trigger release. The local scene is stored in Git-ignored `scene-data/`.
 
 ## Verification
 
-All 194 tests passed with `node --test`. Desktop checks included controller casts, sound, shared positions and a 20 m navigation benchmark at 0.25 m resolution. Duck Gallery, Prism, Hillside and the local scene loaded and returned summaries.
+All 196 tests passed with `node --test`. Coverage includes simulated controller grip and beam endpoints, fallback routes for blocked and out-of-bounds destinations, and a disconnected region. The local scene was checked through the API, including an out-of-bounds route using the saved binding's fallback mode.
 
 ## Remaining work
 

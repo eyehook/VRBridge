@@ -443,6 +443,8 @@ The result echoes `mapId`, `generation`, `start` and `destination`. Each resolve
 - An unknown ID returns `OBJECT_NOT_FOUND`. A stale map returns `NAVIGATION_STALE`. A failed payload read or verification returns `NAVIGATION_UNAVAILABLE`. Maps baked before 0.2.105 lack connector geometry and show `staleReason:"rebakeRequired"`. Rebake with complete settings and the same ID.
 - `NAVIGATION_BUDGET` means the query exceeded a limit. Reachability remains unproven. Per endpoint, at most 8,192 candidates and 256 connector attempts are considered. Search allows 65,536 expanded layers, 524,288 directed edge visits, 1,048,576 edge segments and 4,096 output waypoints. Try smaller maps, a coarser bake or a shorter snap distance.
 
+Set `destinationFallback:"nearestReachable"` on a route query or saved navigation binding to handle an unreachable destination. The router selects the node reachable from the start with the smallest 3D distance to the original destination, whether it lies inside or outside the map. Ties sort by X, then Z, then Y. The fallback plans one route to the winning node. It uses directed reachability and shares the normal graph budgets. Route results and live inspection report `fallbackDestination` alongside the original destination and resolved graph anchor.
+
 ### Navigation diagnostics and overlay
 
 Add `"diagnostics":{"min":[-1,-1,-7],"max":[5,3,1]}` to the query parameters for local connectivity details. The result's `diagnostics` contains `bounds`, `layers` with world `position`, map-local `region` number and directed `reachable` flag from the resolved start, `crossings` with `from`, `to` and `allowed`, and `blocked` positions where candidate support failed the bake checks. Reachability considers the entire graph. Only samples and neighbor pairs in the requested box are returned. Diagnostics allow 1,024 horizontal columns, 2,048 displayed samples including blocked points and 8,192 directed crossings. Reachability uses the same layer and edge visit budgets as search. Reduce the box for dense maps.
@@ -663,6 +665,7 @@ Use the returned volume ID in a spatial trigger.
 | [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count` and a [position expression](#shared-position-expressions). |
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | [`entity.setPosition`, `entity.resetPosition`](#shared-position-expressions) | Managed entity or group ID. Set takes a world `position`. |
+| `entity.setSegment` | Root box ID, `fromController` (leftController or rightController), and a world `position` for the end. |
 | [`navigation.goTo`, `navigation.stop`](#navigation-actions-and-inspection) | Binding ID. Go to takes a world `destination`. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
@@ -693,6 +696,10 @@ Use a world point in `entity.setPosition.position`, `player.teleport.position`, 
 | `{"type":"rayPlane","ray":{"source":"leftController"},"plane":{"point":[0,0,0],"normal":[0,1,0]},"maxDistance":30}` | Fresh intersection of the left or right controller's tracked target ray with an infinite world plane. |
 
 Offsets default to zero. Anchors for volumes, sound and trigger targets use the same entity and device references without an offset. An anchor supplies a frame. A position expression samples a point. Scene edits and animation destinations resolve references once at authoring time. Actions read the live viewer.
+
+Set `ray.pose` to `"grip"` to cast along local −Z from the controller's grip position and orientation. The default `"targetRay"` uses the controller's WebXR pointing pose. Controller event intersection filters continue to use the target ray.
+
+`entity.setSegment` rotates and stretches a root box along local Z between the current controller grip and the resolved endpoint. Use a centered pivot, with collision and walkable support disabled. Its X and Y scale stay intact. The temporary transform is cleared by `entity.resetPosition` or replaced by `entity.setPosition`. For a ground pointer, position a marker with a grip ray–plane expression, then use the marker's pivot as the segment endpoint in the same action list.
 
 The plane normal must have finite length of at least 1e-12. The viewer normalizes it. The distance range includes zero and the required positive `maxDistance` in meters. A parallel ray (absolute normalized dot product below 1e-9) or a point behind the origin produces `NO_INTERSECTION`. A farther hit produces `OUT_OF_RANGE`. Missing current tracking produces `TRACKING_UNAVAILABLE`. A computed point outside the world limits produces `POSITION_OUT_OF_BOUNDS`.
 

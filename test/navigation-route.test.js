@@ -80,6 +80,25 @@ test('ordered detours, directed ledges, overlapping decks and connectors repeat 
   assert.equal(scene.getObjectByName('Navigation debug'), undefined);
 });
 
+test('fallback finds the nearest reachable node inside and outside the map', async t => {
+  const { call } = await setup(t);
+  const [query] = await fixtures(call);
+  const find = params => call('navigation.findPath', { ...query, destinationFallback: 'nearestReachable', ...params });
+  for (const [start, destination, expected] of [
+    [[5, 0, 1], [-4, 0, -1.5], [-2, 0, -1.5]],
+    [[10, 0, 0], [20, 0, 0], [11, 0, 0]],
+    [[-1, 0, 0], [0.04, 0, 0], [0.5, 0, 0]],
+    [[10, 0, 0], [12, 0, 0], [11, 0, 0]],
+  ]) {
+    const route = await find({ start, destination });
+    assert.equal(route.found, true);
+    assert.deepEqual(route.destination, destination);
+    assert.deepEqual(route.fallbackDestination, expected);
+    assert.deepEqual(route.waypoints.at(-1), expected);
+  }
+  assert.equal((await find({})).fallbackDestination, undefined);
+});
+
 test('bounded connectivity, failure reasons, stale data and corrupt payloads', async t => {
   const { call, fail, directory } = await setup(t);
   const [query] = await fixtures(call);

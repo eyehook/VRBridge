@@ -42,7 +42,8 @@ export function resolvePosition(e, resolve, { match, field = 'position', hand, c
     point = result.hit.position;
   } else {
     const length = validatePlane(e);
-    const reference = (e.ray?.source ?? hand + 'Controller') + 'Ray';
+    const controller = e.ray?.source ?? hand + 'Controller';
+    const reference = e.ray?.pose === 'grip' ? controller : controller + 'Ray';
     const matrix = frame({ ref: reference });
     const origin = new Vector3().setFromMatrixPosition(matrix);
     const direction = new Vector3(0, 0, -1).transformDirection(matrix);

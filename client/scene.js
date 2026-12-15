@@ -203,10 +203,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function positionKey(data) {
-    return JSON.stringify([data.position, data.parent, data.pivot]);
+    return JSON.stringify([data.position, data.parent, data.pivot, data.geometry, data.collidable, data.walkable]);
   }
 
-  function place(entry, point) {
+  function place(entry, point, segment) {
     const { data, mesh } = entry;
     const id = data.id;
     if (positionOwned(id)) throw new OperationError('POSITION_OWNED', 'Position already driven for ' + id);
@@ -216,13 +216,29 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       evaluateEntry(id, animationTime);
       if (entry.trackingStatus !== 'current') throw new OperationError('TRACKING_UNAVAILABLE', 'Parent tracking unavailable.');
       const local = mesh.parent.worldToLocal(localOffset.fromArray(point));
-      if (previous) previous.local.copy(local);
-      else positions.set(id, { local: local.clone(), key: positionKey(data) });
+      const override = previous ?? { local: local.clone(), key: positionKey(data) };
+      override.local.copy(local);
+      override.segment = segment;
+      positions.set(id, override);
     } else positions.delete(id);
     if (Boolean(previous) !== Boolean(point)) blockerIds = undefined;
     evaluated.clear();
     applyTransform(mesh, data, byTarget.get(id) ?? noTracks, animationTime);
     evaluateEntry(id, animationTime);
+  }
+
+  function placeSegment(entry, { fromController, position }) {
+    const frame = resolveBehaviorAnchor({ ref: fromController });
+    if (!frame) throw new OperationError('TRACKING_UNAVAILABLE', 'Controller grip is unavailable.');
+    const origin = new THREE.Vector3().setFromMatrixPosition(frame);
+    const end = new THREE.Vector3().fromArray(position);
+    const direction = end.clone().sub(origin);
+    const length = direction.length();
+    if (length < 1e-6) throw new OperationError('INVALID_PARAMETERS', 'Segment endpoints must be distinct.');
+    place(entry, origin.lerp(end, 0.5).toArray(), {
+      rotation: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction.divideScalar(length)),
+      depthScale: length / (entry.data.geometry?.depth ?? 0.3),
+    });
   }
 
   function applyAction(action, batchTime = performance.now()) {
@@ -263,6 +279,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       throw new OperationError('OBJECT_NOT_FOUND', 'The action target is unavailable or has the wrong type.');
     }
     if (type === 'entity.setPosition' || type === 'entity.resetPosition') return place(entry, action.position);
+    if (type === 'entity.setSegment') return placeSegment(entry, action);
     if (kind === 'entity') {
       if (bakedSupport.has(target)) throw new OperationError('NAVIGATION_CONFLICT',
         'Visibility of baked navigation support cannot change at runtime.');
@@ -284,6 +301,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     controls.sample(tracks, evaluator);
     const override = positions.get(data.id);
     if (override) evaluator.position.copy(override.local);
+    if (override?.segment) {
+      evaluator.rotation.copy(override.segment.rotation);
+      evaluator.scale.z = override.segment.depthScale;
+    }
     if (data.type === 'group') travel.apply(data.id, evaluator);
     mesh.position.copy(evaluator.geometryPosition(data.pivot));
     mesh.quaternion.copy(evaluator.rotation);

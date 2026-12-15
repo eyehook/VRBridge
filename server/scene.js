@@ -814,9 +814,13 @@ export function createSceneState(limits, {
 
   function validatePosition(action, entities, availableTracks, definitions) {
     validatePoint(action.destination ?? action.position, entities);
-    if (!['entity.setPosition', 'entity.resetPosition'].includes(action.type)) return;
+    if (!['entity.setPosition', 'entity.resetPosition', 'entity.setSegment'].includes(action.type)) return;
     const id = action.target;
-    lookup(id, entities);
+    const entity = lookup(id, entities);
+    if (action.type === 'entity.setSegment' && (entity.type !== 'box' || entity.parent ||
+        entity.pivot?.some(value => value !== 0) || entity.collidable || entity.walkable)) {
+      throw new OperationError('INVALID_PARAMETERS', 'A segment requires a root box with a centered pivot and no collision or walkable support.');
+    }
     const owned = [...availableTracks.values()].some(t => t.targetId === id && t.property === 'position') ||
       [...definitions.navigation.values()].some(row => row.definition.groupId === id) ||
       ['motion', 'pressable'].some(kind => [...definitions[kind].values()].some(row => row.definition.target === id));

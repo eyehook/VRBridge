@@ -23,7 +23,10 @@ const planeFields = {
 const plane = { type: { enum: ['rayPlane'] }, ...planeFields };
 export const intersection = object(plane, Object.keys(plane));
 const rayPlane = object({ ...plane,
-  ray: object({ source: { enum: ['leftController', 'rightController'] } }, ['source']),
+  ray: object({
+    source: { enum: ['leftController', 'rightController'] },
+    pose: { enum: ['targetRay', 'grip'] },
+  }, ['source']),
 }, [...Object.keys(plane), 'ray']);
 
 // Segment endpoints cannot themselves cast, keeping query cost bounded.

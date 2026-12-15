@@ -136,7 +136,7 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
     b.sampled = Array.isArray(destination) ? destination : sample(destination);
     b.status = 'planning';
     if (b.sampled) b.task = map.router.plan({ start: b.foot.toArray(), destination: b.sampled,
-      snapDistance: b.row.definition.snapDistance });
+      snapDistance: b.row.definition.snapDistance, destinationFallback: b.row.definition.destinationFallback });
   }
 
   function sample(destination) {
@@ -205,6 +205,7 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
       traveled: b.traveled, remaining: b.remaining,
       ...(b.sampled && { sampledDestination: b.sampled }),
       ...(b.route?.resolvedStart && { resolvedStart: b.route.resolvedStart }),
+      ...(b.route?.fallbackDestination && { fallbackDestination: b.route.fallbackDestination }),
       ...(b.route?.resolvedDestination && { resolvedDestination: b.route.resolvedDestination }),
       ...(includeWaypoints && b.route?.waypoints && { waypoints: b.route.waypoints }),
       ...(b.blockerId && { blockerId: b.blockerId }),

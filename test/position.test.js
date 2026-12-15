@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Group, Matrix4, Scene } from 'three';
+import { Group, Matrix4, Scene, Vector3 } from 'three';
 import { createRegistry } from '../client/operations.js';
 import { createSceneRenderer } from '../client/scene.js';
 import { createParentTracking } from '../client/tracking.js';
@@ -93,6 +93,37 @@ test('world pivot assignment, same-list reads, reset, misses and immutable conta
   near((await read('c')).world.position, [4,0,-2]);
   matrix.setPosition(1000001,2,0);
   assert.equal((await batch([set('c', ray)])).error.code, 'POSITION_OUT_OF_BOUNDS');
+});
+
+test('a grip ray places a dot at the end of the rendered segment', async () => {
+  const registry = createRegistry();
+  const grip = new Matrix4().makeRotationX(-Math.PI / 4).setPosition(1, 2, 3);
+  const targetRay = new Matrix4().makeRotationX(-Math.PI / 2).setPosition(0, 2, 0);
+  const scene = new Scene();
+  const render = createSceneRenderer(scene, new Map([
+    ['rightController', { status: 'current', matrix: grip }],
+    ['rightControllerRay', { status: 'current', matrix: targetRay }],
+  ]));
+  render.registerBehaviors(registry);
+  const box = { type: 'box', geometry: { width: 0.01, height: 0.01, depth: 0.5 },
+    position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true,
+    material: { color: '#ff0000', roughness: 0.5, metalness: 0, opacity: 1 } };
+  await render({ type: 'scene.snapshot', objects: [{ ...box, id: 'beam' }, { ...box, id: 'dot' }] });
+  const projection = { ...plane, ray: { source: 'rightController', pose: 'grip' } };
+  const segment = { type: 'entity.setSegment', target: 'beam', fromController: 'rightController',
+    position: pivot('dot') };
+  const execute = actions => registry.dispatch({
+    requestId: 'segment', operation: 'action.execute', params: { actions },
+  });
+  const reply = await execute([set('dot', projection), segment]);
+  assert.equal(reply.success, true, JSON.stringify(reply));
+  assert.equal(reply.result.completed, 2, JSON.stringify(reply));
+  const [beam, dot] = scene.children.filter(child => child.isMesh);
+  near(dot.getWorldPosition(new Vector3()).toArray(), [1, 0, 1]);
+  near(beam.localToWorld(new Vector3(0, 0, -0.25)).toArray(), [1, 2, 3]);
+  near(beam.localToWorld(new Vector3(0, 0, 0.25)).toArray(), [1, 0, 1]);
+  grip.makeRotationX(Math.PI / 4).setPosition(1, 2, 3);
+  assert.equal((await execute([set('dot', projection), segment])).result.error.code, 'NO_INTERSECTION');
 });
 
 test('saved expressions validate owners in either edit order and remap internal references', async () => {

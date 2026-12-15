@@ -117,18 +117,17 @@ export function createRouter(summary, graph) {
     return { reason: candidates.length ? 'insufficientClearance' : 'noSupport' };
   }
 
-  function* search(start, goal) {
+  function* search(start, goal, work) {
     // Concurrent short routes should allocate in proportion to their search,
     // even when the map contains hundreds of thousands of unrelated nodes.
     const open = frontier(), visited = new Map();
-    let expanded = 0, scanned = 0, segments = 0;
     visited.set(start, { cost: 0 });
     open.push({ id: start, g: 0, f: distance(points[start], points[goal]) });
     for (let item; (item = open.pop());) {
       const { id, g } = item;
       if (visited.get(id).cost !== g) continue;
-      if (expanded && expanded % frameLimits.expansions === 0) yield;
-      budget('expansions', ++expanded);
+      if (work.expanded && work.expanded % frameLimits.expansions === 0) yield;
+      budget('expansions', ++work.expanded);
       if (id === goal) {
         const steps = [];
         for (let i = goal; i !== start;) {
@@ -141,9 +140,9 @@ export function createRouter(summary, graph) {
         return steps.reverse();
       }
       for (const edge of layers[id][3]) {
-        if (scanned && scanned % frameLimits.edgeVisits === 0) yield;
-        budget('edges', ++scanned);
-        budget('segments', segments += edge.length);
+        if (work.scanned && work.scanned % frameLimits.edgeVisits === 0) yield;
+        budget('edges', ++work.scanned);
+        budget('segments', work.segments += edge.length);
         const next = edge[0];
         let tentative = g, p = points[id];
         for (let j = 1; j < edge.length; j++) {
@@ -160,14 +159,15 @@ export function createRouter(summary, graph) {
     return null;
   }
 
-  function reachable(start) {
+  function* reachable(start, work) {
     const visited = new Set();
-    let scanned = 0;
     if (start !== undefined) visited.add(start);
     for (const id of visited) {
-      budget('expansions', visited.size);
+      if (work.expanded && work.expanded % frameLimits.expansions === 0) yield;
+      budget('expansions', ++work.expanded);
       for (const [next] of layers[id][3]) {
-        budget('edges', ++scanned);
+        if (work.scanned && work.scanned % frameLimits.edgeVisits === 0) yield;
+        budget('edges', ++work.scanned);
         visited.add(next);
       }
     }
@@ -193,7 +193,10 @@ export function createRouter(summary, graph) {
         budget('layers', selected.size + blocked.length);
       }
     }
-    const seen = reachable(chooseFirst ? selected.values().next().value : start);
+    const task = reachable(chooseFirst ? selected.values().next().value : start, { expanded: 0, scanned: 0 });
+    let reachability;
+    do { reachability = task.next(); } while (!reachability.done);
+    const seen = reachability.value;
     const samples = [];
     for (const id of selected) {
       const [column, , regionId, edges] = layers[id];
@@ -210,19 +213,53 @@ export function createRouter(summary, graph) {
     return { bounds: region, layers: samples, crossings: links, blocked };
   }
 
-  function* plan({ start, destination, snapDistance = resolution, diagnostics }) {
+  function* nearestReachable(start, target, work) {
+    const reachableIds = summary.regionCount === 1 ? points.keys() : yield* reachable(start, work);
+    let nearest;
+    let bestDistance = Infinity;
+    let scanned = 0;
+    for (const id of reachableIds) {
+      if (++scanned % frameLimits.endpointScans === 0) yield;
+      const p = points[id];
+      const d = (p[0] - target[0]) ** 2 + (p[1] - target[1]) ** 2 + (p[2] - target[2]) ** 2;
+      if (d > bestDistance) continue;
+      if (nearest && d === bestDistance) {
+        const best = nearest.p;
+        const order = p[0] - best[0] || p[2] - best[2] || p[1] - best[1];
+        if (order >= 0) continue;
+      }
+      nearest = { id, p };
+      bestDistance = d;
+    }
+    return nearest;
+  }
+
+  function* plan({ start, destination, snapDistance = resolution, diagnostics, destinationFallback }) {
     const a = yield* resolve(start, snapDistance, false);
-    const b = yield* resolve(destination, snapDistance, true);
+    let b = yield* resolve(destination, snapDistance, true);
     const result = { mapId, generation, start, destination, found: false };
     if (!a.reason) result.resolvedStart = points[a.id];
-    if (!b.reason) result.resolvedDestination = points[b.id];
     if (diagnostics) result.diagnostics = inspect(diagnostics, a.id, false);
-    if (a.reason || b.reason) return { ...result, reason: a.reason ?? b.reason };
+    if (a.reason) {
+      if (!b.reason) result.resolvedDestination = points[b.id];
+      return { ...result, reason: a.reason };
+    }
+    const work = { expanded: 0, scanned: 0, segments: 0 };
+    let steps = b.reason ? null : yield* search(a.id, b.id, work);
+    const reason = b.reason ?? 'noRoute';
+    if (!steps && destinationFallback === 'nearestReachable') {
+      const nearest = yield* nearestReachable(a.id, destination, work);
+      if (nearest) {
+        steps = yield* search(a.id, nearest.id, work);
+        b = { id: nearest.id, connector: [nearest.p] };
+        result.fallbackDestination = nearest.p;
+      }
+    }
+    if (!b.reason) result.resolvedDestination = points[b.id];
+    if (!steps) return { ...result, reason };
     if (distance(a.connector[0], b.connector.at(-1)) === 0 && a.id === b.id) {
       return { ...result, found: true, waypoints: [a.connector[0]], length: 0 };
     }
-    const steps = yield* search(a.id, b.id);
-    if (!steps) return { ...result, reason: 'noRoute' };
     const waypoints = [];
     let length = 0;
     for (const p of [...a.connector, ...steps, ...b.connector]) {
