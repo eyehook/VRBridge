@@ -1,12 +1,13 @@
 import { Box3, Vector3 } from 'three';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { meshIdSchema } from '../client/api-schema.js';
 import { decodeMesh, maxMeshBytes, MeshFormatError } from '../client/mesh-format.js';
 import { meshDirectory as directory } from './scene-paths.js';
 import { object } from '../client/operations.js';
 import { failure } from '../client/protocol.js';
+import { storeAsset, withAssetWriter } from './asset-write.js';
 import { readBody, sendJson } from './transport.js';
 
 const validId = new RegExp(meshIdSchema.pattern);
@@ -60,6 +61,18 @@ export async function listMeshes() {
   return { requestId: randomUUID(), success: true, result: entries.filter(Boolean) };
 }
 
+export function meshDescriptor(bytes, mesh = decodeMesh(bytes)) {
+  return {
+    meshId: createHash('sha256').update(bytes).digest('hex'),
+    vertexCount: mesh.vertexCount, triangleCount: mesh.triangleCount,
+    hasNormals: Boolean(mesh.normals), hasUvs: Boolean(mesh.uvs), hasColors: Boolean(mesh.colors),
+  };
+}
+
+export function storeMesh(bytes, metadata, signal) {
+  return storeAsset(directory, metadata.meshId, { 'mesh.bin': bytes, 'mesh.json': JSON.stringify(metadata) }, signal);
+}
+
 async function upload(request, response) {
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== contentType) {
     return sendJson(response, 415, failure(null, 'UNSUPPORTED_CONTENT_TYPE', `Use ${contentType}.`));
@@ -74,23 +87,8 @@ async function upload(request, response) {
     return sendJson(response, 400, failure(null, 'INVALID_MESH', error.message));
   }
 
-  const meshId = createHash('sha256').update(bytes).digest('hex');
-  const result = {
-    meshId, vertexCount: mesh.vertexCount, triangleCount: mesh.triangleCount,
-    hasNormals: Boolean(mesh.normals), hasUvs: Boolean(mesh.uvs), hasColors: Boolean(mesh.colors),
-  };
-  await mkdir(directory, { recursive: true });
-  const staging = await mkdtemp(join(directory, '.mesh-'));
-  try {
-    await writeFile(join(staging, 'mesh.bin'), bytes);
-    await writeFile(join(staging, 'mesh.json'), JSON.stringify(result));
-    await rename(staging, join(directory, meshId));
-  } catch (error) {
-    // Identical mesh bytes always return the same ID, including concurrent uploads.
-    if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
-  } finally {
-    await rm(staging, { recursive: true, force: true });
-  }
+  const result = meshDescriptor(bytes, mesh);
+  await withAssetWriter(() => storeMesh(bytes, result));
   if (!response.destroyed) sendJson(response, 200, { requestId: randomUUID(), success: true, result });
 }
 

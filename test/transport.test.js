@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { Color, DoubleSide, ExtrudeGeometry, FrontSide, Object3D, Quaternion, Scene, Shape, Vector3 } from 'three';
+import { AnimationMixer, Color, DoubleSide, ExtrudeGeometry, FrontSide, Object3D, Quaternion, Scene, Shape, Vector3 } from 'three';
 import { instanceBytes, unpackInstances } from '../client/instance-format.js';
 import { createRegistry, invalid } from '../client/operations.js';
 import { sceneLoadOperation } from '../client/api-schema.js';
@@ -370,7 +370,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
     'animation.inspectClip', 'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
-    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch', 'scene.importGlb',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
@@ -2142,7 +2142,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('sound.list')).result, []);
   });
 
-  await t.test('static GLB export works offline and preserves the saved scene', async () => {
+  await t.test('GLB export and native reimport work offline and survive restart', async () => {
     const run = async (operation, params) => {
       const reply = await call(operation, params);
       assert.equal(reply.success, true, JSON.stringify(reply.error));
@@ -2166,6 +2166,14 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await run('animation.create', {
       targetId: child.id, property: 'position', keyframes: [{ time: 0, value: [10, 0, 0] }, { time: 1, value: [20, 0, 0] }],
     });
+    await run('animation.clip', {
+      name: 'Walk and turn', times: [0, 1, 2],
+      route: { targetId: outer.id, path: { points: [[2, 3, -4], [2, 3, -6]],
+        closed: false, interpolation: 'linear' }, motion: { mode: 'constant-speed', speed: 1 },
+        orientation: { mode: 'upright' } },
+      channels: [{ targetId: child.id, property: 'rotation', axis: [0, 1, 0], values: [0, 1, 0],
+        phases: [{ mode: 'distance', from: 0, to: 2 }] }],
+    });
     const finish = await run('material.create', {
       material: { color: '#224466', textureId: texture.id, roughness: 0.4, metalness: 0.6, opacity: 0.8 },
     });
@@ -2179,8 +2187,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const exportDir = join(checkout, 'exports');
     const scenePath = join(checkout, 'scene-data', 'scene.json');
     const saved = await readFile(scenePath);
-    async function runExport(filename, ids) {
-      const result = await run('scene.exportGlb', { filename, ids });
+    async function runExport(filename, ids, animations) {
+      const result = await run('scene.exportGlb', { filename, ids, ...(animations ? { animations } : {}) });
       assert.equal(result.path, join(await realpath(exportDir), result.filename));
       const bytes = await readFile(result.path);
       assert.equal(result.sizeBytes, bytes.length);
@@ -2228,6 +2236,20 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.ok(soloChild.getWorldScale(new Vector3()).distanceTo(new Vector3(2, 4, 6)) < 1e-6);
     assert.equal(soloChild.geometry.getAttribute('normal').count, 24);
 
+    for (const [mode, expectedZ] of [['baked', -5], ['in-place', -4]]) {
+      const animated = await runExport(mode, [outer.id], mode);
+      assert.equal(animated.animationCount, 2);
+      const { scene: model, animations } = await loader.parseAsync(animated.buffer, '');
+      const action = animations.find(clip => clip.name === 'Walk and turn');
+      assert.equal(action.duration, 2);
+      const mixer = new AnimationMixer(model);
+      mixer.clipAction(action).play();
+      mixer.setTime(1);
+      assert.ok(Math.abs(model.getObjectByName('Export_outer').position.z - expectedZ) < 1e-6);
+      const rotation = model.getObjectByName('Export_child').quaternion;
+      assert.ok(rotation.clone().normalize().angleTo(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 1)) < 1e-6);
+    }
+
     const independent = await runExport('independent', [panel.id, sphere.id]);
     assert.equal(independent.meshCount, 2);
     assert.equal(independent.groupCount, 0);
@@ -2264,10 +2286,40 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('scene.exportGlb', { filename: 'solo' })).error.code, 'EXPORT_EXISTS');
     assert.deepEqual(await readFile(join(exportDir, 'solo.glb')), Buffer.from(solo.buffer));
     assert.deepEqual((await readdir(exportDir)).sort(), [
-      'fallback.glb', 'independent.glb', 'nested.glb', 'same.glb', 'solo.glb', 'whole scene.glb',
+      'baked.glb', 'fallback.glb', 'in-place.glb', 'independent.glb', 'nested.glb', 'same.glb', 'solo.glb', 'whole scene.glb',
     ]);
     assert.deepEqual(await readFile(scenePath), saved);
     assert.deepEqual(await state(), { connected: false });
+
+    const invalidSource = await call('scene.importGlb', { path: fixturePng });
+    assert.equal(invalidSource.error.code, 'INVALID_GLB');
+    const imported = await run('scene.importGlb', { path: join(exportDir, 'in-place.glb'), label: 'Imported walk', clip: 1 });
+    assert.equal(imported.clips.length, 2);
+    assert.equal(imported.clips[1].name, 'Walk and turn');
+    assert.equal(Object.keys(imported.nodes).length, 3);
+    const duplicate = await call('scene.importGlb', { path: join(exportDir, 'in-place.glb'), label: 'Imported walk' });
+    assert.equal(duplicate.success, false);
+    const meshCount = (await run('mesh.list')).length;
+    const reused = await run('scene.importGlb', { path: join(exportDir, 'in-place.glb'), label: 'Another walk', clip: null });
+    assert.equal(reused.clipId, undefined);
+    assert.equal((await run('mesh.list')).length, meshCount);
+    const textured = await run('scene.importGlb', { path: join(exportDir, 'independent.glb'), label: 'Imported props' });
+    const props = await Promise.all(Object.values(textured.nodes).map(id => run('scene.get', { id })));
+    const texturedMesh = props.find(object => object.material?.textureId);
+    assert.equal(texturedMesh.material.color, '#224466');
+    assert.ok(texturedMesh.meshId);
+    assert.deepEqual(await readFile(join(checkout, 'scene-data', 'textures', texturedMesh.material.textureId, 'image')), woodPng);
+    await rm(join(exportDir, 'in-place.glb'));
+    await stopBridge();
+    base = await startBridge(4096);
+    await run('animation.pause', { syncId: imported.clipId });
+    await run('animation.seek', { syncId: imported.clipId, time: 1 });
+    const clip = await run('clip.get', { id: imported.clips[1].id });
+    const targetId = imported.nodes[clip.clip.channels[0].targetId];
+    const pose = await run('scene.getTransform', { id: targetId });
+    assert.ok(new Quaternion().fromArray(pose.evaluated.rotation).normalize()
+      .angleTo(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 1)) < 1e-6);
+    assert.ok(!(await readdir(join(checkout, 'scene-data'))).some(file => file.endsWith('.glb')));
   });
 
 });

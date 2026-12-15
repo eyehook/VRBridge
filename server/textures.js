@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { open, readFile, readdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { textureDirectory as directory } from './scene-paths.js';
 import { object } from '../client/operations.js';
 import { textureIdSchema } from '../client/api-schema.js';
 import { failure } from '../client/protocol.js';
+import { storeAsset, withAssetWriter } from './asset-write.js';
 import { sendJson } from './transport.js';
 
 const maxBytes = 8 * 1024 * 1024;
@@ -107,20 +108,12 @@ async function upload({ path, name }, requestId, signal) {
     return failure(requestId, 'INVALID_TEXTURE', 'Use a PNG or JPEG no larger than 2048 pixels on either side.');
   }
   const result = { id, name, ...info };
-  await mkdir(directory, { recursive: true });
-  const staging = await mkdtemp(join(directory, '.texture-'));
-  try {
-    await writeFile(join(staging, 'image'), bytes, { signal });
-    await writeFile(join(staging, 'texture.json'), JSON.stringify(result), { signal });
-    signal.throwIfAborted();
-    await rename(staging, join(directory, id));
-  } catch (error) {
-    if (['EEXIST', 'ENOTEMPTY'].includes(error.code)) return conflict();
-    throw error;
-  } finally {
-    await rm(staging, { recursive: true, force: true });
-  }
+  if (!await withAssetWriter(() => storeTexture(bytes, result, signal))) return conflict();
   return { requestId, success: true, result };
+}
+
+export function storeTexture(bytes, metadata, signal) {
+  return storeAsset(directory, metadata.id, { image: bytes, 'texture.json': JSON.stringify(metadata) }, signal);
 }
 
 export function uploadTexture(params, signal) {

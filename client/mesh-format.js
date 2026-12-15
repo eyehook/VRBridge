@@ -51,3 +51,37 @@ export function decodeMesh(bytes) {
   }
   return { vertexCount, triangleCount, positions, normals, uvs, colors, indices };
 }
+
+export function encodeMesh({ positions, indices, normals, uvs, colors }) {
+  const vertexCount = positions.length / 3;
+  const triangleCount = indices.length / 3;
+  if (!Number.isInteger(vertexCount) || vertexCount < 3 || vertexCount > meshLimits.maxVertices ||
+      !Number.isInteger(triangleCount) || triangleCount < 1 || triangleCount > meshLimits.maxTriangles ||
+      (normals && normals.length !== vertexCount * 3) || (uvs && uvs.length !== vertexCount * 2) ||
+      (colors && colors.length !== vertexCount * 3)) {
+    throw new MeshFormatError('Mesh attributes or counts are outside the supported limits.');
+  }
+  const attributes = [positions, normals, uvs, colors].filter(Boolean);
+  const bytes = new Uint8Array(headerBytes + (attributes.reduce((sum, values) => sum + values.length, 0) + indices.length) * 4);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 0x5652424d);
+  view.setUint16(4, 1, true);
+  view.setUint16(6, (normals ? 1 : 0) | (uvs ? 2 : 0) | (colors ? 4 : 0), true);
+  view.setUint32(8, vertexCount, true);
+  view.setUint32(12, triangleCount, true);
+  let offset = headerBytes;
+  for (const values of attributes) {
+    for (const value of values) {
+      view.setFloat32(offset, value, true);
+      offset += 4;
+    }
+  }
+  for (const index of indices) {
+    if (!Number.isInteger(index) || index < 0 || index >= vertexCount) {
+      throw new MeshFormatError('Mesh index refers to a missing vertex.');
+    }
+    view.setUint32(offset, index, true);
+    offset += 4;
+  }
+  return bytes;
+}

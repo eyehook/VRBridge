@@ -12,6 +12,8 @@ import { decodeMesh } from '../client/mesh-format.js';
 import { entityMatrix, groupParentId, parentMatrix } from './hierarchy.js';
 import { meshDirectory, textureDirectory } from './scene-paths.js';
 import { imageInfo } from './textures.js';
+import { bakeGlbAnimations } from './glb-animation.js';
+import { OperationError } from '../client/operations.js';
 
 // This worker owns the compatibility shim. The server and browser globals are untouched.
 globalThis.FileReader = class {
@@ -74,7 +76,7 @@ function binaryExporter() {
   });
 }
 
-async function build({ objects, selected, collections, terrain, floor }) {
+async function build({ objects, selected, collections, terrain, floor, animationMode, tracks }) {
   const warnings = [];
   const warn = (entity, message) => warnings.push(`${label(entity)} (${entity.id}): ${message}`);
   if (terrain) warnings.push('The active heightfield terrain is omitted.');
@@ -210,8 +212,13 @@ async function build({ objects, selected, collections, terrain, floor }) {
       setMatrix(node, local);
       (parent ?? scene).add(node);
     }
-    const bytes = await binaryExporter().parseAsync(scene, { binary: true });
-    return { bytes, meshCount, groupCount, warnings };
+    const animations = animationMode === 'none' ? [] : bakeGlbAnimations(objects, nodes, tracks, animationMode, warn);
+    if (animations.length) {
+      for (const node of nodes.values()) node.matrix.decompose(node.position, node.quaternion, node.scale);
+    }
+    const bytes = await binaryExporter().parseAsync(scene, { binary: true, animations });
+    return { bytes, meshCount, groupCount, warnings,
+      ...(animationMode === 'none' ? {} : { animationCount: animations.length }) };
   } finally {
     for (const geometry of geometries) geometry.dispose();
     for (const material of materials) material.dispose();
@@ -222,5 +229,10 @@ async function build({ objects, selected, collections, terrain, floor }) {
   }
 }
 
-const result = await build(workerData);
-parentPort.postMessage(result, result.bytes ? [result.bytes] : []);
+try {
+  const result = await build(workerData);
+  parentPort.postMessage(result, result.bytes ? [result.bytes] : []);
+} catch (error) {
+  if (!(error instanceof OperationError)) throw error;
+  parentPort.postMessage({ error: { code: error.code, message: error.message } });
+}

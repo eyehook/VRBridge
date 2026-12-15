@@ -9,19 +9,21 @@ const directory = fileURLToPath(new URL('../exports', import.meta.url));
 const fields = {
   filename: { type: 'string' }, path: { type: 'string' },
   meshCount: { type: 'integer' }, groupCount: { type: 'integer' }, sizeBytes: { type: 'integer' },
+  animationCount: { type: 'integer' },
   warnings: { type: 'array', items: { type: 'string' } },
 };
 export const glbExportOperation = {
   name: 'scene.exportGlb',
-  description: 'Export saved static geometry to a GLB file on the server without a connected viewer.',
+  description: 'Export saved geometry and optional baked animations to a GLB file without a connected viewer.',
   parameters: object({
     filename: {
       type: 'string', maxLength: 120,
       pattern: '^[A-Za-z0-9](?:[A-Za-z0-9 _-]*[A-Za-z0-9_-])?(?:\\.[gG][lL][bB])?(?![\\s\\S])',
     },
+    animations: { enum: ['none', 'baked', 'in-place'] },
     ids: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
   }, ['filename']),
-  response: object(fields, Object.keys(fields)),
+  response: object(fields, Object.keys(fields).filter(key => key !== 'animationCount')),
 };
 
 async function entry(path) {
@@ -70,6 +72,7 @@ async function build(snapshot, signal) {
       worker.once('exit', code => reject(new Error(`GLB worker exited before returning a result (${code}).`)));
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true, signal: listener.signal });
     });
+    if (result.error) throw new OperationError(result.error.code, result.error.message);
     if (!result.bytes) {
       const detail = result.warnings.length ? ` ${result.warnings.join(' ')}` : '';
       throw new OperationError('NO_EXPORTABLE_GEOMETRY', `The selection contains no exportable mesh geometry.${detail}`);
@@ -81,7 +84,8 @@ async function build(snapshot, signal) {
   }
 }
 
-export async function exportGlb({ filename, ids }, { objects, collections, terrain, floor }, signal) {
+export async function exportGlb({ filename, ids, animations = 'none' },
+  { objects, collections, terrain, floor, animations: tracks }, signal) {
   const selected = select(objects, ids);
   filename = filename.replace(/\.glb$/i, '') + '.glb';
   const path = join(directory, filename);
@@ -91,6 +95,7 @@ export async function exportGlb({ filename, ids }, { objects, collections, terra
 
   const { bytes, ...result } = await build({
     objects, selected, collections: new Map([...collections].filter(([id]) => selected.has(id))),
+    animationMode: animations, tracks: animations === 'none' ? [] : tracks,
     terrain: !ids && Boolean(terrain), floor: !ids && Boolean(floor),
   }, signal);
   signal?.throwIfAborted();

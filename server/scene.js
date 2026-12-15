@@ -8,6 +8,7 @@ import { capture, checkLimit, digest, dimensions, refreshMaps, runBake, settings
 import { actionNodes, conditionKeys, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
 import { assemblyOperations, assemblyValidation, registerAssemblies, restoreAssemblies } from './assemblies.js';
+import { glbImportOperation, importGlb } from './glb-import.js';
 import { planClone } from './scene-clone.js';
 import { defaults, bindMaterial, resolveMaterial } from './materials.js';
 import { descendants, deletionReport, relationships } from './relationships.js';
@@ -1701,12 +1702,14 @@ export function createSceneState(limits, {
     return { navigationMaps, objects, nextId, collections, templates, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
   }
 
-  async function transaction(operations, signal, apply) {
+  async function transaction(operations, signal, apply, assets) {
     const collector = collectChanges();
     let saved;
     const draft = createSceneState(limits, {
       initial: { ...current(), clipAssets: [...clipAssets.values()], assemblies: [...templates.values()], materials: [...materials.values()], objects: [...objects.values()], paths: savePaths(paths), behaviors: serializeBehaviors() },
-      validationTracks: structuredClone(tracks), sounds, terrainAsset, meshMetadata, meshBounds, textureMetadata,
+      validationTracks: structuredClone(tracks), sounds, terrainAsset, meshBounds,
+      meshMetadata: assets ? id => assets.meshMetadata.get(id) ?? meshMetadata?.(id) : meshMetadata,
+      textureMetadata: assets ? id => assets.textureMetadata.get(id) ?? textureMetadata?.(id) : textureMetadata,
       async save(data) { saved = data; },
       publish: apply ? collector.publish : () => {},
       queryViewer(operation, params, signal) {
@@ -1728,7 +1731,8 @@ export function createSceneState(limits, {
       const previousMaps = navigationMaps;
       const cleared = changes.some(change => change.type === 'scene.clear');
       saved.navigationMaps = cleared ? [] : validationTracks ? navigationMaps : await refreshMaps(navigationMaps, saved);
-      await save(saved, signal);
+      if (assets) await assets.save(() => save(saved, signal));
+      else await save(saved, signal);
       if (cleared) clearEpoch++;
       else if (previousMaps !== saved.navigationMaps) changes.push(mapChange());
       ({ objects, nextId, collections, templates, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
@@ -1740,7 +1744,8 @@ export function createSceneState(limits, {
   }
 
   if (!validationTracks) {
-    operations.push(validateBatchOperation, applyBatchOperation);
+    operations.push(validateBatchOperation, applyBatchOperation, glbImportOperation);
+    mutate(glbImportOperation, (params, signal) => importGlb(params, signal, transaction));
     mutate(validateBatchOperation, ({ operations }, signal) => transaction(operations, signal, false));
     mutate(applyBatchOperation, ({ operations }, signal) => transaction(operations, signal, true));
   }

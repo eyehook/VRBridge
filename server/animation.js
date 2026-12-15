@@ -17,7 +17,8 @@ const speed = { type: 'number', minimum: 0.01, maximum: 100 };
 const quaternion = tuple(4, { type: 'number', minimum: -1, maximum: 1 });
 const angle = { type: 'number', minimum: -1e6, maximum: 1e6 };
 const destination = { oneOf: [vector, relativePosition(vector)] };
-const keyframes = items => ({ type: 'array', minItems: 2, maxItems: 256, items });
+const keyframes = (items, maxItems = 256) => ({ type: 'array', minItems: 2, maxItems, items });
+export const maxClipTimes = 2048;
 const frame = object({ time, value: { oneOf: [vector, quaternion, angle, rgb] }, easing }, ['time', 'value']);
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
 const options = { name, easing, loop, speed };
@@ -40,7 +41,7 @@ const phase = object({ metersPerCycle: positive, stop, mode: { enum: ['time', 'd
 const phases = { type: 'array', minItems: 1, maxItems: 512, items: phase };
 const layer = object({ order: { type: 'integer', minimum: 1, maximum: 32 },
   weight: { type: 'number', minimum: 0, maximum: 1 } }, ['order', 'weight']);
-const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame), syncId: id,
+const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame, maxClipTimes), syncId: id,
   drive, phases, layer, assetId: id };
 
 const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance,
@@ -76,9 +77,9 @@ const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference 
 const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
 const clipChannel = object({ targetId: reference, property, axis: vector, space, name,
-  values: keyframes(frame.properties.value), phases }, ['targetId', 'property', 'values']);
+  values: keyframes(frame.properties.value, maxClipTimes), easing, phases }, ['targetId', 'property', 'values']);
 const clipRoute = object({ targetId: reference, path, motion, orientation }, ['targetId', 'path', 'motion']);
-export const clipParameters = object({ ...options, layer, times: keyframes(time),
+export const clipParameters = object({ ...options, layer, times: keyframes(time, maxClipTimes),
   channels: { type: 'array', minItems: 1, maxItems: 256, items: clipChannel }, route: clipRoute }, ['times', 'channels']);
 const bindingKey = { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$' };
 const assetName = { ...name, minLength: 1 };
