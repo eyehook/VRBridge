@@ -79,7 +79,7 @@ export function createTracking(registry, xr, rig) {
 }
 
 export function createParentTracking(registry, rig, camera, getSceneFrame) {
-  const frames = new Map(parentReferences.map(reference => [reference, {
+  const frames = new Map([...parentReferences, 'leftControllerRay', 'rightControllerRay'].map(reference => [reference, {
     matrix: new Matrix4(), yawMatrix: new Matrix4(), heading: {}, status: 'unavailable', sampledAt: null,
   }]));
   const effectiveFrame = createParentFrame();
@@ -106,6 +106,7 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
   registry.registerDefinition(parentSnapshotOperation, () => {
     const result = { timestamp, ...getSceneFrame() };
     for (const [reference, entry] of frames) {
+      if (reference.endsWith('Ray')) continue;
       const { status, sampledAt, heading, matrix } = entry;
       if (sampledAt !== null) matrix.decompose(position, orientation, unit);
       unit.setScalar(1);
@@ -118,8 +119,12 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
     return result;
   });
 
+  function invalidate() {
+    for (const entry of frames.values()) if (entry.status === 'current') entry.status = 'lastKnown';
+  }
+
   return {
-    frames,
+    frames, invalidate,
     rebase(immersive) {
       const player = frames.get('player');
       deltaMatrix.copy(player.matrix).invert().premultiply(rig.matrixWorld);
@@ -137,7 +142,8 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
         record(frames.get('headset'), camera, false);
         return;
       }
-      for (const reference of ['headset', 'leftController', 'rightController']) {
+      for (const reference of frames.keys()) {
+        if (reference === 'player') continue;
         const entry = frames.get(reference);
         if (entry.status !== 'current') continue;
         for (const matrix of [entry.matrix, entry.yawMatrix]) {
@@ -149,13 +155,18 @@ export function createParentTracking(registry, rig, camera, getSceneFrame) {
     },
     update(frame, reference, viewer) {
       timestamp = Date.now();
-      for (const entry of frames.values()) if (entry.status === 'current') entry.status = 'lastKnown';
+      invalidate();
       record(frames.get('player'), rig, false);
       if (!frame) record(frames.get('headset'), camera, false);
       else if (viewer) record(frames.get('headset'), viewer.transform, true);
       if (!frame || !reference) return;
       for (const input of frame.session.inputSources) {
         const entry = frames.get(controllerReferences[input.handedness]);
+        if (entry && viewer && input.targetRayMode === 'tracked-pointer' && input.targetRaySpace) {
+          const ray = frames.get(controllerReferences[input.handedness] + 'Ray');
+          const pose = ray.status !== 'current' && frame.getPose(input.targetRaySpace, reference);
+          if (pose) record(ray, pose.transform, true);
+        }
         if (!entry || !input.gripSpace || entry.status === 'current') continue;
         const pose = frame.getPose(input.gripSpace, reference);
         if (pose) record(entry, pose.transform, true, pose.emulatedPosition);

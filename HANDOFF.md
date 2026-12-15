@@ -1,15 +1,17 @@
 # VRBridge handoff
 
-December 14, 2026 · `main` · `0.3.0`
+December 14, 2026 · `codex/shared-position-expressions` · `0.3.1`
 
 ## Changes in this push
 
-Version 0.3.0 marks the group navigation release. This push also removes the retired feedback notes and records the Quest rover checks below.
+Shared world position expressions work in entity placement, navigation, teleports and particle bursts. Controller plane filters capture one hit for all actions. Temporary pivot overrides respect parenting and transform ownership. See the [API guide](API.md#shared-position-expressions) and [point-and-go example](examples/point-and-go.json).
 
-## Verified on Quest
+Migrate entity destinations in saved `navigation.goTo` actions from `{"kind":"entity","id":"<ID>"}` to `{"ref":"entityPosition","target":"<ID>"}`. Navigation binding startup destinations retain their existing format.
 
-- The courtyard rover traveled four meters, reached its destination, and ran both arrival actions. The arrival counter was one.
-- A closing door stopped the rover and fired one blocked event. The rover held position after the door reopened. A new request reached the destination and fired one arrival event.
-- The temporary door test scene elements were removed. The original courtyard map was rebaked and its route was verified. The courtyard scene remains in local `scene-data/` for `./start.sh`.
+## Verification
 
-The [navigation qualification report](benchmarks/navigation-release.md#quest-procedure-and-release-gate) tracks the separate Quest performance measurements, which remain open.
+All 192 tests passed with `node --test`, including simulated offline controller input, navigation, reconnects and HTTP transport. The Apple M2 CPU benchmark measured 0.017 ms median and 0.020 ms p95 for 32 placements per simulated tick.
+
+## Remaining work
+
+No Quest was attached. Complete [headset qualification](benchmarks/shared-position.md) before the planned 0.4.0 release. The [navigation performance checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) also remain open.

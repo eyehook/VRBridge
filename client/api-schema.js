@@ -55,7 +55,7 @@ export const inspectTransformOperation = operation('scene.inspectTransform',
   'Read the latest viewer-evaluated world matrix and pivot by ID or group label. sampledAt is viewer epoch milliseconds.',
   object({ id: { type: 'string', minLength: 1, maxLength: 120 } }, ['id']),
   { oneOf: [
-    object({ ...sampleFields, available: { enum: [true] }, tracking: { enum: ['current', 'lastKnown'] },
+    object({ ...sampleFields, available: { enum: [true] }, positionOverride: tuple(3), tracking: { enum: ['current', 'lastKnown'] },
       world: object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']) },
     [...sampleKeys, 'tracking', 'world']),
     object({ ...sampleFields, available: { enum: [false] }, reason: string, world: { type: 'null' } },
@@ -63,6 +63,10 @@ export const inspectTransformOperation = operation('scene.inspectTransform',
   ] });
 
 export const worldPosition = tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 });
+export const planeFields = {
+  plane: object({ point: worldPosition, normal: tuple(3) }, ['point', 'normal']),
+  maxDistance: { type: 'number', exclusiveMinimum: 0 },
+};
 export const animationEasing = { enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step'] };
 export const animationTime = { type: 'number', minimum: 0, maximum: 86400 };
 export const worldPath = object({
@@ -279,6 +283,7 @@ export function sceneOperations(limits) {
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
     key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id, anchor: summaryAnchor,
     from: summaryAnchor, to: summaryAnchor, set: id, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
+    intersection: object({ type: { enum: ['rayPlane'] }, ...planeFields }, ['type', 'plane', 'maxDistance']),
     cast: object({ from: summaryAnchor, to: summaryAnchor, set: id, volume: id }, ['from', 'to', 'set', 'volume']),
   }, ['type']);
   return {
@@ -305,7 +310,7 @@ export function sceneOperations(limits) {
         volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, conditionalCount: nonnegativeInteger, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
+          type: string, positionTarget: id, conditionalCount: nonnegativeInteger, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
         }, ['type'])) }, { conditionKeys: array(string) }),
         state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),

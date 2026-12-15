@@ -513,7 +513,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     id: savedArch.id, position: { relativeTo: 'markedPosition', offset: [0, 0.25, 0] },
   });
   assert.deepEqual(movedArch.position, [5, 1.25, -6]);
-  assert.deepEqual(await delta, { type: 'scene.upsert', object: movedArch });
+  assert.deepEqual(await delta, { type: 'scene.upsert', object: movedArch,
+    behaviorProperties: { position: true, visible: false, emission: false } });
 
   const track = await call('animation.create', {
     targetId: movedArch.id, property: 'position', loop: 'repeat',

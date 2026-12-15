@@ -62,7 +62,10 @@ export function visitBehavior(kind, d, visit) {
         if (action.else) walk(action.else, path + '.else');
         return;
       }
-      if (action.type === 'navigation.goTo') anchor(action.destination, path + '.destination');
+      for (const field of ['position', 'destination']) {
+        const point = action[field];
+        if (point?.ref === 'entityPosition') visit('entity', point, 'target', path + '.' + field + '.target');
+      }
       if (action.soundId) {
         visit('sound', action, 'soundId', `${path}.soundId`);
         anchor(action.anchor, `${path}.anchor`);

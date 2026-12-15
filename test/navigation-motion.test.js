@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNavigationMotion } from '../client/navigation-motion.js';
-import { Scene } from 'three';
+import { Matrix4, Scene } from 'three';
 import { createSceneRenderer } from '../client/scene.js';
 import { createRegistry, invalid } from '../client/operations.js';
 import { createSceneState } from '../server/scene.js';
@@ -15,6 +15,7 @@ const stop = target => ({ type: 'navigation.stop', target });
 const binding = (groupId, mapId) => ({ groupId, mapId, destination: [4,0,0], speed: 1, arrivalRadius: 0 });
 
 async function fixture(t, options = {}) {
+  const frames = new Map();
   let saved, viewer, render, pending = Promise.resolve(), requests = 0;
   const publish = change => {
     if (render) pending = pending.then(() => render(change));
@@ -39,7 +40,7 @@ async function fixture(t, options = {}) {
   async function connect(fresh = true) {
     if (fresh) {
       viewer = createRegistry();
-      render = createSceneRenderer(new Scene());
+      render = createSceneRenderer(new Scene(), frames);
       render.registerBehaviors(viewer);
       render.registerDiagnostics(viewer);
     }
@@ -47,7 +48,7 @@ async function fixture(t, options = {}) {
   }
   const { mapId } = await run('navigation.bake', { ...settings, ...options });
   const { id: groupId } = await run('group.create', { label: 'Rover' });
-  return { run, call, connect, mapId, groupId, tick: time => render.tick(time), requests: () => requests,
+  return { run, call, connect, mapId, groupId, frames, tick: (time, events) => render.tick(time, events), requests: () => requests,
     saved: () => saved, inspect: (id, includeWaypoints = false) => run('navigation.inspect', { id, includeWaypoints }) };
 }
 
@@ -148,7 +149,7 @@ test('first-frame arrival, offline trigger actions, evaluated target sampling an
   const marker = await run('group.create', { label: 'Station', position: [3,0,0] });
   const { id } = await run('navigation.create', { ...binding(groupId, mapId), destination: [0,0,0], autoStart: true });
   const trigger = await run('trigger.create', { source: { type: 'manual' },
-    actions: [go(id, { kind: 'entity', id: marker.id })] });
+    actions: [go(id, { ref: 'entityPosition', target: marker.id })] });
   await connect();
   tick(0);
   assert.equal((await inspect(id)).status, 'arrived');
@@ -230,7 +231,7 @@ test('batch aliases, cloning, nested action dependencies and clear', async t => 
   await run('state.create', { key: 'ready', initial: false });
   const { id } = await run('trigger.create', { source: { type: 'manual' }, actions: [{ type: 'flow.if',
     condition: { op: 'eq', left: { state: 'ready' }, right: { literal: true } },
-    then: [go(aliases.trip, { kind: 'entity', id: target.id })], else: [stop(copy.id)] }] });
+    then: [go(aliases.trip, { ref: 'entityPosition', target: target.id })], else: [stop(copy.id)] }] });
   for (const bindingId of [aliases.trip, copy.id]) {
     assert.equal((await call('navigation.delete', { id: bindingId })).error.code, 'NAVIGATION_CONFLICT');
   }
@@ -354,7 +355,7 @@ test('navigation sources protect bindings, clone with their owner and dispatch b
 });
 
 test('cancelled plans stay silent, unavailable destinations and stale retries retain diagnostics', async t => {
-  const { run, connect, mapId, groupId, tick, inspect } = await fixture(t);
+  const { run, call, connect, mapId, groupId, tick, inspect } = await fixture(t);
   const { id } = await run('navigation.create', binding(groupId, mapId));
   const marker = await run('group.create', { label: 'Tracked', parent: { kind: 'reference', reference: 'headset' } });
   await run('state.create', { key: 'failed', initial: 0 });
@@ -366,13 +367,15 @@ test('cancelled plans stay silent, unavailable destinations and stale retries re
   await run('action.execute', stop(id));
   tick(0);
   assert.equal((await run('trigger.inspect', { id: failure.id })).last, null);
-  await request({ kind: 'entity', id: marker.id });
+  const before = await inspect(id);
+  const unavailable = await call('action.execute', go(id, { ref: 'entityPosition', target: marker.id }));
+  assert.equal(unavailable.error.code, 'TRACKING_UNAVAILABLE');
   tick(100);
-  assert.equal((await inspect(id)).reason, 'destinationUnavailable');
+  assert.equal((await inspect(id)).requestId, before.requestId);
   await request([20,0,0]);
   tick(200);
   assert.equal((await run('trigger.inspect', { id: failure.id })).last.match.reason, 'outsideBounds');
-  assert.equal((await run('state.inspect', { key: 'failed' })).value, 2);
+  assert.equal((await run('state.inspect', { key: 'failed' })).value, 1);
   await request([4,0,0]);
   tick(300);
   await run('scene.create', { type: 'box', collidable: true, position: [2,0,0] });
@@ -380,7 +383,7 @@ test('cancelled plans stay silent, unavailable destinations and stale retries re
   const { last } = await run('trigger.inspect', { id: retry.id });
   assert.equal(last.match.reason, 'mapStale');
   assert.match(JSON.stringify(last), /NAVIGATION_STALE/);
-  assert.equal((await inspect(id)).requestId, 4);
+  assert.equal((await inspect(id)).requestId, 3);
 });
 
 test('a missing tracked blocker pose cannot certify clearance', async t => {
@@ -479,4 +482,62 @@ test('a disconnected destination emits noRoute once and holds the starting pose'
   near(result.foot, [0,0,0]);
   assert.deepEqual((await run('trigger.inspect', { id: trigger.id })).last.match, result.lastTerminal);
   assert.equal((await run('state.inspect', { key: 'failures' })).value, 1);
+});
+
+test('point-and-go example shares one offline controller hit and preserves runtime placement on reconnect', async t => {
+  const { run, call, connect, mapId, frames, tick, inspect, saved, requests } = await fixture(t);
+  const { readFile } = await import('node:fs/promises');
+  const example = await readFile(new URL('../examples/point-and-go.json', import.meta.url), 'utf8');
+  const [, batch] = JSON.parse(example.replace('<map ID>', mapId));
+  const { aliases: { point, marker, trip, rover } } = await run(batch.operation, batch.params);
+  createSceneState(limits, { initial: saved() });
+  const summary = await run('scene.summary');
+  assert.equal(summary.triggers.find(t => t.id === point).source.intersection.type, 'rayPlane');
+  await connect();
+  const before = requests();
+  const press = [{ hand: 'left', button: 4, event: 'press' }];
+  const status = () => run('trigger.inspect', { id: point });
+  const location = () => run('scene.inspectTransform', { id: marker });
+  tick(0, press);
+  assert.equal((await status()).lastIntersection.code, 'TRACKING_UNAVAILABLE');
+  const matrix = new Matrix4().makeTranslation(2, 1, -2);
+  frames.set('leftControllerRay', { status: 'current', matrix });
+  tick(10, press);
+  assert.equal((await status()).lastIntersection.code, 'NO_INTERSECTION');
+  assert.equal((await status()).last, null);
+  matrix.makeRotationX(-Math.PI / 4).setPosition(2, 1, -2);
+  tick(20, press);
+  const { last } = await status();
+  assert.equal(last.completed, 3);
+  near(last.match.position, [2,0,-3]);
+  assert.deepEqual(last.bursts[0].position, last.match.position);
+  assert.deepEqual((await inspect(trip)).sampledDestination, last.match.position);
+  near((await location()).world.position, last.match.position);
+  for (let i = 1; i <= 360; i++) tick(20 + i * 1000 / 72);
+  assert.equal((await inspect(trip)).status, 'arrived');
+  assert.equal(requests(), before);
+  assert.equal((await call('action.execute', { type: 'entity.setPosition', target: rover, position: [0,0,0] })).error.code, 'POSITION_OWNED');
+  await connect(false);
+  near((await location()).world.position, [2,0,-3]);
+  await connect();
+  near((await location()).world.position, [-2,0,-3]);
+});
+
+test('direct placement respects baked geometry and authored edits clear temporary overrides', async t => {
+  const { run, call, connect, mapId } = await fixture(t);
+  const { id } = await run('scene.create', { type: 'box', collidable: true, position: [3,0,0] });
+  const action = { type: 'entity.setPosition', target: id, position: [1,0,0] };
+  await run('navigation.bake', { ...settings, mapId });
+  await connect();
+  assert.equal((await call('action.execute', action)).error.code, 'NAVIGATION_CONFLICT');
+  const trigger = await run('trigger.create', { source: { type: 'manual' }, actions: [action] });
+  await run('navigation.bake', { ...settings, mapId });
+  await run('trigger.invoke', { id: trigger.id });
+  const read = () => run('scene.inspectTransform', { id });
+  near((await read()).world.position, [1,0,0]);
+  await run('scene.update', { id, name: 'Door' });
+  near((await read()).world.position, [1,0,0]);
+  await run('scene.update', { id, position: [3,0,0] });
+  assert.equal((await read()).positionOverride, undefined);
+  near((await read()).world.position, [3,0,0]);
 });

@@ -501,6 +501,8 @@ Use `scene.dependencies` with `kind:"navigation"` and the binding ID for map, gr
 
 ### Navigation actions and inspection
 
+For `navigation.goTo`, use a [shared position expression](#shared-position-expressions). Migrate older action destinations from `{"kind":"entity","id":"<ID>"}` to `{"ref":"entityPosition","target":"<ID>"}`. The authored navigation binding still uses the startup destination format above.
+
 Use these temporary actions in triggers or through `action.execute`. The first starts a new request from the current foot position and supersedes any pending request. The second cancels planning or travel and holds the current pose. Cancellation emits no terminal event.
 
 ```json
@@ -645,7 +647,7 @@ Use the returned volume ID in a spatial trigger.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin, losing an input source, or ending a session sends releases for outstanding Default-mode presses. A [cast filter](#segment-casts-and-line-of-sight) evaluates again at release. Use an unfiltered release for cleanup that must run even if tracking or the hit changes. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use a [thumbstick direction source](#thumbstick-movement-and-input) for stick enter and exit events.
 - Use `{"type":"animation","animation":"<animation ID>","event":"complete"}` to run actions on the frame a finite, one-shot animation naturally reaches its end. This works for translations, paths, and keyframes. Pausing, seeking to the endpoint, and scrubbing with a physical control do not emit completion. Looping and indefinite tracks have no completion event. Playing a completed track starts a new run that can emit completion again. Completion shares the controller and spatial event phase and runs in trigger creation order.
-- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. Manual invocation is unavailable for updates, [navigation events](#live-blockers-and-navigation-events), controller cast filters and triggers requiring frame time, a matched target or contact.
+- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. Manual invocation is unavailable for updates, [navigation events](#live-blockers-and-navigation-events), controller cast or intersection filters and triggers requiring frame time, a matched target or contact.
 - Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
 - Use a [state threshold source](#state-threshold-triggers) to fire when a numeric state value reaches or crosses a boundary.
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
@@ -655,8 +657,10 @@ Use the returned volume ID in a spatial trigger.
 | `animation.play`, `animation.pause`, `animation.resume`, `animation.seek` | Animation ID. Seek takes `time` in seconds. |
 | `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
 | [`sound.play`, `sound.stop`](#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
-| [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count` and literal or matched `position`. |
+| [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count` and a [position expression](#shared-position-expressions). |
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
+| [`entity.setPosition`, `entity.resetPosition`](#shared-position-expressions) | Managed entity or group ID. Set takes a world `position`. |
+| [`navigation.goTo`, `navigation.stop`](#navigation-actions-and-inspection) | Binding ID. Go to takes a world `destination`. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
 | [Motion actions](#motion-actions) | Set, scale, stop or reset motion. Collision triggers can also reflect or slide. |
@@ -670,6 +674,46 @@ Use the returned volume ID in a spatial trigger.
 An authored visibility or emission edit takes precedence over a temporary action on the same property. Unrelated edits leave temporary overrides in effect. The API's authored scene reads continue to return saved values. Use `action.execute` with one action definition to test it in the viewer.
 
 Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Replace takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
+
+### Shared position expressions
+
+Use a world point in `entity.setPosition.position`, `player.teleport.position`, `particles.burst.position` or `navigation.goTo.destination`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
+
+| Input | Meaning |
+| --- | --- |
+| `[2,0,-3]` | Literal world point. Teleport also accepts random numeric components. |
+| `{"ref":"entityPosition","target":"<ID>"}` | Current evaluated world pivot of a managed entity or group. |
+| `{"relativeTo":"leftController","offset":[0,0,-1]}` | Local offset in meters from a current controller grip, headset or player frame. Other references are `rightController`, `headset` and `player`. |
+| `{"ref":"contactPosition"}` | Original world point captured by a collision, controller cast or controller plane filter. Available only inside that event's actions, including conditional branches. |
+| `{"type":"rayPlane","ray":{"source":"leftController"},"plane":{"point":[0,0,0],"normal":[0,1,0]},"maxDistance":30}` | Fresh intersection of the left or right controller's tracked target ray with an infinite world plane. |
+
+The plane normal must have finite length of at least 1e-12. The viewer normalizes it. The distance range includes zero and the required positive `maxDistance` in meters. A parallel ray (absolute normalized dot product below 1e-9) or a point behind the origin produces `NO_INTERSECTION`. A farther hit produces `OUT_OF_RANGE`. Missing current tracking produces `TRACKING_UNAVAILABLE`. A computed point outside the world limits produces `POSITION_OUT_OF_BOUNDS`.
+
+**Share a snapshot.** On Quest, press X while aiming the left controller at the floor. A controller `intersection` filter takes its ray from the source hand. Choose either `cast` or `intersection`. Each eligible press or release samples a new point before running the actions.
+
+```json
+{
+  "source": {
+    "type": "controller", "hand": "left", "button": "primary", "event": "press",
+    "intersection": {
+      "type": "rayPlane", "plane": {"point":[0,0,0],"normal":[0,1,0]}, "maxDistance": 30
+    }
+  },
+  "actions": [
+    {"type":"entity.setPosition","target":"<marker ID>","position":{"ref":"contactPosition"}},
+    {"type":"navigation.goTo","target":"<binding ID>","destination":{"ref":"contactPosition"}},
+    {"type":"particles.burst","target":"<emitter ID>","count":12,"position":{"ref":"contactPosition"}}
+  ]
+}
+```
+
+Use the [point-and-go example](examples/point-and-go.json) in an empty scene with the default floor. Run the bake first, substitute its returned map ID in the batch and submit the batch. The saved scene includes the trigger. After the viewer loads the map, the interaction runs offline.
+
+A filter miss skips the firing, preserving `once` and cooldown. Check `trigger.inspect.lastIntersection` for the latest eligible sample's `position` or failure `code`, and `last.match.position` for the last firing. Manual invocation cannot supply a filtered event. An expression failure during an action leaves that action unapplied, keeps earlier effects and stops the list. Check `last.error` or the batch error for the index, code and message. A failed destination expression leaves any current route intact. A valid point outside the map can still start a request that later reports `unreachable`.
+
+**Move a pivot temporarily.** Supply a managed ID as `target`. The viewer converts the world point into the effective parent frame, preserving rotation, scale and parent linkage. The child then follows its parent. Use `{"type":"entity.resetPosition","target":"<ID>"}` to remove the override. Position animation (including paused paths), navigation bindings, motion and pressables on the target reject both actions with `POSITION_OWNED`. Rotation and scale tracks can coexist. Fresh baked geometry cannot move directly. Author a movement trigger before baking to classify colliders as live blockers. Walkable support must remain static.
+
+`scene.inspectTransform` reports the optional local `positionOverride` alongside the evaluated `world.position`. Authored reads retain the startup position. Same-session reconnects retain overrides. Changing the target's authored position, pivot or parent, assigning a conflicting owner, baking it as static geometry or loading a fresh instance clears the override. Inspect dependencies with `scene.dependencies` and the complete expression with `trigger.get`. Internal clones remap entity IDs. Remove navigation destination references before deleting their source. Other position references follow ordinary action cleanup on deletion.
 
 ### Batched actions
 
@@ -1236,7 +1280,7 @@ Use a `particles.burst` action to spawn particles once at a world position. Crea
 {"operation":"action.execute","params":{"type":"particles.burst","target":"<emitter ID>","count":12,"position":[0,1.5,-2]}}
 ```
 
-In the ordered actions of a [cast-filtered controller trigger](#segment-casts-and-line-of-sight) or a [motion collision trigger](#kinematic-motion-and-collision-events), use the sampled contact instead.
+In the ordered actions of a [plane-filtered controller trigger](#shared-position-expressions), a [cast-filtered controller trigger](#segment-casts-and-line-of-sight) or a [motion collision trigger](#kinematic-motion-and-collision-events), use the sampled contact instead.
 
 ```json
 {"type":"particles.burst","target":"<emitter ID>","count":12,"position":{"ref":"contactPosition"}}

@@ -1,3 +1,4 @@
+import { resolvePosition } from './position.js';
 import { evaluateCondition, leaves, usesDeltaTime, validateFlow } from './conditions.js';
 import { createSpatialQueries } from './spatial-query.js';
 import { createRandomAction, validateRandomAction } from './random-expression.js';
@@ -144,7 +145,13 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       return;
     }
-    return apply(usesContactPosition(action) ? { ...action, position: match.position } : action, batchTime);
+    const field = action.type === 'navigation.goTo' ? 'destination' : 'position';
+    const expression = action[field];
+    if (expression && action.type !== 'player.detach') {
+      const point = resolvePosition(expression, resolve, match, field);
+      if (point !== expression) action = { ...action, [field]: point };
+    }
+    return apply(action, batchTime);
   }
 
   function executeBatch(actions, match, streams, deltaTime) {
@@ -257,7 +264,17 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       const { source } = trigger.definition;
       if (source.type === 'controller' && events.some(event =>
         event.hand === source.hand && event.event === source.event && buttons[event.button] === source.button)) {
-        if (!source.cast) pending.push({ trigger });
+        if (source.intersection) {
+          if (time < trigger.nextTime) continue;
+          try {
+            const position = resolvePosition(source.intersection, resolve, null, 'intersection', source.hand);
+            trigger.lastIntersection = { position };
+            pending.push({ trigger, match: trigger.lastIntersection });
+          } catch (error) {
+            if (!(error instanceof OperationError)) throw error;
+            trigger.lastIntersection = { code: error.code };
+          }
+        } else if (!source.cast) pending.push({ trigger });
         else if (time >= trigger.nextTime) {
           const { from, to, set, volume } = source.cast;
           const key = JSON.stringify([from, to, set]);
@@ -354,7 +371,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       if (trigger.definition.source.type === 'navigation' || trigger.update || usesDeltaTime(trigger.definition.actions, trigger.definition.condition)) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a viewer frame or timer expiration.');
       }
-      if (trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
+      if (trigger.definition.source.intersection || trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires an evaluated spatial, cast, or collision match.');
       }
       return fire(trigger, now());
@@ -369,12 +386,12 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       return { id, consumed: false };
     });
     registry.registerDefinition(inspect, ({ id }) => {
-      const { definition, update, lastCondition, enabled, consumed, overlap, last, lastCast, nextTime, random: streams } = get(id);
+      const { definition, update, lastCondition, enabled, consumed, overlap, last, lastCast, lastIntersection, nextTime, random: streams } = get(id);
       const random = inspectRandom(streams);
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
         ...(update && { update: { ...update } }),
         ...(definition.condition && { lastCondition: lastCondition ?? null }),
-        ...(lastCast !== undefined ? { lastCast } : {}), ...(random.length ? { random } : {}) };
+        ...(lastIntersection && { lastIntersection }), ...(lastCast !== undefined ? { lastCast } : {}), ...(random.length ? { random } : {}) };
     });
   }
 

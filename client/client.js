@@ -187,6 +187,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   applyHeightOffset(rig, settings.heightOffset);
 });
 renderer.xr.addEventListener('sessionend', () => {
+  parentTracking.invalidate();
   setSettingsOpen(false, { discard: true });
   controllerInput.reset();
   playerMotion.reset();

@@ -48,18 +48,20 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let animationTime = 0;
   let sampleTime = 0;
 
+  const positions = new Map();
+  let bakedGeometry = new Set();
   const visibility = new Map();
   const missingObjects = new Map();
   let blockerIds;
   function sampleNavigationBlockers() {
     if (!blockerIds) {
       blockerIds = new Set(mapSnapshot.navigationBlockers);
-      // A direct visibility action can reveal geometry omitted from the bake.
-      if (visibility.size) {
+      // Direct actions may reveal or move colliders omitted from the bake.
+      if (visibility.size || positions.size) {
         function includeRevealed(id, data) {
           if (!data.collidable) return;
           for (let node = data; node; node = managed.get(node.parent?.id)?.data) {
-            if (node.visible === false && visibility.get(node.id)) {
+            if (positions.has(node.id) || (node.visible === false && visibility.get(node.id))) {
               blockerIds.add(id);
               break;
             }
@@ -76,7 +78,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const travel = createNavigationMotion(mapCache, id => managed.get(id)?.data, resolveBehaviorAnchor,
     sampleNavigationBlockers);
   let mapSnapshot = {}, bindings = [], navigationChanged = false;
-  function syncNavigation({ navigationMaps, navigationAssets, navigationBlockers }) {
+  function syncNavigation({ navigationMaps, navigationAssets, navigationBlockers, bakedGeometry: ids }) {
+    bakedGeometry = new Set(ids);
     mapSnapshot = { navigationMaps, navigationAssets, navigationBlockers };
     navigation.sync(mapSnapshot);
     navigationChanged = true;
@@ -190,6 +193,34 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     return result;
   }
 
+  function positionOwned(id) {
+    return travel.owns(id) || behavior.motions.has(id) || pressables.get(id) ||
+      byTarget.get(id)?.some(track => track.property === 'position');
+  }
+
+  function positionKey(data) {
+    return JSON.stringify([data.position, data.parent, data.pivot]);
+  }
+
+  function place(entry, point) {
+    const { data, mesh } = entry;
+    const id = data.id;
+    if (positionOwned(id)) throw new OperationError('POSITION_OWNED', 'Position already driven for ' + id);
+    const previous = positions.get(id);
+    if (point) {
+      if (bakedGeometry.has(id)) throw new OperationError('NAVIGATION_CONFLICT', 'Cannot move baked geometry.');
+      evaluateEntry(id, animationTime);
+      if (entry.trackingStatus !== 'current') throw new OperationError('TRACKING_UNAVAILABLE', 'Parent tracking unavailable.');
+      const local = mesh.parent.worldToLocal(localOffset.fromArray(point));
+      if (previous) previous.local.copy(local);
+      else positions.set(id, { local: local.clone(), key: positionKey(data) });
+    } else positions.delete(id);
+    if (Boolean(previous) !== Boolean(point)) blockerIds = undefined;
+    evaluated.clear();
+    applyTransform(mesh, data, byTarget.get(id) ?? noTracks, animationTime);
+    evaluateEntry(id, animationTime);
+  }
+
   function applyAction(action, batchTime = performance.now()) {
     const { type, target, value, time } = action;
     if (type.startsWith('navigation.')) return travel.execute(action);
@@ -206,6 +237,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         playerMotion.attach(action, frame);
       } else playerMotion.execute(resolveRide(action, ridePaths));
       syncSuspension(batchTime + clockOffset);
+      evaluated.clear();
       return;
     }
     const [kind, operation] = type.split('.');
@@ -219,12 +251,14 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       const next = controlPlayback(track, operation, batchTime + clockOffset, time);
       setPlayback(track, next.playback);
       syncSuspension(batchTime + clockOffset);
+      evaluated.clear();
       return;
     }
     const entry = managed.get(target);
     if (!entry || (kind === 'particles' && !entry.particles)) {
       throw new OperationError('OBJECT_NOT_FOUND', 'The action target is unavailable or has the wrong type.');
     }
+    if (type === 'entity.setPosition' || type === 'entity.resetPosition') return place(entry, action.position);
     if (kind === 'entity') {
       if (bakedSupport.has(target)) throw new OperationError('NAVIGATION_CONFLICT',
         'Visibility of baked navigation support cannot change at runtime.');
@@ -244,6 +278,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   function applyTransform(mesh, data, tracks, now, parentWorld) {
     evaluator.evaluate(data, tracks, now, parentWorld);
     controls.sample(tracks, evaluator);
+    const override = positions.get(data.id);
+    if (override) evaluator.position.copy(override.local);
     if (data.type === 'group') travel.apply(data.id, evaluator);
     mesh.position.copy(evaluator.geometryPosition(data.pivot));
     mesh.quaternion.copy(evaluator.rotation);
@@ -389,7 +425,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     entry.mesh.updateWorldMatrix(true, false);
     const matrix = entry.mesh.matrixWorld;
     const position = pivotPoint.fromArray(entry.data.pivot ?? zeroPivot).applyMatrix4(matrix).toArray();
-    return { ...sample, available: true, tracking, world: { position, matrix: matrix.toArray() } };
+    return { ...sample, available: true, tracking,
+      ...(positions.has(id) && { positionOverride: positions.get(id).local.toArray() }), world: { position, matrix: matrix.toArray() } };
   }
 
   function indexAnimations() {
@@ -819,6 +856,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         if (freshSession) {
           lastCompletionTime = undefined;
           playerMotion?.stop();
+          positions.clear();
           visibility.clear();
           emission.clear();
           runtimePlayback.clear();
@@ -933,6 +971,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         break;
       case 'scene.upsert':
         if (message.object.type === 'group' || message.object.type === 'particleEmitter') interruptParticles();
+        if (message.behaviorProperties?.position) positions.delete(message.object.id);
         if (message.behaviorProperties?.visible) visibility.delete(message.object.id);
         if (message.behaviorProperties?.emission) emission.delete(message.object.id);
         await upsert(message.object, signal);
@@ -989,6 +1028,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         unavailableScatter.clear();
         playerMotion?.stop();
         syncBehaviors({}, true);
+        positions.clear();
         visibility.clear();
         emission.clear();
         runtimePlayback.clear();
@@ -1012,6 +1052,14 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       for (const id of prior) {
         const entry = managed.get(id);
         if (entry && !travel.owns(id)) applyTransform(entry.mesh, entry.data, noTracks, 0);
+      }
+    }
+    for (const [id, override] of positions) {
+      const entry = managed.get(id);
+      if (!entry || bakedGeometry.has(id) || positionOwned(id) || override.key !== positionKey(entry.data)) {
+        positions.delete(id);
+        blockerIds = undefined;
+        if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
       }
     }
     const seat = playerMotion?.attachment;

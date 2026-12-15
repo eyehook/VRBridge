@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Group, Matrix4, Scene } from 'three';
+import { createRegistry } from '../client/operations.js';
+import { createSceneRenderer } from '../client/scene.js';
+import { createParentTracking } from '../client/tracking.js';
+import { resolvePosition } from '../client/position.js';
+import { createSceneState } from '../server/scene.js';
+
+const set = (target, position) => ({ type: 'entity.setPosition', target, position });
+const pivot = target => ({ ref: 'entityPosition', target });
+const plane = { type: 'rayPlane', plane: { point: [0,0,0], normal: [0,2,0] }, maxDistance: 5 };
+const ray = { ...plane, ray: { source: 'leftController' } };
+const source = { type: 'controller', hand: 'left', button: 'primary', event: 'press', intersection: plane };
+const near = (a, b) => assert.ok(Math.hypot(...a.map((x,i) => x-b[i])) < 1e-8, a + ' vs ' + b);
+
+test('current grip and target ray remain distinct through rig movement and tracking loss', () => {
+  const rig = new Group();
+  const tracking = createParentTracking(createRegistry(), rig, new Group());
+  const grip = new Group(), pointer = new Group();
+  grip.position.set(3,2,1);
+  grip.rotation.y = Math.PI / 2;
+  pointer.position.set(0,2,0);
+  pointer.rotation.x = -Math.PI / 4;
+  const input = { handedness: 'left', gripSpace: grip, targetRaySpace: pointer, targetRayMode: 'tracked-pointer' };
+  tracking.update({ session: { inputSources: [input] }, getPose: transform => ({ transform }) }, {}, { transform: rig });
+  const resolve = ({ reference }) => {
+    const frame = tracking.frames.get(reference);
+    return frame.status === 'current' && frame.matrix;
+  };
+  near(resolvePosition({ relativeTo: 'leftController', offset: [0,0,-1] }, resolve), [2,2,1]);
+  near(resolvePosition(ray, resolve), [0,0,-2]);
+  tracking.translate({ x: 1, y: 0, z: 0 }, true);
+  near(resolvePosition(ray, resolve), [1,0,-2]);
+  assert.throws(() => resolvePosition({ ...ray, maxDistance: 1 }, resolve), { code: 'OUT_OF_RANGE' });
+  tracking.update();
+  assert.throws(() => resolvePosition(ray, resolve), { code: 'TRACKING_UNAVAILABLE' });
+});
+
+test('world pivot assignment, same-list reads, reset, misses and immutable contact', async () => {
+  const registry = createRegistry();
+  const matrix = new Matrix4().makeRotationX(-Math.PI / 4).setPosition(0,2,0);
+  const frames = new Map([['leftControllerRay', { status: 'current', matrix }]]);
+  const teleports = [];
+  const playerMotion = { followControl() {}, stop() {}, execute(action) {
+    teleports.push(action.position);
+    matrix.setPosition(4,2,0);
+  } };
+  const render = createSceneRenderer(new Scene(), frames, { playerMotion });
+  render.registerBehaviors(registry);
+  render.registerDiagnostics(registry);
+  async function run(operation, params) {
+    const reply = await registry.dispatch({ requestId: 'test', operation, params });
+    assert.ok(reply.success, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const read = id => run('scene.inspectTransform', { id });
+  const group = { type: 'group', position: [0,0,0], scale: 1, visible: true, rotation: [0,0,0,1] };
+  const hit = { ref: 'contactPosition' };
+  const actions = [{ type: 'player.teleport', position: hit }, set('b', hit), set('c', ray)];
+  const trigger = [{ id: 'x', definition: { source, actions, once: true, cooldown: 10 } }];
+  await render({ type: 'scene.snapshot', behaviors: { trigger }, objects: [
+    { ...group, id: 'a', scale: 2, position: [1,0,0], rotation: [0,1,0,0] },
+    { ...group, id: 'b', parent: { kind: 'group', id: 'a', orientationInheritance: 'full' } },
+    { ...group, id: 'c' },
+  ] });
+  const batch = actions => run('action.executeBatch', { actions });
+  const result = await batch([set('b', [3,4,6]), set('c', pivot('b')), set('a', [2,0,0])]);
+  assert.equal(result.completed, 3);
+  near((await read('c')).world.position, [3,4,6]);
+  near((await read('b')).positionOverride, [-1,2,-3]);
+  near((await read('b')).world.position, [4,4,6]);
+  await run('action.execute', { type: 'entity.resetPosition', target: 'b' });
+  near((await read('b')).world.position, [2,0,0]);
+  const event = [{ hand: 'left', button: 4, event: 'press' }];
+  matrix.setPosition(0,-1,0);
+  render.tick(0, event);
+  const missed = await run('trigger.inspect', { id: 'x' });
+  assert.equal(missed.lastIntersection.code, 'NO_INTERSECTION');
+  assert.equal(missed.consumed, false);
+  assert.equal(missed.cooldownRemaining, 0);
+  const failed = await batch([set('a', [1,0,0]), set('c', ray), set('c', [0,0,0])]);
+  assert.equal(failed.error.index, 1);
+  assert.equal(failed.error.code, 'NO_INTERSECTION');
+  assert.equal(failed.remaining, 1);
+  near((await read('c')).world.position, [3,4,6]);
+  matrix.setPosition(0,2,0);
+  render.tick(20, event);
+  render.tick(30, event);
+  assert.equal(teleports.length, 1);
+  near(teleports[0], [0,0,-2]);
+  near((await read('b')).world.position, [0,0,-2]);
+  near((await read('c')).world.position, [4,0,-2]);
+  matrix.setPosition(1000001,2,0);
+  assert.equal((await batch([set('c', ray)])).error.code, 'POSITION_OUT_OF_BOUNDS');
+});
+
+test('saved expressions validate owners in either edit order and remap internal references', async () => {
+  const bridge = createSceneState({ maxObjects: 32, maxScale: 20, maxDimension: 20 },
+    { initial: { objects: [], nextId: 0 }, save: async () => {}, publish() {} });
+  const run = async (op, params) => {
+    const reply = await bridge.execute(op, params);
+    assert.ok(reply.success, JSON.stringify(reply.error));
+    return reply.result;
+  };
+  const { id } = await run('group.create', { label: 'Assembly' });
+  const child = await run('scene.create', { type: 'box', parent: { kind: 'group', id } });
+  const define = position => ({ source: { type: 'manual' }, actions: [set(child.id, position)] });
+  for (const invalid of [pivot('missing'), { ref: 'contactPosition' }, { ...ray, plane: { point: [0,0,0], normal: [0,0,0] } }]) {
+    assert.equal((await bridge.execute('trigger.create', define(invalid))).success, false);
+  }
+  const trigger = await run('trigger.create', define(pivot(id)));
+  const clone = await run('scene.clone', { id, behaviors: 'internal', offset: [1,0,0] });
+  const copy = await run('trigger.get', { id: clone.ids[trigger.id] });
+  assert.deepEqual(copy.definition.actions, [set(clone.ids[child.id], pivot(clone.ids[id]))]);
+  const track = { targetId: child.id, property: 'position', keyframes: [
+    { time: 0, value: [0,0,0] }, { time: 1, value: [1,0,0] }] };
+  assert.equal((await bridge.execute('animation.create', track)).error.code, 'POSITION_OWNED');
+  await run('trigger.delete', { id: trigger.id });
+  await run('animation.create', track);
+  assert.equal((await bridge.execute('trigger.create', define(pivot(id)))).error.code, 'POSITION_OWNED');
+});

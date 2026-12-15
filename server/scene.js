@@ -1,4 +1,5 @@
 import { limits as mapLimits, queryLimits, frameLimits } from '../client/navigation-format.js';
+import { validatePlane } from '../client/position.js';
 import { navigationReferences, protectReferences, validateBindings, validateNavigationAction } from './navigation-bindings.js';
 import { createRouter } from '../client/navigation-route.js';
 import { verifyPayload } from './navigation-storage.js';
@@ -124,6 +125,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   function hasTarget(action) {
     if (action.type === 'flow.if') return leaves([action]).every(hasTarget);
     const { type, target } = action;
+    if (action.position?.ref === 'entityPosition' && !objects.has(action.position.target)) return false;
     if (type === 'sound.play') return !action.anchor || anchorExists(action.anchor);
     if (type === 'sound.stop') return true;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
@@ -542,6 +544,7 @@ export function createSceneState(limits, {
     // Reparenting, scale edits and control bindings can invalidate existing seats.
     for (const { definition } of nextBehaviors.trigger.values()) {
       for (const action of leaves(definition.actions)) {
+        if (action.type.startsWith('entity.')) validatePosition(action, nextObjects, nextTracks, nextBehaviors);
         if (action.type === 'player.attach') checkSeat(action, nextObjects, nextTracks, nextBehaviors);
       }
     }
@@ -608,6 +611,7 @@ export function createSceneState(limits, {
     navigationAssets: navigationMaps.filter(row => row.summary.fresh).map(({ summary, checksum, fingerprint }) =>
       ({ mapId: summary.mapId, checksum, fingerprint })),
     navigationBlockers: navigationMaps.find(row => row.summary.fresh)?.inputs.blockers ?? [],
+    bakedGeometry: [...new Set(navigationMaps.flatMap(row => row.summary.fresh ? row.inputs.entities : []))],
     bakedSupport: [...new Set(navigationMaps.flatMap(row => row.summary.fresh ? row.inputs.support : []))],
   });
   const mapChange = () => ({ type: 'scene.navigationMaps', ...mapSnapshot() });
@@ -804,9 +808,23 @@ export function createSceneState(limits, {
     return action.type === 'player.attach' ? { ...action, targetId: reference(action.targetId).id } : action;
   }
 
+  function validatePosition(action, entities, availableTracks, definitions) {
+    const expression = action.destination ?? action.position;
+    validatePlane(expression);
+    if (expression?.ref === 'entityPosition') lookup(expression.target, entities);
+    if (!['entity.setPosition', 'entity.resetPosition'].includes(action.type)) return;
+    const id = action.target;
+    lookup(id, entities);
+    const owned = [...availableTracks.values()].some(t => t.targetId === id && t.property === 'position') ||
+      [...definitions.navigation.values()].some(row => row.definition.groupId === id) ||
+      ['motion', 'pressable'].some(kind => [...definitions[kind].values()].some(row => row.definition.target === id));
+    if (owned) throw new OperationError('POSITION_OWNED', 'Remove the position driver on ' + id + ' first.');
+  }
+
   function validateActions(actions, id, availableTracks, definitions, entities) {
     for (const action of leaves(actions)) {
       validateRandomAction(action);
+      validatePosition(action, entities, availableTracks, definitions);
       if (action.type === 'sound.stop') continue;
       if (action.type === 'sound.play') {
         if (!sounds.has(action.soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Use a soundId from sound.list.');
@@ -814,7 +832,7 @@ export function createSceneState(limits, {
         continue;
       }
       if (action.type.startsWith('navigation.')) {
-        validateNavigationAction(action, definitions, entities);
+        validateNavigationAction(action, definitions);
         continue;
       }
       if (usesMatchedTarget(action)) continue;
@@ -910,6 +928,8 @@ export function createSceneState(limits, {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded volume.');
         }
       }
+      validatePlane(source.intersection);
+      if (source.cast && source.intersection) throw new OperationError('INVALID_PARAMETERS', 'Choose one controller filter.');
       if (source.cast) {
         const { from, to, volume, set } = source.cast;
         for (const anchor of [from, to]) if (anchor.kind === 'entity') lookup(anchor.id, entities);
@@ -1012,8 +1032,13 @@ export function createSceneState(limits, {
         validateFlow(actions, undefined, actionSchema, key => initialStateValue(behaviors.state, key));
         const resolved = actions.map(resolveSeat);
         for (const action of leaves(resolved)) {
+          validatePosition(action, objects, tracks, behaviors);
+          if (action.type === 'entity.setPosition' && navigationMaps.some(row =>
+            row.summary.fresh && row.inputs.entities.includes(action.target))) {
+            throw new OperationError('NAVIGATION_CONFLICT', 'Cannot move baked geometry. Author a trigger and rebake.');
+          }
           if (action.type.startsWith('navigation.')) {
-            const binding = validateNavigationAction(action, behaviors, objects);
+            const binding = validateNavigationAction(action, behaviors);
             if (action.type === 'navigation.goTo') freshMap(binding.mapId);
           }
           if (action.type !== 'entity.setVisible') continue;
@@ -1399,9 +1424,9 @@ export function createSceneState(limits, {
     checkedEntity(data);
     const next = new Map(objects).set(id, data);
     if (data.type === 'group') checkHierarchy(next);
-    const behaviorProperties = { visible: 'visible' in changes, emission: 'enabled' in (particles ?? {}) };
+    const behaviorProperties = { position: 'position' in changes || 'pivot' in changes, visible: 'visible' in changes, emission: 'enabled' in (particles ?? {}) };
     await commit(next, nextId, { type: 'scene.upsert', object: data,
-      ...(behaviorProperties.visible || behaviorProperties.emission ? { behaviorProperties } : {}) }, signal);
+      ...(Object.values(behaviorProperties).some(Boolean) ? { behaviorProperties } : {}) }, signal);
     return data;
   }
   mutate(definitions.update, update);
@@ -1446,7 +1471,9 @@ export function createSceneState(limits, {
             return { type, conditionalCount: nodes.filter(a => a.type === 'flow.if').length,
               stateKeys: [...new Set(nodes.flatMap(a => a.condition ? conditionKeys(a.condition) : isStateAction(a.type) ? stateActionKeys(a) : []))] };
           }
-          return { type, ...(action.soundId ? { soundId: action.soundId } : {}),
+          const point = action.destination ?? action.position;
+          return { type, ...(point?.ref === 'entityPosition' ? { positionTarget: point.target } : {}),
+            ...(action.soundId ? { soundId: action.soundId } : {}),
             ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
             ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
             ...(isStateAction(type) ? { stateKeys: [...new Set(stateActionKeys(action))] } : {}) };

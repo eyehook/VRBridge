@@ -19,6 +19,7 @@ export function navigationInputs({ objects, animations = [], behaviors = {} }, e
   const mutable = new Set();
   for (const { definition: { actions, source } } of behaviors.trigger ?? []) {
     for (const action of leaves(actions)) {
+      if (action.type === 'entity.setPosition') driven.add(action.target);
       if (action.type !== 'entity.setVisible') continue;
       if (usesMatchedTarget(action)) {
         for (const { anchor } of spatialTargets(source)) mutable.add(anchor.id);

@@ -12,10 +12,9 @@ function validateDestination(destination, objects) {
   }
 }
 
-export function validateNavigationAction(action, behaviors, objects) {
+export function validateNavigationAction(action, behaviors) {
   const binding = behaviors.navigation.get(action.target);
   if (!binding) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown navigation binding ' + action.target);
-  validateDestination(action.destination, objects);
   return binding.definition;
 }
 
@@ -60,7 +59,7 @@ export function navigationReferences(behaviors, removed, kind = 'entity') {
     for (const { id, definition } of behaviors[owner].values()) {
       visitBehavior(owner, definition, (type, object, key, field) => {
         if (type !== kind || !removed.has(object[key])) return;
-        if (owner === 'navigation' || type === 'navigation' || field.endsWith('.destination.id')) {
+        if (owner === 'navigation' || type === 'navigation' || field.endsWith('.destination.target')) {
           blocked.push({ kind: owner, id, field });
         }
       });
