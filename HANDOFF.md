@@ -1,8 +1,10 @@
 # VRBridge handoff
 
-December 17, 2026 · `codex/shared-position-expressions` · `0.3.27`
+December 17, 2026 · `main` · `0.3.28`
 
 ## Changes in this push
+
+- Brought shared position expressions, controller casts, navigation improvements, player spawn settings, animation clips, articulated assemblies and animated GLB import and export to main.
 
 - Added group-owned state, volume ownership and typed controller hit routing.
 - Added revisioned assembly capture and replacement, viewer-local spawning and retirement, saved budgets and offline waves.
