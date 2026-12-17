@@ -559,3 +559,38 @@ test('one offline goTo crosses multiple tiles without restarting the group', asy
   assert.equal((await inspect(id)).status, 'arrived');
   assert.equal(requests(), before);
 });
+
+test('relocation cancels travel, retains yaw-local offset and updates same-batch references', async t => {
+  const { run, call, connect, mapId, groupId, tick, inspect } = await fixture(t);
+  const pivotOffset = [0,0.4,-0.5];
+  await run('scene.update', { id: groupId, position: pivotOffset });
+  const { id } = await run('navigation.create', { ...binding(groupId, mapId), pivotOffset, faceRoute: true, autoStart: true });
+  const relocate = position => ({ type: 'navigation.relocate', target: id, position });
+  await connect();
+  for (let ms = 0; ms <= 500; ms += 50) tick(ms);
+  assert.equal((await inspect(id)).status, 'moving');
+  const action = (...actions) => run('action.execute', { actions });
+  assert.equal((await action(relocate({ ref: 'headset' }))).error.code, 'TRACKING_UNAVAILABLE');
+  assert.equal((await inspect(id)).status, 'moving');
+  assert.equal((await action(relocate([2,0,3]), relocate({ ref: 'entity', id: groupId }))).completed, 2);
+  tick(600);
+  const held = await inspect(id, true);
+  assert.equal(held.status, 'idle');
+  assert.equal(held.lastTerminal, undefined);
+  assert.equal(held.waypoints, undefined);
+  near(held.foot, [2.5,0.4,3]);
+  near(held.pivot, [3,0.8,3]);
+  assert.equal((await call('action.execute', { actions: [{ ...relocate([0,0,0]), target: groupId }] })).success, false);
+  const { id: trigger } = await run('trigger.create', { source: { type: 'manual' },
+    actions: [go(id, [1,0,1]), relocate([{ ref: 'random', range: [2,3], seed: 7 },0,3])] });
+  await run('trigger.invoke', { id: trigger });
+  tick(700);
+  const { foot, status } = await inspect(id);
+  assert.equal(status, 'idle');
+  assert.ok(foot[0] >= 2 && foot[0] < 3);
+  await action(go(id, [4,0,3]));
+  for (let ms = 750; ms <= 3500; ms += 50) tick(ms);
+  near((await inspect(id)).foot, [4,0,3]);
+  await connect();
+  near((await inspect(id)).foot, [0,0,0]);
+});

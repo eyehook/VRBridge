@@ -94,6 +94,7 @@ function positionActions(event) {
       target: id, fromController: { enum: ['leftController', 'rightController'] }, position: point,
     }),
     tagged('type', 'navigation.goTo', { target: id, destination: point }),
+    tagged('type', 'navigation.relocate', { target: id, position: teleport }),
     tagged('type', 'player.detach', { position: point }, ['position']),
     { ...tagged('type', 'player.teleport', { position: teleport }),
       description: 'Set the player rig origin to a world position in meters. Ends an active ride.' },

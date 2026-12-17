@@ -228,8 +228,12 @@ export function createNavigationMotion(cache, entity, anchor, sampleBlockers) {
     },
     execute(action) {
       const b = get(action.target);
-      if (action.type === 'navigation.stop') cancel(b);
-      else request(b, action.destination);
+      if (action.type === 'navigation.goTo') return request(b, action.destination);
+      cancel(b);
+      if (action.type === 'navigation.relocate') {
+        b.foot.fromArray(action.position);
+        b.pivot.copy(b.offset).applyQuaternion(b.rotation).add(b.foot);
+      }
     },
   };
 }

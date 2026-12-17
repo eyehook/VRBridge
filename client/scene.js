@@ -408,7 +408,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     const { type, target, value, time } = action;
     if (type === 'assembly.spawn') return spawning.spawn(action, batchTime + clockOffset);
     if (type === 'spawn.despawn') return spawning.retire(target, spawn === target ? 'self' : 'explicit');
-    if (type.startsWith('navigation.')) return travel.execute(action);
+    if (type.startsWith('navigation.')) {
+      travel.execute(action);
+      if (type === 'navigation.relocate') evaluated.clear();
+      return;
+    }
     if (type.startsWith('sound.')) return sound.execute(action, spawn);
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');

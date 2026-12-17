@@ -552,6 +552,8 @@ Use these temporary actions in triggers or through `action.execute`. The first s
 {"operation":"action.execute","params":{"actions":[{"type":"navigation.stop","target":"<binding ID>"}]}}
 ```
 
+Use `{"type":"navigation.relocate","target":"<binding ID>","position":[3,0,-4]}` to place the foot immediately. The action resolves a [shared position expression](#shared-position-expressions) once, then cancels startup, planning or travel without emitting a terminal event. A failed expression leaves travel unchanged. The binding holds idle with its current yaw and yaw-local pivot offset. The next route starts at that foot. This is a viewer-only teleport with no sweep, map requirement or support check. Choose a reachable location with clearance. Inspect `foot` and `pivot` for placement. The previous request ID, destination and last terminal event remain historical.
+
 Acceptance acknowledges the request. Check its progress separately.
 
 ```json
@@ -707,7 +709,7 @@ Use the returned volume ID in a spatial trigger.
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | [`entity.setPosition`, `entity.resetPosition`](#shared-position-expressions) | Managed entity or group ID. Set takes a world `position`. |
 | `entity.setSegment` | Root box ID, `fromController` (leftController or rightController), and a world `position` for the end. |
-| [`navigation.goTo`, `navigation.stop`](#navigation-actions-and-inspection) | Binding ID. Go to takes a world `destination`. |
+| [`navigation.goTo`, `navigation.stop`, `navigation.relocate`](#navigation-actions-and-inspection) | Binding ID. Go to takes a world `destination`. Relocate takes a world foot `position`. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `volume.enable`, `volume.disable` | Volume ID. Change live detection and query participation. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
@@ -725,11 +727,11 @@ Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `del
 
 ### Shared position expressions
 
-Use a world point in `entity.setPosition.position`, `player.teleport.position`, `player.detach.position`, `particles.burst.position` or `navigation.goTo.destination`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
+Use a world point in `entity.setPosition.position`, `player.teleport.position`, `player.detach.position`, `particles.burst.position`, `navigation.relocate.position` or `navigation.goTo.destination`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
 
 | Input | Meaning |
 | --- | --- |
-| `[2,0,-3]` | Literal world point. Teleport also accepts random numeric components. |
+| `[2,0,-3]` | Literal world point. Teleport and navigation relocation also accept random numeric components. |
 | `{"ref":"entity","id":"<ID>"}` | Current evaluated world pivot of a managed entity or group. Optional `offset` follows its orientation in meters, independent of scale. |
 | `{"ref":"leftController","offset":[0,0,-1]}` | Local offset in meters from a current controller grip, headset or player frame. Other references are `rightController`, `headset` and `player`. |
 | `{"ref":"markedPosition"}` | Last confirmed spatial mark with optional world-axis offset. Fails with `MARK_UNAVAILABLE` before confirmation. |
@@ -1016,7 +1018,7 @@ Use `{"ref":"random"}` in a supported numeric action field to draw a number in t
 {"type":"state.set","key":"roll","operand":{"ref":"random","range":[0,10],"seed":42}}
 ```
 
-`range` defaults to `[0,1]`. Sampling is uniform from the lower endpoint inclusive to the upper endpoint exclusive. Endpoints must be finite, strictly increasing and within the limits of the receiving field. Supply a range explicitly if the field cannot accept the default range. Supported fields are numeric state operands and clamp bounds, `timer.create` delay and interval, `animation.seek` time, `player.teleport` position components, `motion.setVelocity` components and `motion.scaleVelocity` factor. Action-specific checks still apply to sampled values. For example, a sampled zero divisor fails the action.
+`range` defaults to `[0,1]`. Sampling is uniform from the lower endpoint inclusive to the upper endpoint exclusive. Endpoints must be finite, strictly increasing and within the limits of the receiving field. Supply a range explicitly if the field cannot accept the default range. Supported fields are numeric state operands and clamp bounds, `timer.create` delay and interval, `animation.seek` time, `player.teleport` and `navigation.relocate` position components, `motion.setVelocity` components and `motion.scaleVelocity` factor. Action-specific checks still apply to sampled values. For example, a sampled zero divisor fails the action.
 
 Each expression occurrence owns an independent sequence. Set an optional unsigned 32-bit `seed` to reproduce that sequence across fresh loads. The viewer chooses the seed when omitted. A reconnect or trigger rearm preserves the runtime sequence. A fresh scene load or replacement of a trigger definition starts its sequences again. An action draws once per occurrence when reached, even if applying the sampled value subsequently fails. To reuse one draw, store it in numeric state and read that key from subsequent actions.
 

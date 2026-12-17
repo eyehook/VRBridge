@@ -90,3 +90,11 @@ Run `node benchmarks/navigation-tiles.js`. One Apple M2 run with Node v24.24.0 u
 | 0.25 m adaptive | 65,353 | 5,110,116 | 3,025 ms | 152 ms | 7 ms | 413,136 KiB |
 
 These single samples establish feasibility on a mostly open map. Measure viewer memory, startup, request-to-movement latency and missed frames with rendering active on Quest 3. Include repeated trips through dense obstacles, disconnected floors and one-way crossings.
+
+### Navigation relocation in 0.3.30
+
+On December 17, 2026, a headless Node viewer on Apple M2 replayed a local 250 × 250 m scene with 30 solid buildings, 87,601 navigation columns, ten animated humanoids, and 15 damage volumes per humanoid. All ten groups reached zero HP together. After three seconds, saved timers relocated all ten to seeded perimeter positions, restored HP and volumes, and restarted staggered pursuit at 4 m/s. All ten reached the stationary target's arrival radii within 55 simulated seconds.
+
+One run measured 4,320 viewer ticks at simulated 72 Hz using the host monotonic clock. Median CPU wall time per tick was 0.129 ms, p95 was 0.237 ms and p99 was 0.423 ms. The simultaneous respawn tick took 1.343 ms including all trigger actions. This measures scene evaluation without WebGL, headset tracking or display synchronization. Quest 3 frame times, missed frames and input latency remain unmeasured.
+
+A one-second pursuit timer could repeatedly cancel unfinished long routes. The scene lets distant routes finish and resumes frequent targeting within 24 m. A distant traveler can therefore continue toward an earlier player position until arrival or proximity. Consider supporting replacement planning while following the existing route.

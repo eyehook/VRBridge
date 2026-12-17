@@ -1,16 +1,19 @@
 # VRBridge handoff
 
-December 17, 2026 · `main` · `0.3.29`
+December 17, 2026 · `main` · `0.3.30`
 
 ## Changes in this push
 
-Oversized navigation bakes now use variable-resolution tiles behind one map ID. Tiles share boundary samples. The planner searches a directed tile graph, then routes inside the chosen corridor and retries across the full graph if needed. Existing bindings and actions work offline without a map switch. See the [API](API.md) for local snap distances and limits.
+The [navigation.relocate action](API.md#navigation-actions-and-inspection) places a bound group's foot at a world position and cancels travel. It preserves yaw and pivot offset. Later actions in the same batch see the new pose. Placement skips clearance and support checks, so choose a reachable point. Reload restores the authored pose.
 
 ## Verification
 
-All 225 tests passed with `node --test`, including loopback transport, offline movement, reload, mixed-resolution detours and one-way drops. The [Apple M2 benchmark](benchmarks/navigation-release.md#large-map-comparison-0329) baked 65,353 columns for a mostly open 500 × 500 m map at 0.25 m requested spacing in 3.03 seconds. The route query took 7.2 ms.
+All 226 tests passed with `node --test`. Coverage includes failed tracking, same-batch references, seeded placement, resumed routing and reload. In the [Apple M2 simulation](benchmarks/navigation-release.md#navigation-relocation-in-0330), ten animated groups respawned together after three seconds and reached a stationary target within 55 simulated seconds. The local game scene remains in ignored `scene-data/`.
 
 ## Remaining work
+
+Measure simultaneous relocation on Quest 3. Frequent retargeting can cancel long routes before planning completes. The local scene refreshes pursuit within 24 m and lets distant routes finish. Evaluate continued travel while planning a replacement route.
+
 
 Measure tiled routing on Quest 3 with rendering active. Dense geometry can exhaust the shared column budget. Rebakes still replace the full map. Evaluate selective rebaking and route quality on complex layouts.
 
