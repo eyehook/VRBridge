@@ -167,7 +167,7 @@ test('collection replacement, clone capacity and independent environment resets'
   const floor = { color: '#101010' };
   await run('environment.update', { floor, floorVisible: false });
   await run('scene.clear');
-  assert.deepEqual(await run('environment.get'), { floor, floorVisible: false, terrain: null, sky: null });
+  assert.deepEqual(await run('environment.get'), { floor, floorVisible: false, viewDistance: null, fog: null, terrain: null, sky: null });
   assert.equal((await run('environment.reset', { sections: ['floorVisible'] })).floor.color, floor.color);
   assert.equal((await run('environment.reset')).floor, null);
   await run('scene.applyBatch', { operations });

@@ -326,7 +326,18 @@ Scene create and update also accept `{"ref":"markedPosition","offset":[0,0.5,0]}
 
 ## Flat floor appearance
 
-Read `environment.get` for the saved `floor`, `floorVisible`, `terrain` and `sky`. `environment.update` replaces only supplied sections, together in one save. `environment.reset` restores the grid, visible floor, no terrain and default sky. Select specific sections with `{"sections":["sky","terrain"]}`. All four survive `scene.clear`.
+Read `environment.get` for the saved `floor`, `floorVisible`, `terrain`, `sky`, `viewDistance` and `fog`. `environment.update` replaces only supplied sections, together in one save. `environment.reset` restores the grid, visible floor, no terrain, default sky, automatic clipping and no fog. Select specific sections with `{"sections":["sky","terrain"]}`. All six survive `scene.clear`.
+
+Set the camera far plane and radial fog together in meters.
+
+```json
+{"operation":"environment.update","params":{"viewDistance":350,"fog":{"color":"#bacbd8","startDistance":100,"endDistance":300}}}
+```
+
+- `viewDistance` sets the forward clipping distance on both desktop and Quest. It must exceed the 0.05 m near plane and can be at most 2,000,000 m. The default `null` uses 30 m on desktop and 50 m in VR on flat ground. With terrain both use the horizontal diagonal plus 50 m.
+- `fog` defaults to `null` (off). Supply all three fields to enable it. Use a six-digit hex color and `0 ≤ startDistance < endDistance ≤ viewDistance`. Start and end must remain distinct at single precision. Automatic mode uses the shorter applicable range across both viewers. On flat ground set an explicit viewing distance for fog beyond 30 m.
+- Fog increases smoothly from zero to full strength with straight-line distance from each eye or the desktop camera. It covers world geometry, ground, terrain, instances and particles. Additive particles fade out. The infinite sky remains clear. Match the fog color to the horizon to soften the transition at the far plane.
+- Updates take effect live and save with the scene. The server checks the combined settings, including terrain changes. Shorten or disable fog in the same request when reducing the range. Use `{"fog":null}` to disable fog alone or `{"sections":["fog","viewDistance"]}` with `environment.reset` to restore both defaults.
 
 The scene starts with a one-meter grid at world Y = 0. Read its saved appearance with `environment.get`. Use `environment.update` with one of these payloads.
 

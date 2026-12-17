@@ -1040,6 +1040,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const floor = { textureId: wood.id, tileSize: 2.5 };
     assert.deepEqual((await call('environment.update', { floor })).result.floor, floor);
     assert.deepEqual((await call('environment.update', { floorVisible: false })).result.floorVisible, false);
+    const fog = { color: '#bacbd8', startDistance: 100, endDistance: 300 };
+    assert.equal((await call('environment.update', { viewDistance: 350, fog })).success, true);
+    for (const patch of [{ viewDistance: 299 }, { fog: { ...fog, startDistance: 300 } }, { fog: { ...fog, startDistance: -1 } },
+      { viewDistance: 0 }, { fog: { ...fog, color: 'red' } }, { viewDistance: null }]) {
+      assert.equal((await call('environment.update', patch)).error.code, 'INVALID_PARAMETERS');
+    }
     await call('scene.clear');
     await stopBridge();
     base = await startBridge(4096);
@@ -1052,6 +1058,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
       assert.deepEqual(snapshot.floor, floor);
       assert.equal(snapshot.floorVisible, false);
       assert.deepEqual((await call('environment.get')).result.floorVisible, false);
+      assert.deepEqual(snapshot.fog, fog);
+      assert.equal(snapshot.viewDistance, 350);
+      const viewChange = once(viewer, 'message');
+      assert.equal((await call('environment.reset', { sections: ['fog'] })).result.viewDistance, 350);
+      assert.deepEqual(JSON.parse((await viewChange)[0]), { type: 'scene.view', viewDistance: 350, fog: null });
       assert.deepEqual(snapshot.sky, panorama);
       assert.deepEqual((await call('environment.get')).result.sky, panorama);
       const updated = once(viewer, 'message');

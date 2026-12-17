@@ -45,7 +45,7 @@ For “Where is the mark?”, call `player.getMarkedPosition` without params. Re
 
 Fulfill runtime requests through the API while leaving source, version, and the browser session alone. Confirm success only after the client returns `success:true` or the compatibility route returns a confirmed result. Report structured failures, including disconnected or unavailable tracking. A timeout or interrupted connection leaves the outcome unconfirmed.
 
-Use `environment.update` with `{"floorVisible":false}` to hide the flat ground plane and grid. Use `{"floorVisible":true}` to show the saved appearance. Settings survive `scene.clear`. Read all four sections with `environment.get` and set `terrain` independently.
+Use `environment.update` with `{"floorVisible":false}` to hide the flat ground plane and grid. Use `{"floorVisible":true}` to show the saved appearance. Settings survive `scene.clear`. Read all six sections with `environment.get`. Set `viewDistance` and `fog` together when changing the range. Use null for automatic clipping or disabled fog, respectively.
 
 Use `scene.validateBatch` for previews and `scene.applyBatch` with the same params for atomic edits. Upload assets first. Use `scene.create` with `type:"light"` and a `light` definition. Filtered `scene.list` returns `items` and an optional `next` cursor. Use `scene.dependencies` for relationships, `scene.delete` with `preview:true` before cascades and `scene.clone` for independent copies. See [authoring](API.md#assembly-authoring).
 

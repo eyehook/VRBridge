@@ -8,6 +8,7 @@ const maxBirthsPerFrame = 2048;
 const pointRanges = new WeakMap();
 
 const vertexShader = `
+#include <fog_pars_vertex>
 attribute vec3 velocity;
 attribute vec4 birth;
 attribute vec4 tint;
@@ -76,17 +77,20 @@ void main() {
     vec3 drift = age * (6.2831853 * turbulence.y) * vec3(1., .71, 1.31);
     p += turbulence.x * (sin(phase + drift) - sin(phase));
   }
-  vec4 viewPosition = (worldSpace ? viewMatrix : modelViewMatrix) * vec4(p, 1.);
+  vec4 mvPosition = (worldSpace ? viewMatrix : modelViewMatrix) * vec4(p, 1.);
+  #include <fog_vertex>
   float diameter = birth.z * scalarTrack(sizeKeys, t) * (worldSpace ? 1. : localScale);
-  float pixels = diameter * viewportHeight * projectionMatrix[1][1] / (2. * max(.001, -viewPosition.z));
+  float pixels = diameter * viewportHeight * projectionMatrix[1][1] / (2. * max(.001, -mvPosition.z));
   gl_PointSize = clamp(pixels, pointRange.x, pointRange.y);
-  gl_Position = projectionMatrix * viewPosition;
+  gl_Position = projectionMatrix * mvPosition;
   particleTint = vec4(tint.rgb * colorTrack(t), tint.a * scalarTrack(opacityKeys, t));
   if (diameter <= 0.) particleTint.a = 0.;
 }
 `;
 
 const fragmentShader = `
+#include <fog_pars_fragment>
+uniform bool additive;
 uniform bool soft;
 varying vec4 particleTint;
 void main() {
@@ -97,6 +101,10 @@ void main() {
   gl_FragColor = vec4(particleTint.rgb, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  #ifdef USE_FOG
+    float haze = smoothstep(fogNear, fogFar, length(fogPosition));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, additive ? vec3(0.) : fogColor, haze);
+  #endif
 }
 `;
 
@@ -108,6 +116,7 @@ const vec4 = () => new THREE.Vector4();
 
 export function createParticleRenderer(anchor) {
   const uniforms = {
+    ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), additive: { value: false },
     clock: { value: 0 }, worldSpace: { value: false }, localScale: { value: 1 },
     viewportHeight: { value: 1 }, pointRange: { value: new THREE.Vector2(1, 1) },
     gravity: { value: new THREE.Vector3() }, wind: { value: new THREE.Vector3() },
@@ -116,7 +125,7 @@ export function createParticleRenderer(anchor) {
     opacityKeys: { value: Array.from({ length: maxLifetimeKeys }, vec2) },
     colorKeys: { value: Array.from({ length: maxLifetimeKeys }, vec4) },
   };
-  const material = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, transparent: true });
+  const material = new THREE.ShaderMaterial({ fog: true, uniforms, vertexShader, fragmentShader, transparent: true });
   const points = new THREE.Points(new THREE.BufferGeometry(), material);
   points.frustumCulled = false;
   points.visible = false;
@@ -240,7 +249,8 @@ export function createParticleRenderer(anchor) {
     updateTrack(uniforms.sizeKeys, config.sizeTrack);
     updateTrack(uniforms.opacityKeys, config.opacityTrack);
     updateTrack(uniforms.colorKeys, config.colorTrack, true);
-    material.blending = config.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending;
+    uniforms.additive.value = config.blending === 'additive';
+    material.blending = uniforms.additive.value ? THREE.AdditiveBlending : THREE.NormalBlending;
     material.depthTest = config.depthTest;
     material.depthWrite = config.depthWrite;
   }

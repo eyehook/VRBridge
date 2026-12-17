@@ -1,3 +1,4 @@
+import { createView } from './view.js';
 import { behaviorLiveOperations } from './behavior-schema.js';
 import { defaultLocomotion, viewerStatus } from './api-schema.js';
 import { createSurfaces, smoothElevation } from './surfaces.js';
@@ -38,6 +39,7 @@ const desktopCamera = new THREE.PerspectiveCamera(55, 1, 0.05, 30);
 desktopCamera.position.y = 1.55;
 const xrCamera = new THREE.PerspectiveCamera(55, 1, 0.05, 50);
 rig.add(xrCamera);
+const view = createView(scene, desktopCamera, xrCamera);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
@@ -67,11 +69,7 @@ const terrain = createTerrain(scene, () => {
   ground.setTerrainActive(Boolean(bounds));
   ground.recenter(bounds ? 0 : rig.position.x, bounds ? 0 : rig.position.z);
   terrain.setMaterial(ground.material);
-  const far = bounds ? Math.max(50, Math.hypot(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) + 50) : 50;
-  xrCamera.far = far;
-  desktopCamera.far = bounds ? far : 30;
-  xrCamera.updateProjectionMatrix();
-  desktopCamera.updateProjectionMatrix();
+  view.setBounds(bounds);
   const [x, z] = terrain.spawn ?? [0, 0];
   desktopCamera.quaternion.identity();
   desktopCamera.position.set(x, (terrain.height(x, z) ?? 0) + 1.55, z);
@@ -305,7 +303,7 @@ const playerMotion = createPlayerMotion((position, jump, controlled, rotation) =
 const parentTracking = createParentTracking(registry, rig, desktopCamera, () => renderScene.parentFrameSnapshot());
 const renderScene = createSceneRenderer(scene, parentTracking.frames, {
   readMark: spatialMark.readPosition,
-  ground, terrain, surfaces, textures, setSky, playerMotion,
+  ground, terrain, surfaces, textures, setSky, setView: view.setView, playerMotion,
   setLocomotion(settings = defaultLocomotion) { locomotion = settings; },
 });
 renderScene.registerBehaviors(registry);

@@ -31,7 +31,7 @@ import { primitive } from './primitive.js';
 const twoSidedPrimitives = new Set(['plane', 'circle', 'ring', 'teapot']);
 const errorReason = error => String(error?.message ?? error).slice(0, 512);
 
-export function createSceneRenderer(scene, referenceFrames = new Map(), { createAudioContext, ground, terrain, setSky: updateSky, textures = createTextureCache(), readMark, playerMotion, surfaces, setLocomotion } = {}) {
+export function createSceneRenderer(scene, referenceFrames = new Map(), { createAudioContext, ground, terrain, setSky: updateSky, setView, textures = createTextureCache(), readMark, playerMotion, surfaces, setLocomotion } = {}) {
   const managed = new Map();
   const errors = new Map();
   const unavailableScatter = new Map();
@@ -1130,6 +1130,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         syncNavigation(message);
         syncBakedSupport(message.bakedSupport);
         syncBehaviors(message.behaviors, freshSession);
+        setView?.(message);
         floorVisible = message.floorVisible ?? true;
         ground?.setVisible(floorVisible);
         await updateAppearance(updateSky, message.sky ?? null, signal, 'sky');
@@ -1140,6 +1141,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       }
       case 'scene.locomotion':
         setLocomotion?.(message.locomotion);
+        break;
+      case 'scene.view':
+        setView?.(message);
         break;
       case 'scene.sky':
         await updateAppearance(updateSky, message.sky, signal, 'sky');

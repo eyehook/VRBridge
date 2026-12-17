@@ -95,6 +95,19 @@ export const floorSchema = { oneOf: [
   object({ textureId: textureIdSchema, tileSize: { type: 'number', minimum: 0.01, maximum: 1000 } },
     ['textureId', 'tileSize']),
 ] };
+export const viewDistanceSchema = { oneOf: [
+  { type: 'null' }, { type: 'number', exclusiveMinimum: 0.05, maximum: 2000000 },
+] };
+export const fogSchema = { oneOf: [
+  { type: 'null' },
+  object({ color: rgb, startDistance: { type: 'number', minimum: 0 }, endDistance: { type: 'number', exclusiveMinimum: 0 } },
+    ['color', 'startDistance', 'endDistance']),
+] };
+
+export function automaticDistance(bounds, immersive = false) {
+  return bounds ? Math.hypot(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) + 50 : immersive ? 50 : 30;
+}
+
 export const skySchema = { oneOf: [
   { type: 'null' },
   object({ horizon: rgb, overhead: rgb }, ['horizon', 'overhead']),
@@ -243,7 +256,7 @@ export function sceneOperations(limits) {
   ] };
   const members = batch(reference);
   const groupRef = object({ id: reference }, ['id']);
-  const environment = { floor: floorSchema, floorVisible: boolean, terrain: terrainSelection, sky: skySchema };
+  const environment = { floor: floorSchema, floorVisible: boolean, terrain: terrainSelection, sky: skySchema, viewDistance: viewDistanceSchema, fog: fogSchema };
   const overview = object(environment, Object.keys(environment));
   const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
   const shared = object({ id, name, material: object(materialProperties, Object.keys(material)) }, ['id', 'material']);
@@ -350,9 +363,9 @@ export function sceneOperations(limits) {
     delete: operation('scene.delete', 'Preview a cascade with preview:true. Supply revision to guard against stale previews. Groups require cascade:true for deletion.',
     object({ id: reference, preview: boolean, cascade: boolean, revision: id }, ['id']),
     { oneOf: [object({ id, deleted: boolean, deletedIds: array(id) }, ['id', 'deleted', 'deletedIds']), object({ id, revision: id, report }, ['id', 'revision', 'report'])] }),
-    environment: operation('environment.get', 'Read saved floor, visibility, sky and terrain.', object(), overview),
-    environmentUpdate: operation('environment.update', 'Replace supplied environment sections together. Null restores defaults for appearance and terrain.', object(environment), overview),
-    environmentReset: operation('environment.reset', 'Reset all settings or selected sections.', object({ sections: batch({ enum: Object.keys(environment) }, 4) }), overview),
+    environment: operation('environment.get', 'Read saved floor, visibility, sky, terrain, view distance and fog.', object(), overview),
+    environmentUpdate: operation('environment.update', 'Replace supplied environment sections together. Distances in meters. Null restores automatic clipping or disables fog. Fog start must precede end, within the viewing distance.', object(environment), overview),
+    environmentReset: operation('environment.reset', 'Reset all settings or selected sections.', object({ sections: batch({ enum: Object.keys(environment) }, Object.keys(environment).length) }), overview),
     getLocomotion: operation('scene.getLocomotion', 'Read saved walking, smooth turning and optional immersive spawn settings.',
       object(), locomotionSchema),
     setLocomotion: operation('scene.setLocomotion', 'Patch walking, turning and the optional XYZ immersive spawn. Set spawn to null to restore the default spawn or locomotion to null to restore all defaults.',
