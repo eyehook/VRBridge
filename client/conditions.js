@@ -1,5 +1,7 @@
 import { invalid, object, OperationError } from './operations.js';
-import { deltaTimeOperand, operandSchema } from './scene-state.js';
+import { deltaTimeOperand, operandSchema, isStateAction, stateActionRefs, readOperand, validateStateAction } from './scene-state.js';
+
+import { authoredHitContext } from './hit-routing.js';
 
 const comparisonOperand = { oneOf: [...operandSchema.oneOf, deltaTimeOperand] };
 const child = { type: 'object', description: 'Another condition. Maximum depth 8 and 64 total nodes per request or trigger.' };
@@ -16,14 +18,14 @@ const branch = { type: 'array', minItems: 1, maxItems: 32, items: { type: 'objec
 export const flowSchema = object({ type: { enum: ['flow.if'] }, condition: conditionSchema, then: branch, else: branch },
   ['type', 'condition', 'then']);
 
-const operand = (value, read, deltaTime) => value.ref === 'deltaTime' ? deltaTime : value.state === undefined ? value.literal : read(value.state);
-export function evaluateCondition(c, read, deltaTime) {
+export function evaluateCondition(c, context, deltaTime) {
+  const { read, property } = context;
   switch (c.op) {
-    case 'all': return c.conditions.every(item => evaluateCondition(item, read, deltaTime));
-    case 'any': return c.conditions.some(item => evaluateCondition(item, read, deltaTime));
-    case 'not': return !evaluateCondition(c.condition, read, deltaTime);
+    case 'all': return c.conditions.every(item => evaluateCondition(item, context, deltaTime));
+    case 'any': return c.conditions.some(item => evaluateCondition(item, context, deltaTime));
+    case 'not': return !evaluateCondition(c.condition, context, deltaTime);
   }
-  const a = operand(c.left, read, deltaTime), b = operand(c.right, read, deltaTime);
+  const a = readOperand(c.left, read, deltaTime, property), b = readOperand(c.right, read, deltaTime, property);
   switch (c.op) {
     case 'eq': return a === b;
     case 'ne': return a !== b;
@@ -48,6 +50,7 @@ export function usesDeltaTime(actions, guard) {
 
 // Recursive schema edges stay compact in api.describe. Check them before traversing user data.
 export function validateFlow(actions, guard, schema, read, source) {
+  const cast = authoredHitContext(read, source?.cast?.match);
   let nodes = 0, count = 0;
   function fail(message) { throw new OperationError('INVALID_PARAMETERS', message); }
   function check(c, path, depth = 1) {
@@ -57,8 +60,8 @@ export function validateFlow(actions, guard, schema, read, source) {
     if (c.conditions) c.conditions.forEach((item, i) => check(item, path + '/conditions/' + i, depth + 1));
     else if (c.condition) check(c.condition, path + '/condition', depth + 1);
     else {
-      const type = typeof operand(c.left, read, 0);
-      if (type !== typeof operand(c.right, read, 0)) fail(path + ' requires matching operand types.');
+      const type = typeof readOperand(c.left, cast.read, 0, cast.property);
+      if (type !== typeof readOperand(c.right, cast.read, 0, cast.property)) fail(path + ' requires matching operand types.');
       if (!['eq', 'ne'].includes(c.op) && type !== 'number') fail(path + ' requires numeric operands.');
     }
   }
@@ -69,6 +72,19 @@ export function validateFlow(actions, guard, schema, read, source) {
       if (depth) {
         const issue = invalid(action, schema, path);
         if (issue) fail(issue);
+        if (isStateAction(action.type)) {
+          for (const ref of stateActionRefs(action)) cast.read(ref.key, ref.owner);
+        }
+      }
+      if (isStateAction(action.type)) {
+        const operands = [action.operand, action.min, action.max];
+        if (action.owner?.ref === 'hitOwner' || operands.some(value =>
+          value?.owner?.ref === 'hitOwner' || value?.ref === 'hitProperty')) {
+          if (action.type === 'state.resetAll' && !Object.keys(source?.cast?.match?.ownerState ?? {}).length) {
+            fail('hitOwner resetAll requires a cast match with ownerState.');
+          }
+          validateStateAction(action, cast);
+        }
       }
       if (action.type !== 'flow.if') continue;
       if (depth >= 4) fail(path + ' exceeds 4 nested flow.if levels.');
@@ -84,11 +100,12 @@ export function validateFlow(actions, guard, schema, read, source) {
   }
 }
 
-export function conditionKeys(c) {
+export function conditionRefs(c) {
   if (!c) return [];
-  if (c.conditions) return c.conditions.flatMap(conditionKeys);
-  if (c.condition) return conditionKeys(c.condition);
-  return [c.left.state, c.right.state].filter(key => key !== undefined);
+  if (c.conditions) return c.conditions.flatMap(conditionRefs);
+  if (c.condition) return conditionRefs(c.condition);
+  return [c.left, c.right].filter(value => value.state !== undefined)
+    .map(({ state: key, ...scope }) => ({ key, ...scope }));
 }
 
 export function actionNodes(actions) {

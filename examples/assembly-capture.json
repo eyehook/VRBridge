@@ -1,0 +1,16 @@
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      {"operation":"group.create","as":"target","params":{"label":"Practice target","position":[0,1,-4]}},
+      {"operation":"scene.create","params":{"type":"box","parent":{"kind":"group","id":{"$ref":"target"}},"position":[0,0,0]}},
+      {"operation":"state.create","params":{"owner":{"ref":"entity","id":{"$ref":"target"}},"key":"hp","initial":5}},
+      {"operation":"volume.create","params":{"owner":{"ref":"entity","id":{"$ref":"target"}},"anchor":{"ref":"entity","id":{"$ref":"target"}},"shape":{"type":"box","dimensions":[1,1,1]},"properties":{"damage":2},"querySets":["gallery"]}},
+      {"operation":"timer.create","as":"heal","params":{"delay":3,"interval":3,"autoStart":true}},
+      {"operation":"trigger.create","params":{"source":{"type":"timer","timer":{"$ref":"heal"}},"actions":[{"type":"state.reset","owner":{"ref":"entity","id":{"$ref":"target"}},"key":"hp"}]}},
+      {"operation":"assembly.capture","as":"preset","params":{"name":"Regenerating target","group":{"$ref":"target"}}},
+      {"operation":"assembly.instantiate","params":{"id":{"$ref":"preset"},"label":"Practice left","position":[-2,1,-4]}},
+      {"operation":"assembly.instantiate","params":{"id":{"$ref":"preset"},"label":"Practice right","position":[2,1,-4]}}
+    ]
+  }
+}

@@ -1,17 +1,19 @@
 # VRBridge handoff
 
-December 15, 2026 · `codex/shared-position-expressions` · `0.3.21`
+December 17, 2026 · `codex/shared-position-expressions` · `0.3.27`
 
 ## Changes in this push
 
-- Added baked and in-place transform animation modes to GLB export. Static export remains the default.
-- Added server-side GLB import for rigid mesh hierarchies, materials, embedded textures, and reusable transform clips. The scene saves native assets and definitions.
-- Updated the API reference and added round-trip coverage for animated and textured assets.
+- Added group-owned state, volume ownership and typed controller hit routing.
+- Added revisioned assembly capture and replacement, viewer-local spawning and retirement, saved budgets and offline waves.
+- Preserved live copies across compatible reconnects and added lifecycle diagnostics. See [the API](API.md#viewer-local-spawning-and-retirement) and [phase log](SPAWNING_TODO.md).
 
 ## Verification
 
-All 201 tests passed with `node --test`. The round-trip tests verified native asset reuse, embedded texture conversion, and playback after removing the source GLB and restarting the bridge. All three humanoid clips played in a separate round-trip test. The user confirmed the newly imported humanoid scene works. The local scene and exported GLB are Git-ignored.
+All 222 tests passed with `node --test` including loopback transport. Tests covered offline waves, reconnects, dependency changes, shared audio and 70 revision changes. The Apple M2 desktop benchmark returned registrations to baseline after every one of 500 measured waves. Post-GC heap rose about 61 kB over the final 250 waves.
 
 ## Remaining work
+
+Run the [Quest 3 spawning workload](benchmarks/spawning.md) to qualify endurance, memory, frame performance and input latency before finalizing spawn limits. Phase 5 remains open for hardware qualification.
 
 Measure humanoid playback quality and performance on Quest 3. Foot locking and inverse kinematics are deferred. Complete the outstanding [headset qualification](benchmarks/shared-position.md) and [navigation release checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) before the planned 0.4.0 release.

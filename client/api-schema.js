@@ -1,3 +1,4 @@
+import { stateOwner, actionOwner } from './scene-state.js';
 import { worldPosition, anchor as summaryAnchor, segment, castFilter, intersection, navigationDestination, relativePosition } from './position-schema.js';
 export { relativePosition, worldPosition } from './position-schema.js';
 import { navigationSummary } from './navigation-schema.js';
@@ -268,7 +269,7 @@ export function sceneOperations(limits) {
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
-    key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id,
+    owner: stateOwner, key: string, threshold: { type: 'number' }, volume: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id,
     ...segment, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
     intersection, cast: castFilter,
   }, ['type']);
@@ -279,7 +280,7 @@ export function sceneOperations(limits) {
     listMaterials: operation('material.list', 'List saved shared materials.', object(), array(shared)),
     deleteMaterial: operation('material.delete', 'Reject referenced materials unless inline is true.', object({ id, inline: boolean }, ['id']), object({ id, detached: array(id) }, ['id', 'detached'])),
     dependencies: operation('scene.dependencies', 'Read direct saved links in both directions with field paths.',
-      object({ id: reference, kind: { enum: ['entity', 'material', 'animation', 'path', 'trigger', 'volume', 'motion',
+      object({ owner: stateOwner, id: reference, kind: { enum: ['entity', 'assembly', 'material', 'animation', 'path', 'trigger', 'volume', 'motion',
         'control', 'pressable', 'timer', 'state', 'mesh', 'texture', 'sound', 'terrain', 'environment', 'sync', 'navigationMap', 'navigation'] } }, ['id']),
       object({ inbound: array(record), outbound: array(record) }, ['inbound', 'outbound'])),
     clone: operation('scene.clone', 'Copy a subtree with a world offset. Share assets, optionally copy tracks and dependent behaviors.',
@@ -293,12 +294,12 @@ export function sceneOperations(limits) {
         navigationMaps: array(navigationSummary), entities: array(object(summaryEntity, ['id', 'type'])),
         navigation: behaviorLink({ groupId: id, mapId: id, destination: navigationDestination }),
         motions: behaviorLink({ target: id }),
-        volumes: behaviorLink({ anchor: summaryAnchor }, { querySets: array(id) }),
+        volumes: behaviorLink({ anchor: summaryAnchor }, { enabled: boolean, owner: stateOwner, querySets: array(id), propertyKeys: array(string) }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, positionTarget: id, conditionalCount: nonnegativeInteger, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: string, scope: { enum: ['temporary', 'saved'] }, stateKeys: array(string),
-        }, ['type'])) }, { conditionKeys: array(string) }),
-        state: array(object({ key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
+          type: string, positionTarget: id, conditionalCount: nonnegativeInteger, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: { oneOf: [string, object({ ref: { enum: ['self', 'matchedTarget'] } }, ['ref'])] }, scope: { enum: ['temporary', 'saved'] }, owner: actionOwner, stateKeys: array(string), stateRefs: array(object({ owner: actionOwner, key: string }, ['key'])), resetOwners: array(actionOwner),
+        }, ['type'])) }, { conditionKeys: array(string), conditionRefs: array(object({ owner: actionOwner, key: string }, ['key'])) }),
+        state: array(object({ owner: stateOwner, key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),
         controls: behaviorLink({ pressables: array(id), tracks: array(id) }, { drivesPlayer: boolean, thumbsticks: array(thumbstickAxis) }),
         animations: array(object({ id, targetId: id, property: string, pathId: id, syncId: id }, ['id', 'targetId', 'property'])),

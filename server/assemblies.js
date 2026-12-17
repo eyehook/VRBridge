@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { geometryDefaults, geometryIssue, tuple } from '../client/api-schema.js';
+import { geometryDefaults, geometryIssue } from '../client/api-schema.js';
 import { invalid, object, OperationError } from '../client/operations.js';
+import { behaviorCollections } from '../client/behavior-schema.js';
+import { stateOwner, stateKey } from '../client/scene-state.js';
+import { dependencies } from './assembly-capture.js';
 import { clipParameters } from './animation.js';
 
 const id = { type: 'string', maxLength: 64 };
@@ -28,13 +31,31 @@ export function assemblyOperations(scene) {
   ] }, 128, 1);
   const clips = array(object({ key, clip: clipParameters }, ['key', 'clip']), 16);
   const template = { name, nodes, clips };
-  const summaries = object({ id, name, nodeCount: { type: 'integer' }, clips: array(key, 16) },
-    ['id', 'name', 'nodeCount', 'clips']);
+  const revision = { type: 'integer', minimum: 1 };
+  const source = { group: name, triggers: array(id, 256), timers: array(id, 256) };
+  const kinds = [...Object.keys(behaviorCollections), 'state'];
+  const records = { type: 'array', items: { type: 'object' } };
+  const captured = object({ id, name, revision, self: key, nodes: array(scene.get.response, 128, 1),
+    animations: records, behaviors: object(Object.fromEntries(kinds.map(k => [k, records])), kinds) },
+    ['id', 'name', 'revision', 'self', 'nodes', 'animations', 'behaviors']);
+  const saved = object({ id, revision, ...template }, ['id', 'name', 'nodes', 'revision']);
+  const response = { oneOf: [saved, captured] };
+  const count = { type: 'integer', minimum: 0 };
+  const summaries = object({ id, name, revision, nodeCount: count, clips: array(key, 16), trackCount: count,
+    fields: array(object({ owner: key, key: stateKey, type: { enum: ['number', 'string', 'boolean'] } },
+      ['owner', 'key', 'type']), 1024), behaviorCounts: { type: 'object', additionalProperties: count } },
+    ['id', 'name', 'revision', 'nodeCount', 'clips', 'fields', 'trackCount', 'behaviorCounts']);
   return {
     create: { name: 'assembly.create', description: 'Save a local hierarchy of named groups, primitives and optional clip presets.',
-      parameters: object(template, ['name', 'nodes']), response: object({ id, ...template }, ['id', 'name', 'nodes']) },
+      parameters: object(template, ['name', 'nodes']), response: saved },
+    capture: { name: 'assembly.capture', description: 'Snapshot a saved group and its authored behaviors. Optionally include additional saved trigger and timer IDs.',
+      parameters: object({ name, ...source }, ['name', 'group']), response: captured },
+    replace: { name: 'assembly.replace', description: 'Replace a template from a saved group or declarative nodes, advancing its revision.',
+      parameters: { oneOf: [object({ id, name, ...source }, ['id', 'group']), object({ id, ...template }, ['id', 'nodes'])] }, response },
+    dependencies: { name: 'assembly.dependencies', description: 'List shared assets and external bindings required by this template.',
+      parameters: object({ id }, ['id']), response: { type: 'array', items: object({ kind: key, id: stateKey, owner: stateOwner }, ['kind', 'id']) } },
     get: { name: 'assembly.get', description: 'Read the full definition of an assembly template.',
-      parameters: object({ id }, ['id']), response: object({ id, ...template }, ['id', 'name', 'nodes']) },
+      parameters: object({ id }, ['id']), response },
     list: { name: 'assembly.list', description: 'List templates without expanding their nodes or clips.',
       parameters: object({}), response: array(summaries, limit) },
     delete: { name: 'assembly.delete', description: 'Delete a template. Created assemblies retain their independent scene data.',
@@ -43,7 +64,7 @@ export function assemblyOperations(scene) {
       parameters: object({ id, label: group.label, position, rotation: group.rotation, scale: group.scale, clip: key,
         route: object(without(clipParameters.properties.route.properties, 'targetId'), ['path', 'motion']),
         paint: array(object({ key, material }, ['key', 'material']), 128) }, ['id', 'label']),
-      response: object({ id, nodes: { type: 'object' }, clipId: id }, ['id', 'nodes']) },
+      response: object({ id, nodes: { type: 'object' }, clipId: id, ids: { type: 'object' } }, ['id', 'nodes']) },
   };
 }
 
@@ -99,38 +120,57 @@ export function assemblyValidation(template) {
 }
 
 export function restoreAssemblies(saved, operations) {
+  if (!Array.isArray(saved)) reject('Expected saved assembly array.');
+  saved = saved.map(row => ({ revision: 1, ...row }));
   const issue = invalid(saved, array(operations.get.response, limit));
   if (issue) reject(issue);
   const templates = new Map();
   const names = new Set();
   for (const template of saved) {
     if (templates.has(template.id) || names.has(template.name)) reject('Duplicate saved assembly template.');
-    checkTemplate(template);
+    if (!template.name.trim()) reject('Assembly names cannot be blank.');
+    if (!template.self) checkTemplate(template);
     templates.set(template.id, template);
     names.add(template.name);
   }
   return templates;
 }
 
-export function registerAssemblies({ operations, registry, mutate, getTemplates, commit, transaction, validate }) {
+export function registerAssemblies({ operations, registry, mutate, getTemplates, commit, transaction, validate, capture, instantiate }) {
   function find(id) {
     const template = getTemplates().get(id);
     if (!template) throw new OperationError('ASSEMBLY_NOT_FOUND', 'No template has that ID. Use assembly.list.');
     return template;
   }
   registry.registerDefinition(operations.get, ({ id }) => find(id));
-  registry.registerDefinition(operations.list, () => [...getTemplates().values()].map(({ id, name, nodes, clips = [] }) =>
-    ({ id, name, nodeCount: nodes.length, clips: clips.map(clip => clip.key) })));
-  mutate(operations.create, async (params, signal) => {
-    if (getTemplates().size >= limit || !params.name.trim() || [...getTemplates().values()].some(row => row.name === params.name)) {
+  registry.registerDefinition(operations.dependencies, ({ id }) => dependencies(find(id)));
+  registry.registerDefinition(operations.list, () => [...getTemplates().values()].map(template => {
+    const { id, name, revision, nodes, clips = [], animations = [], behaviors = {} } = template;
+    const fields = (behaviors.state ?? []).map(row =>
+      ({ owner: row.owner.id, key: row.id, type: typeof row.definition.initial }));
+    const behaviorCounts = Object.fromEntries(Object.entries(behaviors).map(([kind, rows]) => [kind, rows.length]));
+    return { id, name, revision, nodeCount: nodes.length, clips: clips.map(clip => clip.key),
+      fields, trackCount: animations.length, behaviorCounts };
+  }));
+  async function write({ id, name, group, ...params }, signal) {
+    const previous = id === undefined ? null : find(id);
+    name ??= previous?.name;
+    if ((!previous && getTemplates().size >= limit) || !name.trim() ||
+        [...getTemplates().values()].some(row => row.id !== id && row.name === name)) {
       reject('Supply a unique, nonblank template name. A scene can save up to 64 templates.');
     }
-    checkTemplate(params);
-    await validate(params, signal);
-    const template = { ...params, id: randomUUID() };
+    const data = group === undefined ? params : await capture(group, params);
+    const template = { ...data, name, id: id ?? randomUUID(), revision: (previous?.revision ?? 0) + 1 };
+    const issue = invalid(template, operations.get.response);
+    if (issue) reject(issue);
+    if (!template.self) {
+      checkTemplate(template);
+      await validate(template, signal);
+    }
     await commit(new Map(getTemplates()).set(template.id, template), signal);
     return template;
-  });
+  }
+  for (const operation of [operations.create, operations.capture, operations.replace]) mutate(operation, write);
   mutate(operations.delete, async ({ id }, signal) => {
     find(id);
     const next = new Map(getTemplates());
@@ -140,6 +180,10 @@ export function registerAssemblies({ operations, registry, mutate, getTemplates,
   });
   mutate(operations.instantiate, async ({ id, label, clip, route, paint = [], ...transform }, signal) => {
     const template = find(id);
+    if (template.self) {
+      if (clip || route || paint.length) reject('Captured assemblies accept only root placement and label overrides.');
+      return instantiate(template, label, transform, signal);
+    }
     const nodes = new Map(template.nodes.map(node => [node.key, node]));
     const overrides = new Map();
     for (const { key, material } of paint) {

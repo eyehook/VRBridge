@@ -14,6 +14,9 @@ import { createParentFrame } from './parenting.js';
 import { behaviorLiveOperations, isPlayerAction } from './behavior-schema.js';
 import { createPressableRuntime } from './pressable.js';
 import { createSoundRuntime } from './sound.js';
+import { leaves } from './conditions.js';
+import { stateId } from './scene-state.js';
+import { createSpawning } from './spawning.js';
 import { createBehaviorRuntime } from './behavior.js';
 import { animationLayerSelection, completedBetween, playbackAt, controlPlayback, createTransformEvaluator,
   sampleClipChannel, synchronizedTracks } from './animation.js';
@@ -38,7 +41,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const environment = new Map();
   let sceneLoaded = false;
   let syncFailure;
-  let particleSession;
+  let particleSession, clearEpoch = 0;
   let floorVisible = true;
   const meshes = createMeshCache();
 
@@ -58,6 +61,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   function sampleNavigationBlockers() {
     if (!blockerIds) {
       blockerIds = new Set(mapSnapshot.navigationBlockers);
+      for (const copy of spawning.live.values()) {
+        for (const node of copy.nodes) if (node.collidable) blockerIds.add(node.id);
+      }
       // Direct actions may reveal or move colliders omitted from the bake.
       if (visibility.size || positions.size) {
         function includeRevealed(id, data) {
@@ -105,7 +111,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const zeroPivot = [0, 0, 0];
   const ridePaths = new Map();
   const sound = createSoundRuntime(resolveBehaviorAnchor, createAudioContext);
-  const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction);
+  const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction, undefined,
+    (...args) => spawning.observe(...args));
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
   let pressableFrame;
@@ -113,17 +120,104 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let lastInteractionTime;
   let lastCompletionTime;
 
+  let authored = {};
+  const spawning = createSpawning(meshes, textures, installCopy, removeCopy, refreshCopies);
+
+  function externalState(ref) {
+    const key = stateId(ref.id, ref.owner);
+    return authored.state?.find(row => stateId(row.id, row.owner) === key)?.generation;
+  }
+
+  function reconcileCopies(stateOnly = false) {
+    let changed = false;
+    for (const copy of spawning.live.values()) {
+      const missing = copy.refs.find(ref => {
+        const { kind, id } = ref;
+        if (kind === 'state') return !ref.generation || externalState(ref) !== ref.generation;
+        if (stateOnly) return false;
+        // Geometry, textures, decoded sounds and clip tracks are retained locally.
+        if (['mesh', 'texture', 'sound', 'clip'].includes(kind)) return false;
+        if (kind === 'entity') return !managed.has(id);
+        if (kind === 'animation') return !animations.has(id);
+        if (kind === 'assembly') return !spawning.hasTemplate(id);
+        if (kind === 'path') return !ridePaths.has(id);
+        return !authored[kind]?.some(row => row.id === id);
+      });
+      if (!missing) continue;
+      spawning.retire(copy.summary.id, 'dependencyChanged', missing.kind + ' ' + missing.id, true);
+      changed = true;
+    }
+    if (changed && !stateOnly) refreshCopies();
+  }
+
+  function installCopy(copy, asset) {
+    copy.refs = copy.refs.map(ref => ref.kind === 'state' ? { ...ref, generation: externalState(ref) } : ref);
+    copy.releaseSounds = copy.refs.filter(ref => ref.kind === 'sound').map(ref => sound.retain(ref.id));
+    for (const row of copy.behaviors.trigger ?? []) {
+      for (const action of leaves(row.definition.actions)) {
+        if (action.type === 'sound.play' && !sound.loaded(action.soundId)) throw new Error('Unavailable sound ' + action.soundId);
+      }
+    }
+    for (const data of copy.nodes) {
+      const group = data.type === 'group';
+      const geometry = asset(data.meshId);
+      const map = asset(data.material?.textureId);
+      const mesh = group ? new THREE.Group() : new THREE.Mesh(
+        geometry ?? primitive[data.type](data.geometry), new THREE.MeshStandardMaterial());
+      managed.set(data.id, { data, mesh, heading: {}, ...(geometry && { geometryAsset: meshes.acquire(data.meshId) }),
+        ...(map && { texture: textures.acquire(data.material.textureId) }) });
+      if (group) {
+        mesh.name = data.label;
+        mesh.visible = data.visible;
+        applyTransform(mesh, data, noTracks, animationTime);
+      } else {
+        apply(mesh, data);
+        setTexture(mesh, map ?? null);
+        surfaces?.set(data, mesh);
+      }
+      attach(data.id);
+    }
+    for (const track of hydrateAnimations(copy.animations, {})) storeAnimation(track);
+  }
+
+  function removeCopy(copy) {
+    sound.removeSpawn(copy.summary.id);
+    for (const release of copy.releaseSounds ?? []) release();
+    for (const track of copy.animations) forgetAnimation(track.id);
+    for (const { id } of copy.nodes) {
+      if (playerMotion?.attachment?.targetId === id) playerMotion.detach('targetRemoved');
+      sound.removeAnchor(id);
+      positions.delete(id);
+      visibility.delete(id);
+      evaluated.delete(id);
+      remove(id);
+    }
+  }
+
+  function refreshCopies(reset = false, edited) {
+    const combined = {};
+    for (const [kind, rows] of Object.entries(authored)) combined[kind] = [...rows];
+    for (const copy of spawning.live.values()) {
+      for (const [kind, rows] of Object.entries(copy.behaviors)) (combined[kind] ??= []).push(...rows);
+    }
+    blockerIds = undefined;
+    pressables.sync(combined.pressable, reset);
+    behavior.sync(combined, reset, edited);
+    indexAnimations();
+  }
+
   function syncBehaviors(definitions, reset, edited) {
+    authored = definitions ?? {};
+    // Remove stale threshold sources before reading their baselines.
+    reconcileCopies(true);
     bindings = definitions?.navigation ?? [];
     navigationChanged = true;
     for (const id of [...pressables.targets(), ...behavior.motions.keys()]) {
       const entry = managed.get(id);
       if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
     }
-    pressables.sync(definitions?.pressable, reset);
-    behavior.sync(definitions, reset, edited);
     controls.sync(definitions?.control, reset, edited?.control);
-    indexAnimations();
+    refreshCopies(reset, edited);
   }
 
   function resolveBehaviorAnchor(anchor) {
@@ -310,10 +404,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     });
   }
 
-  function applyAction(action, batchTime = performance.now()) {
+  function applyAction(action, batchTime = performance.now(), spawn) {
     const { type, target, value, time } = action;
+    if (type === 'assembly.spawn') return spawning.spawn(action, batchTime + clockOffset);
+    if (type === 'spawn.despawn') return spawning.retire(target, spawn === target ? 'self' : 'explicit');
     if (type.startsWith('navigation.')) return travel.execute(action);
-    if (type.startsWith('sound.')) return sound.execute(action);
+    if (type.startsWith('sound.')) return sound.execute(action, spawn);
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
       if (type === 'player.attach') {
@@ -479,6 +575,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
 
   const interactionFrame = { dt: 0, suspension: null };
   function tick(frameTime = performance.now(), controllerEvents = [], suspension = null, thumbsticks, rideInterruption = suspension) {
+    if (spawning.begin(frameTime)) behavior.beginFrame(frameTime / 1000);
     interruption = rideInterruption === 'repositioned' ? null : rideInterruption;
     interactionFrame.dt = Math.max(0, (frameTime - (lastInteractionTime ?? frameTime)) / 1000);
     interactionFrame.suspension = suspension;
@@ -948,9 +1045,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       case 'scene.sounds':
         await sound.sync(message.sounds, signal);
         break;
+      case 'scene.assemblies':
+        await spawning.load(message, signal);
+        break;
       case 'scene.snapshot': {
-        const freshSession = message.particleSession !== particleSession;
-        if (freshSession) sound.reset();
+        await spawning.load(message, signal);
+        const freshSession = message.particleSession !== particleSession || (message.clearEpoch ?? 0) !== clearEpoch;
+        clearEpoch = message.clearEpoch ?? 0;
+        if (freshSession) {
+          spawning.reset();
+          sound.reset();
+        }
         await sound.sync(message.sounds ?? [], signal);
         signal?.throwIfAborted();
         ridePaths.clear();
@@ -971,17 +1076,23 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           animations.clear();
         }
         const incoming = hydrateAnimations(message.animations ?? [], message.paths);
+        const survivors = [];
+        for (const copy of spawning.live.values()) {
+          for (const track of copy.animations) survivors.push(animations.get(track.id));
+        }
         animations.clear();
         for (const track of incoming) {
           if (authoredPlayback.get(track.id) !== JSON.stringify(track)) runtimePlayback.delete(track.id);
           authoredPlayback.set(track.id, JSON.stringify(track));
           animations.set(track.id, runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
         }
+        for (const track of survivors) animations.set(track.id, track);
         for (const id of runtimePlayback.keys()) if (!animations.has(id)) runtimePlayback.delete(id);
         for (const id of layerBlend.keys()) if (!animations.has(id)) layerBlend.delete(id);
         for (const id of authoredPlayback.keys()) if (!animations.has(id)) authoredPlayback.delete(id);
         indexAnimations();
         const ids = new Set(message.objects.map(({ id }) => id));
+        for (const copy of spawning.live.values()) for (const node of copy.nodes) ids.add(node.id);
         for (const id of new Set([...managed.keys(), ...errors.keys()])) {
           if (!ids.has(id)) {
             visibility.delete(id);
@@ -1128,6 +1239,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        clearEpoch = message.clearEpoch ?? clearEpoch;
+        spawning.reset();
+        await spawning.load({}, signal);
         syncNavigation({});
         bakedSupport.clear();
         sound.reset();
@@ -1151,6 +1265,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     }
     blockerIds = undefined;
     if (staging) return;
+    reconcileCopies();
     // A transaction may deliver bindings, maps and newly cloned groups in
     // any order. Reconcile only once the complete scene edit is installed.
     if (navigationChanged) {
@@ -1205,6 +1320,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.inspectAttachment, inspectAttachment);
       controls.register(registry);
       behavior.register(registry);
+      registry.registerDefinition(behaviorLiveOperations.spawnStats, () => ({
+        ...spawning.stats(), registrations: { ...behavior.registrations(), nodes: managed.size, animations: animations.size },
+      }));
+      registry.registerDefinition(behaviorLiveOperations.spawnList, spawning.list);
+      registry.registerDefinition(behaviorLiveOperations.spawnInspect, params => spawning.inspect(params, behavior.read));
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectClip);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));

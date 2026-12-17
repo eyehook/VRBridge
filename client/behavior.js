@@ -1,3 +1,4 @@
+import { castRejection, liveHitContext } from './hit-routing.js';
 import { resolvePosition } from './position.js';
 import { evaluateCondition, leaves, usesDeltaTime, validateFlow } from './conditions.js';
 import { createSpatialQueries } from './spatial-query.js';
@@ -6,7 +7,7 @@ import { createSpatialTargets, createSpatialTest, volumeOutline } from './detect
 import { createMotions } from './motion.js';
 import { actionSchema, contactValue, needsContact, behaviorLiveOperations, isTimerAction, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
 import { OperationError, wasEdited } from './operations.js';
-import { createSceneStateStore, isStateAction } from './scene-state.js';
+import { createSceneStateStore, ownerFields, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
 
 const pressableEvents = ['cancel', 'release', 'contact', 'press'];
@@ -29,7 +30,7 @@ function inspectRandom(streams, root, prefix = '') {
   });
 }
 
-export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000) {
+export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000, observe) {
   const motions = createMotions(resolve);
   const overlap = createSpatialTest();
   const queries = createSpatialQueries(resolve, overlap);
@@ -40,12 +41,13 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   const state = createSceneStateStore();
   const timers = createTimers(now);
   const timerTriggers = new Map();
-  const thresholdTriggers = [];
-  const updateTriggers = [];
+  let thresholdTriggers = [];
+  let updateTriggers = [];
+  let frameNumber = 0, frameSeconds;
   let thresholdsDirty = false;
   const resetThreshold = trigger => {
     const { source } = trigger.definition;
-    if (source.type === 'stateThreshold') trigger.thresholdValue = state.read(source.key);
+    if (source.type === 'stateThreshold') trigger.thresholdValue = state.read(source.key, source.owner);
   };
 
   function resetOverlap(trigger) {
@@ -56,7 +58,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function sync(definitions = {}, reset = false, edited = {}) {
     state.sync(definitions.state, reset);
     if (reset) thresholdsDirty = false;
-    timers.sync(definitions.timer, reset, edited.timer);
+    timers.sync(definitions.timer, reset, edited.timer, frameNumber);
     const nextVolumes = new Map();
     for (const { id, definition } of definitions.volume ?? []) {
       const previous = volumes.get(id);
@@ -65,7 +67,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       else {
         const outline = definition.debug ? volumeOutline(definition.shape) : null;
         if (outline) scene.add(outline);
-        nextVolumes.set(id, { definition, signature, outline });
+        nextVolumes.set(id, { definition, signature, outline, enabled: definition.enabled ?? true });
       }
     }
     for (const [id, volume] of volumes) {
@@ -79,19 +81,20 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     queries.sync(volumes);
 
     const nextTriggers = new Map();
-    for (const { id, definition } of definitions.trigger ?? []) {
+    for (const { id, definition, spawn } of definitions.trigger ?? []) {
       const previous = triggers.get(id);
-      const signature = JSON.stringify(definition);
+      const signature = JSON.stringify([definition, state.generation(definition.source)]);
       const volume = definition.source.volume;
       if (!reset && !wasEdited(edited.trigger, id) && previous?.signature === signature) {
         if (priorVolumes.get(volume) !== volumes.get(volume)) resetOverlap(previous);
         nextTriggers.set(id, previous);
       } else {
-        const trigger = { id, definition, signature, random: randomActions(definition.actions), enabled: definition.enabled ?? true,
+        const trigger = { id, definition, spawn, born: spawn ? frameNumber : -1, signature, random: randomActions(definition.actions), enabled: definition.enabled ?? true,
           consumed: !reset && previous?.consumed ? true : false, overlap: null,
           spatial: definition.source.type === 'spatial' ? createSpatialTargets(definition.source.targets) : null,
           nextTime: reset ? 0 : previous?.nextTime ?? 0, last: reset ? null : previous?.last ?? null };
         if (definition.source.type === 'update') {
+          if (spawn) trigger.previousFrame = frameSeconds;
           trigger.update = { evaluations: 0, executions: 0, clampedUpdates: 0, lastDeltaTime: null };
           // State-only updates need no extra transform pass across the whole scene.
           trigger.refreshScene = leaves(definition.actions).some(a => !isStateAction(a.type));
@@ -103,8 +106,8 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     triggers = nextTriggers;
     motions.sync(definitions.motion, triggers, reset, edited.motion);
     timerTriggers.clear();
-    thresholdTriggers.length = 0;
-    updateTriggers.length = 0;
+    thresholdTriggers = [];
+    updateTriggers = [];
     for (const trigger of triggers.values()) {
       const { source } = trigger.definition;
       if (source.type === 'update') updateTriggers.push(trigger);
@@ -122,12 +125,31 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     return trigger;
   }
 
-  function execute(action, batchTime, time, match, deltaTime) {
+  function getVolume(id) {
+    const volume = volumes.get(id);
+    if (!volume) throw unknown(id);
+    return volume;
+  }
+
+  function execute(action, batchTime, time, match, deltaTime, context, spawn) {
+    if (action.type === 'volume.enable' || action.type === 'volume.disable') {
+      const volume = getVolume(action.target);
+      const enabled = action.type === 'volume.enable';
+      if (volume.enabled !== enabled) {
+        volume.enabled = enabled;
+        for (const trigger of triggers.values()) {
+          if (trigger.definition.source.type === 'spatial' &&
+              trigger.definition.source.volume === action.target) resetOverlap(trigger);
+        }
+      }
+      return;
+    }
     if (action.type.startsWith('motion.')) return motions.execute(action, match);
     if (isStateAction(action.type)) {
+      if (action.owner?.ref === 'hitOwner') action = { ...action, owner: match.owner };
       state.execute(action.operand?.ref === 'normalizedContact'
         ? { ...action, operand: { literal: contactValue(action.operand, match) } }
-        : action, deltaTime);
+        : action, deltaTime, context);
       thresholdsDirty = thresholdTriggers.length > 0;
       return;
     }
@@ -151,17 +173,19 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       const point = resolvePosition(expression, resolve, { match, field, cast: queries.cast });
       if (point !== expression) action = { ...action, [field]: point };
     }
-    return apply(action, batchTime);
+    return apply(action, batchTime, spawn);
   }
 
-  function executeBatch(actions, match, streams, deltaTime) {
+  function executeBatch(actions, match, streams, deltaTime, trigger) {
     const last = { completed: 0, remaining: 0, actionMs: performance.now() };
     const time = now();
-    let currentPath;
+    const context = liveHitContext(state.read, match);
+    let currentPath, retired = false;
     function step(definition, stream, index, path) {
+      if (retired) return;
       currentPath = path;
       if (definition.type === 'flow.if') {
-        const result = evaluateCondition(definition.condition, state.read, deltaTime);
+        const result = evaluateCondition(definition.condition, context, deltaTime);
         const selected = result ? 'then' : definition.else ? 'else' : 'none';
         (last.branches ??= []).push({ path, result, selected });
         definition[selected]?.forEach((child, i) => step(child, stream[selected][i], index, path + '/' + selected + '/' + i));
@@ -169,13 +193,25 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       const action = stream?.resolve() ?? definition;
       const resolved = usesMatchedTarget(action) ? { ...action, target: match.anchor.id } : action;
-      const result = execute(resolved, last.actionMs, time, match, deltaTime);
+      if (resolved.type === 'spawn.despawn') {
+        const id = resolved.target.ref === 'self' ? trigger?.spawn : resolved.target.id;
+        if (!id) throw new OperationError('SPAWN_CONTEXT_REQUIRED', 'Self retirement requires a spawned trigger.');
+        apply({ type: resolved.type, target: id }, undefined, trigger?.spawn);
+        if (trigger?.spawn === id) retired = true;
+        return;
+      }
+      const result = execute(resolved, last.actionMs, time, match, deltaTime, context, trigger?.spawn);
+      if (resolved.type === 'assembly.spawn') (last.spawns ??= []).push({ index, ...(path && { path }), id: result });
       if (resolved.type === 'particles.burst') (last.bursts ??= []).push({ index, ...(path && { path }), target: resolved.target, ...result });
     }
     for (const [index, definition] of actions.entries()) {
       try {
         step(definition, streams[index], index, definition.type === 'flow.if' ? '/actions/' + index : undefined);
         last.completed++;
+        if (retired) {
+          last.remaining = actions.length - index - 1;
+          break;
+        }
       } catch (error) {
         last.error = { index, ...(currentPath && { path: currentPath }), code: error instanceof OperationError ? error.code : 'EXECUTION_FAILED', message: error.message };
         last.remaining = actions.length - index - 1;
@@ -186,17 +222,24 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   }
 
   function fire(trigger, time, match, deltaTime) {
+    if (triggers.get(trigger.id) !== trigger ||
+        (match?.id && match.position && !volumes.has(match.id))) {
+      observe?.('discarded', trigger, match);
+      return { fired: false };
+    }
+    if (trigger.born === frameNumber) return { fired: false };
     if (!trigger.enabled || trigger.consumed || time < trigger.nextTime) return { fired: false };
     if (trigger.definition.condition) {
-      const result = evaluateCondition(trigger.definition.condition, state.read, deltaTime);
+      const result = evaluateCondition(trigger.definition.condition, liveHitContext(state.read, match), deltaTime);
       trigger.lastCondition = { result, actionMs: performance.now() };
       if (!result) return { fired: false };
     }
     trigger.nextTime = time + (trigger.definition.cooldown ?? 0);
     trigger.consumed = trigger.definition.once ?? false;
-    const last = { fired: true, ...executeBatch(trigger.definition.actions, match, trigger.random, deltaTime) };
+    const last = { fired: true, ...executeBatch(trigger.definition.actions, match, trigger.random, deltaTime, trigger) };
     if (deltaTime !== undefined) last.deltaTime = deltaTime;
     if (match) last.match = match;
+    if (last.error) observe?.('errors', trigger, last.error);
     trigger.last = last;
     return last;
   }
@@ -219,7 +262,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function evaluateUpdates(time, frameTime) {
     let refresh = false;
     for (const trigger of updateTriggers) {
-      if (!trigger.enabled || trigger.consumed) continue;
+      if (trigger.born === frameNumber || triggers.get(trigger.id) !== trigger || !trigger.enabled || trigger.consumed) continue;
       const previous = trigger.previousFrame;
       trigger.previousFrame = frameTime;
       if (previous === undefined || frameTime <= previous || time < trigger.nextTime) continue;
@@ -241,15 +284,16 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     if (!thresholdsDirty) return false;
     thresholdsDirty = false;
     for (const trigger of thresholdTriggers) {
-      if (!trigger.enabled || trigger.consumed) continue;
-      const { key, threshold, direction } = trigger.definition.source;
+      if (trigger.born === frameNumber || triggers.get(trigger.id) !== trigger || !trigger.enabled || trigger.consumed) continue;
+      const { key, owner, threshold, direction } = trigger.definition.source;
       const previous = trigger.thresholdValue;
-      const value = state.read(key);
+      const value = state.read(key, owner);
       trigger.thresholdValue = value;
       const crossing = previous < threshold && value >= threshold ? 'rising'
         : previous > threshold && value <= threshold ? 'falling' : null;
       if (crossing && (direction === 'either' || direction === crossing)) {
-        pending.push({ trigger, match: { key, threshold, direction: crossing, previous, value } });
+        observe?.('crossings', trigger, { key, direction: crossing, value });
+        pending.push({ trigger, match: { key, ...ownerFields(owner), threshold, direction: crossing, previous, value } });
       }
     }
     return firePending(time);
@@ -258,9 +302,9 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function evaluate(events, spatial, pressables, animationCompleted, frameTime, transitions = []) {
     const time = now();
     const controllerCasts = events.length ? new Map() : null;
-    if (spatial) timers.collect(time);
+    if (spatial) timers.collect(time, frameNumber);
     for (const trigger of triggers.values()) {
-      if (!trigger.enabled || trigger.consumed) continue;
+      if (trigger.born === frameNumber || triggers.get(trigger.id) !== trigger || !trigger.enabled || trigger.consumed) continue;
       const { source } = trigger.definition;
       if (source.type === 'controller' && events.some(event =>
         event.hand === source.hand && event.event === source.event && buttons[event.button] === source.button)) {
@@ -276,12 +320,16 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
           }
         } else if (!source.cast) pending.push({ trigger });
         else if (time >= trigger.nextTime) {
-          const { from, to, set, volume } = source.cast;
+          const { from, to, set } = source.cast;
           const key = JSON.stringify([from, to, set]);
           if (!controllerCasts.has(key)) controllerCasts.set(key, queries.castBetween({ from, to, set }));
           const cast = controllerCasts.get(key);
           trigger.lastCast = cast;
-          if (cast?.hit?.id === volume && cast.unavailable.length === 0) pending.push({ trigger, match: cast.hit });
+          trigger.lastCastRejection = castRejection(cast, source.cast, state);
+          if (trigger.lastCastRejection === null) {
+            observe?.('hits', trigger, cast.hit);
+            pending.push({ trigger, match: cast.hit });
+          }
         }
       }
       if (source.type === 'thumbstick' && events.some(event =>
@@ -300,7 +348,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       if (!spatial || source.type !== 'spatial') continue;
       const volume = volumes.get(source.volume);
-      const frame = volume && resolve(volume.definition.anchor);
+      const frame = volume?.enabled && resolve(volume.definition.anchor);
       trigger.overlap = trigger.spatial.sample(volume?.definition.shape, frame, resolve, overlap, (row, next) => {
         if (source.event === (next ? 'enter' : 'exit')) {
           pending.push({ trigger, match: { index: row.index, anchor: row.target.anchor, event: source.event } });
@@ -314,7 +362,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       for (const trigger of batch) if (fire(trigger, time).fired) fired = true;
       batch.length = 0;
     }
-    if (timers.expire(time, fireTimer)) fired = true;
+    if (timers.expire(time, fireTimer, observe)) fired = true;
     for (const { id, match } of transitions) {
       for (const trigger of triggers.values()) {
         const { source } = trigger.definition;
@@ -339,6 +387,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   function register(registry) {
     const { invoke, rearm, inspect, execute: action } = behaviorLiveOperations;
     motions.register(registry);
+    registry.registerDefinition(behaviorLiveOperations.inspectVolume, ({ id }) => {
+      const { definition, enabled } = getVolume(id);
+      return { id, source: 'runtime', enabled, authoredEnabled: definition.enabled ?? true };
+    });
     registry.registerDefinition(behaviorLiveOperations.cast, queries.cast);
     registry.registerDefinition(behaviorLiveOperations.spatialQuery, queries.query);
     registry.registerDefinition(action, ({ actions }) => {
@@ -372,15 +424,17 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       return { id, consumed: false };
     });
     registry.registerDefinition(inspect, ({ id }) => {
-      const { definition, update, lastCondition, enabled, consumed, overlap, last, lastCast, lastIntersection, nextTime, random: streams } = get(id);
+      const { definition, update, lastCondition, enabled, consumed, overlap, last, lastCast, lastCastRejection, lastIntersection, nextTime, random: streams } = get(id);
       const random = inspectRandom(streams);
       return { id, enabled, consumed, overlap, last, cooldownRemaining: Math.max(0, nextTime - now()),
         ...(update && { update: { ...update } }),
         ...(definition.condition && { lastCondition: lastCondition ?? null }),
-        ...(lastIntersection && { lastIntersection }), ...(lastCast !== undefined ? { lastCast } : {}), ...(random.length ? { random } : {}) };
+        ...(lastIntersection && { lastIntersection }), ...(lastCast !== undefined ? { lastCast, lastCastRejection } : {}), ...(random.length ? { random } : {}) };
     });
   }
 
-  return { sync, evaluate, register, motions: motions.owners,
+  return { sync, evaluate, register,
+    registrations: () => ({ triggers: triggers.size, volumes: volumes.size, timers: timers.size() }),
+    read: state.read, beginFrame(seconds) { frameNumber++; frameSeconds = seconds; }, motions: motions.owners,
     advanceMotions: dt => motions.advance(dt, now(), fire) };
 }

@@ -3,10 +3,11 @@ import test from 'node:test';
 import { cp, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir, cpus } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Scene } from 'three';
+import { Matrix4, Scene } from 'three';
 import { createSceneRenderer } from '../client/scene.js';
 import { createSceneState } from '../server/scene.js';
-import { invalid, OperationError } from '../client/operations.js';
+import { createBehaviorRuntime } from '../client/behavior.js';
+import { createRegistry, invalid, OperationError } from '../client/operations.js';
 
 const limits = { maxDimension: 10, maxObjects: 128, maxScale: 20 };
 function fixture(options = {}) {
@@ -55,7 +56,15 @@ test('101 edits save and publish once, replay in viewer and reopen from disk', a
   const { aliases: ids } = await run(example.operation, example.params);
   const stored = JSON.parse(await readFile(join(dir, 'scene-data/scene.json'), 'utf8'));
   assert.equal(stored.objects.find(o => o.id === ids.slab).material, undefined);
+  const scoped = JSON.parse(await readFile('examples/group-state.json', 'utf8'));
+  const { aliases: groups } = await run(scoped.operation, scoped.params);
+  const gallery = JSON.parse(await readFile('examples/shooting-gallery.json', 'utf8'));
+  const { aliases: galleryIds } = await run(gallery.operation, gallery.params);
   const reopened = fixture({ initial: (await openSceneStorage()).initial });
+  assert.equal((await reopened.run('volume.get', { id: galleryIds.leftHeadHit })).definition.properties.damage, 5);
+  for (const id of [groups.left, groups.right]) {
+    assert.equal((await reopened.run('state.get', { key: 'hp', owner: { ref: 'entity', id } })).initial, 5);
+  }
   const { items } = await reopened.run('scene.list', { subtree: 'Building', filter: { materialId: ids.concrete },
     space: 'world', fields: ['position', 'material'] });
   assert.deepEqual(items.map(o => o.position), [[0, -0.1, -4], [0, 3.3, -4]]);
@@ -303,4 +312,168 @@ test('update and timer deltas validate in context including unselected branches 
   ]) assert.equal((await call('trigger.create', params)).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('action.execute', { actions: [flow] })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('action.execute', { actions: [add] })).error.code, 'INVALID_PARAMETERS');
+});
+
+test('scoped state batches, dependencies, clone remapping and owner integrity', async () => {
+  let fail = true;
+  const { call, run, changes } = fixture({ async save() {
+    if (fail) throw new OperationError('EXECUTION_FAILED', 'Persistence failed');
+  } });
+  const { params } = JSON.parse(await readFile('examples/group-state.json', 'utf8'));
+  assert.equal((await run('scene.validateBatch', params)).valid, true);
+  assert.equal((await call('scene.applyBatch', params)).error.code, 'EXECUTION_FAILED');
+  assert.equal(changes.length, 0);
+  assert.deepEqual(await run('state.list'), []);
+  fail = false;
+  const { aliases: { left, right, crossing } } = await run('scene.applyBatch', params);
+  const owner = { ref: 'entity', id: left };
+  const hp = { owner, key: 'hp' };
+  const condition = { op: 'gt', left: { owner, state: 'hp' }, right: { literal: 0 } };
+  const flow = { type: 'flow.if', condition, then: [{ type: 'state.resetAll', owner }],
+    else: [{ type: 'state.clamp', ...hp, min: { literal: 0 }, max: condition.left }] };
+  const { id } = await run('trigger.create', { source: { type: 'manual' }, condition, actions: [flow] });
+  const summary = await run('scene.summary');
+  assert.deepEqual(summary.triggers[1].conditionRefs, [hp]);
+  assert.deepEqual(summary.triggers[1].actions[0].resetOwners, [owner]);
+  assert.equal(summary.state.length, 3);
+  const deps = await run('scene.dependencies', { kind: 'state', id: 'hp', owner });
+  assert.ok(deps.inbound.some(edge => edge.from.id === crossing));
+  assert.equal(deps.outbound[0].to.id, left);
+  assert.equal((await call('state.delete', hp)).success, false);
+  await run('state.delete', { key: 'hp', owner: { ...owner, id: right } });
+  await run('state.update', { ...hp, initial: 9 });
+  const copy = await run('scene.clone', { id: left, behaviors: 'internal' });
+  const cloned = (await run('trigger.get', { id: copy.ids[id] })).definition;
+  assert.equal(cloned.condition.left.owner.id, copy.id);
+  assert.equal(cloned.actions[0].else[0].max.owner.id, copy.id);
+  assert.equal((await run('trigger.get', { id: copy.ids[crossing] })).definition.source.owner.id, copy.id);
+  assert.equal((await run('state.list', { owner: { ...owner, id: copy.id } }))[0].initial, 9);
+  assert.ok((await run('scene.delete', { id: left, preview: true })).report.blockedBy.length);
+  for (const op of ['scene.delete', 'group.ungroup']) {
+    assert.equal((await call(op, op === 'scene.delete' ? { id: left, cascade: true } : { id: left })).success, false);
+  }
+  const box = await run('scene.create', operations[0].params);
+  for (const bad of [{ ref: 'self' }, { ref: 'hitOwner' }, { ref: 'spawn', id: 'spawn-42' },
+    { ref: 'entity', id: box.id }, { ref: 'entity', id: 'missing' }]) {
+    const actions = [{ ...flow, else: [{ type: 'state.resetAll', owner: bad }] }];
+    assert.equal((await call('trigger.create', { source: { type: 'manual' }, actions })).success, false);
+    assert.equal((await call('action.execute', { actions })).success, false);
+  }
+});
+
+test('state capacity is enforced per store and across stores on edit and restore', async () => {
+  const { run, saves } = fixture();
+  const owners = [];
+  for (let i = 0; i < 4; i++) {
+    const { id } = await run('group.create', { label: 'Store ' + i, position: [i, 0, 0] });
+    owners.push({ ref: 'entity', id });
+  }
+  const initial = saves.at(-1);
+  initial.behaviors.state = owners.flatMap(owner => Array.from({ length: 256 }, (_, i) =>
+    ({ owner, id: String(i), generation: owner.id + '-' + i, definition: { initial: true } })));
+  const full = fixture({ initial });
+  assert.equal((await full.call('state.create', { key: 'extra', initial: 0 })).error.code, 'OBJECT_LIMIT');
+  await full.run('state.delete', { owner: owners[0], key: '0' });
+  assert.equal((await full.call('state.create', { owner: owners[1], key: 'extra', initial: 0 })).error.code, 'OBJECT_LIMIT');
+  await full.run('state.create', { key: 'extra', initial: 0 });
+  initial.behaviors.state[0].owner = { ref: 'entity', id: 'missing' };
+  assert.throws(() => fixture({ initial }), /No managed object/);
+});
+
+test('gallery routes the nearest enabled hit to its owner with live guards and queued contacts', async () => {
+  const gallery = JSON.parse(await readFile('examples/shooting-gallery.json', 'utf8'));
+  let fail = true;
+  const { run, call, saves, changes, scene } = fixture({ async save(data) {
+    if (fail) throw new OperationError('EXECUTION_FAILED', 'Injected gallery persistence failure.');
+    saves.push(data);
+  } });
+  await run('scene.validateBatch', gallery.params);
+  assert.equal((await call(gallery.operation, gallery.params)).success, false);
+  assert.equal(changes.length, 0);
+  assert.deepEqual(await run('volume.list'), []);
+  fail = false;
+  const { aliases } = await run(gallery.operation, gallery.params);
+  const saved = saves.at(-1);
+  const owner = side => ({ ref: 'entity', id: aliases[side] });
+  const hitOwner = { ref: 'hitOwner' };
+  const trigger = (await run('trigger.get', { id: aliases.leftShot })).definition;
+  const volume = (await run('volume.get', { id: aliases.leftHeadHit })).definition;
+  const links = await run('scene.dependencies', { kind: 'volume', id: aliases.leftHeadHit });
+  assert.ok(links.outbound.some(edge => edge.field === 'owner.id' && edge.to.id === aliases.left));
+  assert.ok(links.inbound.some(edge => edge.from.id === aliases.leftThreshold));
+  for (const bad of [
+    { ...volume, properties: { damage: [] } },
+    { ...volume, owner: { ref: 'entity', id: aliases.leftHead } },
+  ]) assert.equal((await call('volume.replace', { id: aliases.leftHeadHit, definition: bad })).success, false);
+  const badProperty = { type: 'state.subtract', owner: hitOwner, key: 'hp', operand: { ref: 'hitProperty', key: 'unknown' } };
+  const flow = { type: 'flow.if', condition: { op: 'eq', left: { literal: 0 }, right: { literal: 1 } }, then: [badProperty] };
+  for (const bad of [
+    { ...trigger, actions: [flow] },
+    { ...trigger, source: { ...trigger.source, cast: { ...trigger.source.cast, volume: aliases.leftHeadHit } } },
+    { source: { type: 'manual' }, actions: trigger.actions },
+  ]) assert.equal((await call('trigger.replace', { id: aliases.leftShot, definition: bad })).success, false);
+  assert.equal((await call('action.execute', { actions: [flow] })).success, false);
+
+  const frames = new Map();
+  for (const object of saved.objects) {
+    const local = new Matrix4().makeTranslation(...object.position);
+    frames.set(object.id, local);
+  }
+  for (const object of saved.objects) if (object.parent) frames.get(object.id).premultiply(frames.get(object.parent.id));
+  const playbacks = [];
+  const registry = createRegistry();
+  const runtime = createBehaviorRuntime(new Scene(), ({ ref, id }) => frames.get(id ?? ref),
+    action => playbacks.push(action.target));
+  runtime.register(registry);
+  runtime.sync(saved.behaviors, true);
+  const live = async (operation, params) => {
+    const reply = await registry.dispatch({ requestId: 'gallery', operation, params });
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    assert.equal(invalid(reply.result, scene.operations.find(d => d.name === operation).response), null);
+    return reply.result;
+  };
+  const inspect = side => live('trigger.inspect', { id: aliases[side + 'Shot'] });
+  const health = async side => (await live('state.inspect', { owner: owner(side), key: 'hp' })).value;
+  const score = async () => (await live('state.inspect', { key: 'score' })).value;
+  const aim = (side, x, y) => frames.set(side + 'Controller', new Matrix4().makeTranslation(x, y, 0));
+  const button = hand => ({ hand, button: 0, event: 'press' });
+  const shoot = (...hands) => runtime.evaluate(hands.map(button), true);
+
+  shoot('left');
+  assert.equal((await inspect('left')).lastCastRejection, 'trackingUnavailable');
+  aim('left', 0, 1.16);
+  shoot('left');
+  assert.equal((await inspect('left')).lastCast.hit.id, aliases.wallVolume);
+  assert.equal((await inspect('left')).lastCastRejection, 'ownerMissing');
+
+  aim('left', -1, 1.16);
+  aim('right', 1.39, 1.18);
+  shoot('left', 'left', 'right');
+  assert.deepEqual([await health('left'), await health('right')], [3, 4]);
+  aim('left', -1, 1.65);
+  aim('right', -1, 1.65);
+  shoot('left', 'right');
+  assert.deepEqual([await health('left'), await health('right'), await score()], [0, 4, 1]);
+  const left = await inspect('left');
+  const right = await inspect('right');
+  assert.equal(left.last.match.properties.damage, 5);
+  assert.deepEqual(left.last.match.owner, owner('left'));
+  assert.deepEqual(right.lastCast.hit, left.last.match);
+  assert.equal(right.lastCondition.result, false);
+  assert.deepEqual(playbacks, [aliases.leftDefeat]);
+  assert.deepEqual(await live('volume.inspect', { id: aliases.leftHeadHit }),
+    { id: aliases.leftHeadHit, source: 'runtime', enabled: false, authoredEnabled: true });
+  runtime.sync(structuredClone(saved.behaviors));
+  assert.equal((await live('volume.inspect', { id: aliases.leftHeadHit })).enabled, false);
+
+  const behind = { id: 'behind', definition: { anchor: { ref: 'entity', id: 'behind' },
+    owner: owner('right'), shape: volume.shape, querySets: ['gallery'], properties: { damage: 5 } } };
+  frames.set('behind', new Matrix4().makeTranslation(-1, 1.65, -7));
+  runtime.sync({ ...saved.behaviors, volume: [...saved.behaviors.volume, behind] });
+  shoot('right');
+  assert.equal((await inspect('right')).last.match.id, 'behind');
+  assert.deepEqual([await health('right'), await score()], [0, 2]);
+  runtime.sync(saved.behaviors, true);
+  assert.equal((await live('volume.inspect', { id: aliases.leftHeadHit })).enabled, true);
+  assert.deepEqual([await health('left'), await health('right'), await score()], [5, 5, 0]);
 });

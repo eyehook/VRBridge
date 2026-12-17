@@ -150,3 +150,23 @@ test('spatial playback follows animated parents and cloned anchors share the ass
   const copy = await run('trigger.get', { id: clone.ids[trigger.id] });
   assert.deepEqual(copy.definition.actions[0], { ...loop, anchor: { ref: 'entity', id: clone.ids[child.id] } });
 });
+
+test('removed audio remains decoded until the last live copy releases it', async t => {
+  const { render, run, fetch } = await fixture(t);
+  render.activateAudio();
+  const { id: group } = await run('group.create', { label: 'Bell' });
+  const { id: trigger } = await run('trigger.create', { source: { type: 'manual' }, actions: [play] });
+  const { id } = await run('assembly.capture', { group, name: 'Bell copy', triggers: [trigger] });
+  const spawn = { type: 'assembly.spawn', target: id, position: [0, 0, 0] };
+  const { spawns } = await run('action.execute', { actions: [spawn, spawn] });
+  await run('assembly.delete', { id });
+  await render({ type: 'scene.sounds', sounds: [] });
+  render.tick(performance.now());
+  for (const [index, copy] of spawns.entries()) {
+    const { components } = await run('spawn.inspect', { id: copy.id, components: true });
+    assert.equal((await run('trigger.invoke', { id: components.trigger1 })).completed, 1);
+    await run('action.execute', { actions: [{ type: 'spawn.despawn', target: { ref: 'spawn', id: copy.id } }] });
+    assert.equal((await run('sound.inspect')).assets.length, 1 - index);
+  }
+  assert.equal(fetch.mock.callCount(), 1);
+});

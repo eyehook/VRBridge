@@ -1,3 +1,4 @@
+import { authoredHitContext } from '../client/hit-routing.js';
 import { limits as mapLimits, queryLimits, frameLimits } from '../client/navigation-format.js';
 import { validatePlane } from '../client/position.js';
 import { navigationReferences, protectReferences, validateBindings, validateNavigationAction } from './navigation-bindings.js';
@@ -5,17 +6,18 @@ import { createRouter } from '../client/navigation-route.js';
 import { verifyPayload } from './navigation-storage.js';
 import { navigationOperations } from '../client/navigation-schema.js';
 import { capture, checkLimit, digest, dimensions, refreshMaps, runBake, settingsOf } from './navigation.js';
-import { actionNodes, conditionKeys, leaves, validateFlow } from '../client/conditions.js';
+import { actionNodes, conditionRefs, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
 import { assemblyOperations, assemblyValidation, registerAssemblies, restoreAssemblies } from './assemblies.js';
 import { glbImportOperation, importGlb } from './glb-import.js';
+import { captureGroup, dependencies, instantiateCapture, readCapture } from './assembly-capture.js';
 import { planClone } from './scene-clone.js';
 import { defaults, bindMaterial, resolveMaterial } from './materials.js';
 import { descendants, deletionReport, relationships } from './relationships.js';
 import { queryScene } from './scene-query.js';
 import { validateRandomAction } from '../client/random-expression.js';
 import { defaultLocomotion } from '../client/api-schema.js';
-import { initialStateValue, isStateAction, stateActionKeys, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
+import { initialStateValue, isStateAction, stateActionRefs, stateId, ownerFields, maxStoreKeys, stateDefinitions, validateStateAction, validateStateThreshold } from '../client/scene-state.js';
 import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
@@ -29,7 +31,7 @@ import { animationOperations, convertParentPath, maxAnimationTracks, registerAni
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { inspectTransformOperation, geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
-import { createRegistry, invalid, OperationError } from '../client/operations.js';
+import { createRegistry, object as schemaObject, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
 import { openSceneStorage } from './scene-storage.js';
@@ -73,10 +75,25 @@ export async function openScene(limits, transport) {
   await check('texture', initial.floor?.textureId, 'floor', 'The default floor appearance will be used.', checkTexture);
   await check('texture', initial.sky?.textureId, 'sky', 'The default sky will be used.', checkTexture);
   const terrainAsset = await check('terrain', initial.terrain?.terrainId, 'active terrain', 'The flat floor will be used.', checkTerrainAsset);
-  return createSceneState(limits, {
+  const scene = createSceneState(limits, {
     initial, save, readMap, sounds: await loadSounds(), terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
   });
+  // Only resolve paths after the manifest and content IDs have passed schema validation.
+  const checked = new Set();
+  for (const template of initial.assemblies ?? []) {
+    if (!template.self) continue;
+    for (const { kind, id } of dependencies(template)) {
+      if (!['mesh', 'texture'].includes(kind) || checked.has(kind + id)) continue;
+      try {
+        await (kind === 'mesh' ? checkMesh : checkTexture)(id);
+      } catch (error) {
+        throw new Error(`Assembly ${template.name} requires ${kind} ${id}: ${error.message}`, { cause: error });
+      }
+      checked.add(kind + id);
+    }
+  }
+  return scene;
 }
 
 const surfaceDefaults = { walkable: false, collidable: false };
@@ -113,7 +130,7 @@ function normalizeLight(light) {
 function removeOrphanedBehaviors(behaviors, objects, tracks) {
   const { timer } = behaviors;
   const anchorExists = anchor => anchor.ref !== 'entity' || objects.has(anchor.id);
-  const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor)));
+  const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor) && (!definition.owner || anchorExists(definition.owner))));
   const trigger = new Map(behaviors.trigger);
   const pressable = new Map([...behaviors.pressable].filter(([, { definition }]) => objects.has(definition.target)));
   const motion = new Map([...behaviors.motion].filter(([, { definition }]) => objects.has(definition.target)));
@@ -130,7 +147,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     if (action.position && !anchorExists(action.position)) return false;
     if (action.position?.type === 'cast' && (!anchorExists(action.position.from) || !anchorExists(action.position.to))) return false;
     if (type === 'sound.play') return !action.anchor || anchorExists(action.anchor);
-    if (type === 'sound.stop') return true;
+    if (['sound.stop', 'assembly.spawn', 'spawn.despawn'].includes(type)) return true;
     if (isTimerAction(type)) return !targetsSavedTimer(action) || timer.has(target);
     if (type === 'player.attach') return objects.has(action.targetId) &&
       (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
@@ -139,6 +156,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     if (type.startsWith('motion.')) return motion.has(target);
     if (type.startsWith('animation.')) return tracks.has(target) && (!action.from || tracks.has(action.from)) &&
       (!action.targets || action.targets.every(id => objects.has(id)));
+    if (type.startsWith('volume.')) return volume.has(target);
     if (type === 'trigger.setEnabled') return trigger.has(target);
     return objects.has(target);
   }
@@ -150,7 +168,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     for (const [id, row] of trigger) {
       const { source, actions } = row.definition;
       const targets = ['collision', 'spatial'].includes(source.type) ? source.targets.filter(target => anchorExists(target.anchor)) : [];
-      const hasSource = source.cast ? anchorExists(source.cast.from) && anchorExists(source.cast.to) && volume.has(source.cast.volume)
+      const hasSource = source.cast ? anchorExists(source.cast.from) && anchorExists(source.cast.to) && (!source.cast.volume || volume.has(source.cast.volume))
         : source.type === 'lineOfSight' ? anchorExists(source.from) && anchorExists(source.to)
         : source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
         : source.type === 'pressable' ? pressable.has(source.pressable)
@@ -217,11 +235,18 @@ export function createSceneState(limits, {
   const definitions = sceneOperations(limits);
   const assemblies = assemblyOperations(definitions);
   let templates = restoreAssemblies(initial.assemblies ?? [], assemblies);
-  const operations = [...Object.values(assemblies), ...Object.values(definitions), terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
+  const cap = maximum => ({ type: 'integer', minimum: 1, maximum });
+  const caps = schemaObject({ live: cap(32), perFrame: cap(4), perAssembly: cap(31) }, ['live', 'perFrame', 'perAssembly']);
+  const getLimits = { name: 'spawn.getLimits', description: 'Read saved spawn budgets.', parameters: schemaObject({}), response: caps };
+  const setLimits = { ...getLimits, name: 'spawn.setLimits', description: 'Replace saved spawn budgets.', parameters: caps };
+  let { spawnLimits = { live: 32, perFrame: 4, perAssembly: 16 } } = initial;
+  if (invalid(spawnLimits, caps)) throw new OperationError('INVALID_PARAMETERS', 'Invalid saved spawn limits.');
+  const operations = [getLimits, setLimits, ...Object.values(assemblies), ...Object.values(definitions), terrainOperations.height, ...animationOperations, inspectTransformOperation, ...Object.values(particleControls), particleStatsOperation];
   const behaviorKinds = [...Object.keys(behaviorCollections), 'state'];
   const emptyBehaviors = () => Object.fromEntries(behaviorKinds.map(kind => [kind, new Map()]));
   let behaviors = Object.fromEntries(behaviorKinds.map(kind =>
-    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [row.id, row]))]));
+    [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [kind === 'state' ? stateId(row.id, row.owner) : row.id, row]))]));
+  validateStores(behaviors.state, objects);
   for (const kind of Object.keys(behaviorCollections)) {
     for (const [id, row] of behaviors[kind]) {
       try {
@@ -233,6 +258,58 @@ export function createSceneState(limits, {
     }
   }
   validateBindings(objects, tracks, behaviors, navigationMaps);
+  // Templates are replaced as a whole. Reuse their validated local data across
+  // edits, but always check references against the proposed scene before saving.
+  const captures = new WeakMap();
+  function captureData(template, routes) {
+    let entry = captures.get(template);
+    if (!entry || entry.routes !== routes) {
+      const local = readCapture(template, routes);
+      validateStores(local.behaviors.state, local.objects);
+      entry = { routes, local, refs: dependencies(template) };
+      captures.set(template, entry);
+    }
+    return entry;
+  }
+  function validateCaptures(library, entities, animations, definitions, assets, routes) {
+    for (const template of library.values()) {
+      if (!template.self) continue;
+      const { local, refs } = captureData(template, routes);
+      const combined = Object.fromEntries(behaviorKinds.map(kind =>
+        [kind, new Map([...definitions[kind], ...local.behaviors[kind]])]));
+      const targets = new Map([...entities, ...local.objects]);
+      const available = new Map([...animations, ...local.tracks]);
+      for (const { kind, id, owner } of refs) {
+        const catalog = { assembly: library, clip: assets, path: routes, sound: sounds, entity: entities, animation: animations }[kind] ?? definitions[kind];
+        if (kind === 'mesh' || kind === 'texture') continue;
+        if (!catalog?.has(kind === 'state' ? stateId(id, owner) : id)) {
+          throw new OperationError('INVALID_PARAMETERS', `Assembly ${template.name} requires ${kind} ${id}.`);
+        }
+      }
+      for (const kind of Object.keys(behaviorCollections)) {
+        for (const { id, definition } of local.behaviors[kind].values()) {
+          validateBehavior(kind, id, definition, available, combined, targets);
+        }
+      }
+    }
+  }
+  validateCaptures(templates, objects, tracks, behaviors, clipAssets, paths);
+  function spawnLibrary() {
+    const assemblies = [...templates.values()].map(template => {
+      if (template.self) {
+        const { local, refs } = captureData(template, paths);
+        return { ...template, refs, animations: [...local.tracks.values()] };
+      }
+      const nodes = template.nodes.map(({ key, parent, type, geometry, ...fields }) => prepare(fields, {
+        id: key, type, visible: true, position: [0, 0, 0], rotation: [0, 0, 0, 1],
+        ...(parent && { parent: { kind: 'group', id: parent, orientationInheritance: 'full' } }),
+        ...(type === 'group' ? { scale: 1, label: key } : { ...surfaceDefaults, scale: [1, 1, 1],
+          geometry: { ...geometryDefaults[type], ...geometry }, material: defaults }),
+      }));
+      return { id: template.id, revision: template.revision, nodes, animations: [], behaviors: {} };
+    });
+    return { assemblies, spawnLimits };
+  }
   const serializeBehaviors = (definitions = behaviors) => Object.fromEntries(
     behaviorKinds.map(kind => [kind, [...definitions[kind].values()]]));
   const particleSession = randomUUID();
@@ -540,7 +617,10 @@ export function createSceneState(limits, {
     const nextBehaviors = cleared ? emptyBehaviors()
       : hasDeletion && !options.behaviors ? removeOrphanedBehaviors(authoredBehaviors, nextObjects, nextTracks) : authoredBehaviors;
     if (!cleared && nextObjects.size < objects.size) {
-      protectReferences(behaviors, new Set([...objects.keys()].filter(id => !nextObjects.has(id))), 'entity');
+      const removed = new Set([...objects.keys()].filter(id => !nextObjects.has(id)));
+      protectReferences(behaviors, removed, 'entity');
+      const [link] = stateBlockers(behaviors, removed);
+      if (link) throw new OperationError('INVALID_PARAMETERS', 'Remove ' + link.kind + ' ' + link.id + ' before removing its state owner.');
     }
     validateBindings(nextObjects, nextTracks, nextBehaviors, options.navigationMaps ?? navigationMaps, { objects, behaviors });
     // Reparenting, scale edits and control bindings can invalidate existing seats.
@@ -554,6 +634,13 @@ export function createSceneState(limits, {
     const { floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain } = settings;
     const nextClipAssets = cleared ? new Map() : options.clipAssets ?? clipAssets;
     const nextTemplates = cleared ? new Map() : options.templates ?? templates;
+    const nextLimits = options.spawnLimits ?? spawnLimits;
+    for (const { definition } of nextBehaviors.trigger.values()) {
+      for (const action of leaves(definition.actions)) {
+        if (action.type === 'assembly.spawn') checkSpawn(action, nextTemplates);
+      }
+    }
+    validateCaptures(nextTemplates, nextObjects, nextTracks, nextBehaviors, nextClipAssets, nextPaths);
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
     const previousMaps = navigationMaps;
@@ -561,8 +648,8 @@ export function createSceneState(limits, {
       await refreshMaps(navigationMaps, { objects: nextObjects, animations: [...nextTracks.values()],
         behaviors: savedBehaviors, terrain: nextTerrain }));
     await save({ navigationMaps: maps, materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), clipAssets: [...nextClipAssets.values()], assemblies: [...nextTemplates.values()], paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
-    if (cleared) clearEpoch++;
+      animations: saveAnimations(nextTracks), clipAssets: [...nextClipAssets.values()], assemblies: [...nextTemplates.values()], spawnLimits: nextLimits, paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, locomotion: nextLocomotion }, signal);
+    if (cleared) change.clearEpoch = ++clearEpoch;
     if (!validationTracks && !cleared && maps !== previousMaps) {
       if (!change) change = mapChange();
       else if (change.type === 'scene.transaction') change.changes.push(mapChange());
@@ -570,7 +657,9 @@ export function createSceneState(limits, {
       else change = { type: 'scene.transaction', changes: [change, mapChange()] };
     }
     materials = nextMaterials;
+    const libraryChanged = templates !== nextTemplates || spawnLimits !== nextLimits;
     templates = nextTemplates;
+    spawnLimits = nextLimits;
     clipAssets = nextClipAssets;
     locomotion = nextLocomotion;
     terrain = nextTerrain;
@@ -589,6 +678,7 @@ export function createSceneState(limits, {
     collections = nextCollections;
     tracks = nextTracks;
     paths = nextPaths;
+    if (libraryChanged && !cleared) publish({ type: 'scene.assemblies', ...spawnLibrary() });
     if (behaviorsChanged && !cleared) {
       const update = { type: 'scene.behaviors', behaviors: savedBehaviors, ...(options.edited ? { edited: options.edited } : {}) };
       if (change?.type === 'scene.transaction') change.changes.push(update);
@@ -745,6 +835,11 @@ export function createSceneState(limits, {
           throw new OperationError('SOUND_IN_USE', 'Remove the sound reference from trigger ' + id + ' first.');
         }
       }
+      for (const template of templates.values()) {
+        if (dependencies(template).some(ref => ref.kind === 'sound' && ref.id === soundId)) {
+          throw new OperationError('SOUND_IN_USE', 'Sound is required by assembly ' + template.name);
+        }
+      }
       await deleteSound(soundId);
       sounds.delete(soundId);
       publishSounds();
@@ -757,45 +852,74 @@ export function createSceneState(limits, {
 
   function writeState(key, row, signal) {
     const state = new Map(behaviors.state);
-    if (row) state.set(key, row);
-    else state.delete(key);
+    if (row) {
+      state.set(key, row);
+      validateStores(state, objects);
+    } else state.delete(key);
     return commit(objects, nextId, null, signal, { behaviors: { ...behaviors, state } });
   }
 
-  mutate(stateOps.create, async ({ key, initial }, signal) => {
-    if (behaviors.state.has(key)) {
-      throw new OperationError('INVALID_PARAMETERS', `State key ${JSON.stringify(key)} is already declared.`);
+  function checkOwner(owner, entities = objects) {
+    if (owner && lookup(owner.id, entities).type !== 'group') {
+      throw new OperationError('INVALID_PARAMETERS', 'Owner must identify a saved group.');
     }
-    if (behaviors.state.size >= stateDefinitions.list.maxItems) {
-      throw new OperationError('OBJECT_LIMIT', 'Too many state definitions.');
+  }
+
+  function validateStores(rows, entities) {
+    const counts = new Map();
+    if (rows.size > stateDefinitions.list.maxItems) throw new OperationError('OBJECT_LIMIT', 'Too many state definitions.');
+    for (const { owner } of rows.values()) {
+      checkOwner(owner, entities);
+      const count = (counts.get(owner?.id) ?? 0) + 1;
+      if (count > maxStoreKeys) throw new OperationError('OBJECT_LIMIT', `A state store can have at most ${maxStoreKeys} keys.`);
+      counts.set(owner?.id, count);
     }
-    await writeState(key, { id: key, generation: randomUUID(), definition: { initial } }, signal);
-    return { key, initial };
-  });
-  mutate(stateOps.update, async ({ key, initial }, signal) => {
-    if (typeof initial !== typeof initialStateValue(behaviors.state, key)) {
-      throw new OperationError('INVALID_PARAMETERS', 'The initial value must keep the declared state type.');
+  }
+
+  function stateBlockers(definitions, removed) {
+    const links = [];
+    for (const { id, owner } of definitions.state.values()) {
+      if (owner && removed.has(owner.id)) links.push({ kind: 'state', id, owner, field: 'owner.id' });
     }
-    await writeState(key, { ...behaviors.state.get(key), definition: { initial } }, signal);
-    return { key, initial };
-  });
-  mutate(stateOps.delete, async ({ key }, signal) => {
-    initialStateValue(behaviors.state, key);
-    for (const { id, definition } of behaviors.trigger.values()) {
-      const { source, actions } = definition;
-      if ((source.type === 'stateThreshold' && source.key === key) ||
-          conditionKeys(definition.condition).includes(key) ||
-          actionNodes(actions).some(action => action.type === 'flow.if' ? conditionKeys(action.condition).includes(key)
-            : isStateAction(action.type) && stateActionKeys(action).includes(key))) {
-        throw new OperationError('INVALID_PARAMETERS', `State key ${JSON.stringify(key)} is referenced by trigger ${id}. Edit or delete the trigger first.`);
+    for (const { id, definition } of definitions.trigger.values()) {
+      if (leaves(definition.actions).some(a => a.type === 'state.resetAll' && removed.has(a.owner?.id))) {
+        links.push({ kind: 'trigger', id, field: 'state.resetAll.owner' });
       }
     }
-    await writeState(key, null, signal);
-    return { key };
+    return links;
+  }
+
+  mutate(stateOps.create, async (params, signal) => {
+    const { key, initial, owner } = params;
+    const id = stateId(key, owner);
+    if (behaviors.state.has(id)) throw new OperationError('INVALID_PARAMETERS', 'State key already declared in this store.');
+    await writeState(id, { id: key, ...ownerFields(owner), generation: randomUUID(), definition: { initial } }, signal);
+    return params;
   });
-  registry.registerDefinition(stateOps.get, ({ key }) => ({ key, initial: initialStateValue(behaviors.state, key) }));
-  registry.registerDefinition(stateOps.list, () => [...behaviors.state.values()].map(({ id, definition }) =>
-    ({ key: id, initial: definition.initial })));
+  mutate(stateOps.update, async (params, signal) => {
+    const { key, initial, owner } = params;
+    if (typeof initial !== typeof initialStateValue(behaviors.state, key, owner)) {
+      throw new OperationError('INVALID_PARAMETERS', 'The initial value must keep the declared state type.');
+    }
+    const id = stateId(key, owner);
+    await writeState(id, { ...behaviors.state.get(id), definition: { initial } }, signal);
+    return params;
+  });
+  mutate(stateOps.delete, async (params, signal) => {
+    const { key, owner } = params;
+    initialStateValue(behaviors.state, key, owner);
+    const [link] = relationships(current()).inspect('state', key, owner).inbound;
+    if (link) throw new OperationError('INVALID_PARAMETERS', 'State key is referenced by trigger ' + link.from.id + '. Edit or delete the trigger first.');
+    await writeState(stateId(key, owner), null, signal);
+    return params;
+  });
+  registry.registerDefinition(stateOps.get, ({ key, owner }) =>
+    ({ key, ...ownerFields(owner), initial: initialStateValue(behaviors.state, key, owner) }));
+  registry.registerDefinition(stateOps.list, ({ owner }) => {
+    checkOwner(owner);
+    return [...behaviors.state.values()].filter(row => row.owner?.id === owner?.id)
+      .map(({ id, definition }) => ({ key: id, ...ownerFields(owner), initial: definition.initial }));
+  });
 
   // Restoration and dry runs use the same resolved relationships as live edits.
   function checkSeat(action, entities, animations, definitions) {
@@ -839,10 +963,22 @@ export function createSceneState(limits, {
     if (owned) throw new OperationError('POSITION_OWNED', 'Remove the position driver on ' + id + ' first.');
   }
 
-  function validateActions(actions, id, availableTracks, definitions, entities) {
+  function checkSpawn(action, library = templates) {
+    if (!library.has(action.target)) throw new OperationError('ASSEMBLY_NOT_FOUND', 'Use an existing assembly ID.');
+    if (action.rotation) prepare(action, {});
+    if (action.scale > limits.maxScale) throw new OperationError('INVALID_PARAMETERS', 'Spawn scale exceeds maxScale.');
+  }
+
+  function validateActions(actions, id, availableTracks, definitions, entities, match) {
+    const context = authoredHitContext((key, owner) => initialStateValue(definitions.state, key, owner), match);
     for (const action of leaves(actions)) {
       validateRandomAction(action);
       validatePosition(action, entities, availableTracks, definitions);
+      if (action.type === 'spawn.despawn') continue;
+      if (action.type === 'assembly.spawn') {
+        checkSpawn(action);
+        continue;
+      }
       if (action.type === 'sound.stop') continue;
       if (action.type === 'sound.play') {
         if (!sounds.has(action.soundId)) throw new OperationError('SOUND_NOT_FOUND', 'Use a soundId from sound.list.');
@@ -856,8 +992,10 @@ export function createSceneState(limits, {
       if (usesMatchedTarget(action)) continue;
       if (action.type === 'player.attach') checkSeat(action, entities, availableTracks, definitions);
       else if (isPlayerAction(action.type)) validatePlayerAction(action, paths);
-      else if (isStateAction(action.type)) validateStateAction(action, definitions.state);
-      else if (isTimerAction(action.type)) {
+      else if (isStateAction(action.type)) {
+        if (action.owner?.ref !== 'hitOwner') checkOwner(action.owner, entities);
+        validateStateAction(action, context);
+      } else if (isTimerAction(action.type)) {
         if (targetsSavedTimer(action) && !definitions.timer.has(action.target)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown saved timer.');
         }
@@ -878,6 +1016,9 @@ export function createSceneState(limits, {
         const config = emitter(action.target, entities);
         if (action.type === 'particles.burst') checkBurst(config, action.count);
       }
+      else if (action.type.startsWith('volume.')) {
+        if (!definitions.volume.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action volume.');
+      }
       else if (action.type === 'trigger.setEnabled') {
         if (action.target !== id && !definitions.trigger.has(action.target)) {
           throw new OperationError('OBJECT_NOT_FOUND', 'Unknown trigger ID.');
@@ -887,7 +1028,10 @@ export function createSceneState(limits, {
   }
 
   function validateBehavior(kind, id, definition, availableTracks = tracks, definitions = behaviors, entities = objects) {
-    if (kind === 'volume' && definition.anchor.ref === 'entity') lookup(definition.anchor.id, entities);
+    if (kind === 'volume') {
+      if (definition.anchor.ref === 'entity') lookup(definition.anchor.id, entities);
+      checkOwner(definition.owner, entities);
+    }
     if (kind === 'motion') {
       lookup(definition.target, entities);
       for (const row of definitions.motion.values()) {
@@ -951,16 +1095,20 @@ export function createSceneState(limits, {
       validatePlane(source.intersection);
       if (source.cast && source.intersection) throw new OperationError('INVALID_PARAMETERS', 'Choose one controller filter.');
       if (source.cast) {
-        const { from, to, volume, set } = source.cast;
+        const { from, to, volume, set, match } = source.cast;
         for (const point of [from, to]) validatePoint(point, entities);
-        const member = definitions.volume.get(volume);
-        if (!member) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown cast filter volume.');
-        if (!member.definition.querySets?.includes(set)) {
-          throw new OperationError('INVALID_PARAMETERS', 'The cast filter volume must belong to its query set.');
+        if (volume) {
+          const member = definitions.volume.get(volume);
+          if (!member) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown cast filter volume.');
+          if (!member.definition.querySets?.includes(set)) {
+            throw new OperationError('INVALID_PARAMETERS', 'The cast filter volume must belong to its query set.');
+          }
+        } else if (!Object.keys(match.ownerState ?? {}).length && !Object.keys(match.properties ?? {}).length) {
+          throw new OperationError('INVALID_PARAMETERS', 'Supply at least one typed cast match criterion.');
         }
       }
       validateStateThreshold(source, definitions.state);
-      validateFlow(actions, definition.condition, triggerAction, key => initialStateValue(definitions.state, key), source);
+      validateFlow(actions, definition.condition, triggerAction, (key, owner) => initialStateValue(definitions.state, key, owner), source);
       const issue = matchedTargetIssue({ source, actions: leaves(actions) });
       if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
       if (source.type === 'spatial' || source.type === 'collision') {
@@ -984,7 +1132,7 @@ export function createSceneState(limits, {
       if (source.type === 'animation' && !availableTracks.has(source.animation)) {
         throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown source animation.');
       }
-      validateActions(actions, id, availableTracks, definitions, entities);
+      validateActions(actions, id, availableTracks, definitions, entities, source.cast?.match);
     }
     return definition;
   }
@@ -1004,7 +1152,7 @@ export function createSceneState(limits, {
         } else protectReferences(behaviors, new Set([id]), 'navigation');
       }
       if (definition && kind === 'trigger') {
-        validateFlow(definition.actions, definition.condition, triggerAction, key => initialStateValue(behaviors.state, key), definition.source);
+        validateFlow(definition.actions, definition.condition, triggerAction, (key, owner) => initialStateValue(behaviors.state, key, owner), definition.source);
         definition = { ...definition, actions: definition.actions.map(resolveSeat) };
       }
       if (definition) definition = validateBehavior(kind, id, definition);
@@ -1043,17 +1191,24 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
+      if (!queryViewer && definition.name.startsWith('spawn.')) throw new OperationError('DISCONNECTED', 'Connect a viewer to inspect live copies.');
       if (!queryViewer && definition === behaviorLiveOperations.inspectNavigation) {
         throw new OperationError('DISCONNECTED', 'Connect a viewer to inspect group navigation.');
       }
       if (definition === behaviorLiveOperations.cast || definition === behaviorLiveOperations.spatialQuery) {
         for (const point of [params.from, params.to, params.position]) validatePoint(point, objects);
       }
+      if (params.owner) checkOwner(params.owner);
       if (definition === behaviorLiveOperations.execute) {
         const { actions } = params;
-        validateFlow(actions, undefined, actionSchema, key => initialStateValue(behaviors.state, key));
+        validateFlow(actions, undefined, actionSchema, (key, owner) => initialStateValue(behaviors.state, key, owner));
         const resolved = actions.map(resolveSeat);
         for (const action of leaves(resolved)) {
+          if (action.type === 'assembly.spawn') checkSpawn(action);
+          if (isStateAction(action.type)) {
+            checkOwner(action.owner);
+            for (const ref of stateActionRefs(action)) checkOwner(ref.owner);
+          }
           validatePosition(action, objects, tracks, behaviors);
           if (action.type === 'entity.setPosition' && navigationMaps.some(row =>
             row.summary.fresh && row.inputs.entities.includes(action.target))) {
@@ -1458,8 +1613,14 @@ export function createSceneState(limits, {
   registry.registerDefinition(definitions.get, ({ id }) => reference(id));
   registry.registerDefinition(definitions.list, params => queryScene(current(), params, revision, reference,
     object => world(object, { now: 0 }, false)));
-  registry.registerDefinition(definitions.dependencies, ({ kind = 'entity', id }) =>
-    relationships(current()).inspect(kind, kind === 'entity' ? reference(id).id : id));
+  registry.registerDefinition(definitions.dependencies, ({ kind = 'entity', id, owner }) => {
+    if (owner && kind !== 'state') throw new OperationError('INVALID_PARAMETERS', 'Only state dependencies accept owner.');
+    return relationships(current()).inspect(kind, kind === 'entity' ? reference(id).id : id, owner);
+  });
+  function summaryRefs(refs, prefix) {
+    const keys = [...new Set(refs.map(ref => ref.key))];
+    return { [prefix + 'Keys']: keys, ...(refs.some(ref => ref.owner) ? { [prefix + 'Refs']: refs } : {}) };
+  }
   registry.registerDefinition(definitions.summary, () => {
     const childCounts = new Map();
     for (const object of objects.values()) {
@@ -1484,27 +1645,30 @@ export function createSceneState(limits, {
       ...(behaviors.navigation.size && { navigation: links('navigation', ({ groupId, mapId, destination }) =>
         ({ groupId, mapId, destination })) }),
       motions: links('motion', ({ target }) => ({ target })),
-      volumes: links('volume', ({ anchor, querySets }) => ({ anchor, ...(querySets?.length ? { querySets } : {}) })),
+      volumes: links('volume', ({ anchor, owner, enabled, properties, querySets }) => ({ anchor, ...ownerFields(owner),
+        ...(enabled !== undefined && { enabled }), ...(properties && { propertyKeys: Object.keys(properties) }), ...(querySets?.length ? { querySets } : {}) })),
       pressables: links('pressable', ({ target }) => ({ target })),
       triggers: links('trigger', ({ source: { targets, ...source }, actions, condition }) => ({
-        ...(condition && { conditionKeys: [...new Set(conditionKeys(condition))] }),
+        ...(condition && summaryRefs(conditionRefs(condition), 'condition')),
         source: { ...source, ...(targets ? { targetCount: targets.length } : {}) },
         actions: actions.map(action => {
           const { type, target, scope } = action;
           if (type === 'flow.if') {
             const nodes = actionNodes([action]);
+            const resetOwners = nodes.filter(a => a.type === 'state.resetAll' && a.owner).map(a => a.owner);
             return { type, conditionalCount: nodes.filter(a => a.type === 'flow.if').length,
-              stateKeys: [...new Set(nodes.flatMap(a => a.condition ? conditionKeys(a.condition) : isStateAction(a.type) ? stateActionKeys(a) : []))] };
+              ...summaryRefs(nodes.flatMap(a => a.condition ? conditionRefs(a.condition) : isStateAction(a.type) ? stateActionRefs(a) : []), 'state'),
+              ...(resetOwners.length && { resetOwners }) };
           }
           const point = action.destination ?? action.position;
           return { type, ...(point?.ref === 'entity' ? { positionTarget: point.id } : {}),
             ...(action.soundId ? { soundId: action.soundId } : {}),
             ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
             ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
-            ...(isStateAction(type) ? { stateKeys: [...new Set(stateActionKeys(action))] } : {}) };
+            ...(isStateAction(type) ? { ...ownerFields(action.owner), ...summaryRefs(stateActionRefs(action), 'state') } : {}) };
         }),
       })),
-      state: [...behaviors.state.values()].map(({ id, definition }) => ({ key: id, type: typeof definition.initial })),
+      state: [...behaviors.state.values()].map(({ id, definition, owner }) => ({ key: id, ...ownerFields(owner), type: typeof definition.initial })),
       timers: links('timer', ({ autoStart = false, interval }) => ({ autoStart, repeating: interval !== undefined })),
       controls: links('control', ({ inputs, tracks, playerPosition }) => ({
         pressables: inputs.filter(i => i.pressable).map(i => i.pressable),
@@ -1533,7 +1697,7 @@ export function createSceneState(limits, {
     const retained = removeOrphanedBehaviors(behaviors, next, nextTracks);
     if (preview) {
       const report = deletionReport(deleted, behaviors, retained, tracks, nextTracks);
-      const blockedBy = navigationReferences(behaviors, new Set(deleted));
+      const blockedBy = [...navigationReferences(behaviors, new Set(deleted)), ...stateBlockers(behaviors, new Set(deleted))];
       if (blockedBy.length) report.blockedBy = blockedBy;
       return { id, revision, report };
     }
@@ -1641,6 +1805,10 @@ export function createSceneState(limits, {
     const frame = params.offset?.some(value => value !== 0)
       ? frameFor(root.parent, await evaluation([root.parent], signal)) : new Matrix4();
     const plan = planClone(current(), root, params, frame, limits);
+    return commitClone(plan, signal);
+  });
+
+  async function commitClone(plan, signal) {
     checkHierarchy(plan.objects);
     for (const kind of Object.keys(behaviorCollections)) {
       for (const { id, definition } of plan.behaviors[kind].values()) {
@@ -1667,10 +1835,26 @@ export function createSceneState(limits, {
       tracks: plan.tracks, behaviors: plan.behaviors,
     });
     return plan.result;
-  });
+  }
 
+  registry.registerDefinition(getLimits, () => spawnLimits);
+  mutate(setLimits, async (params, signal) => {
+    await commit(objects, nextId, null, signal, { spawnLimits: params });
+    return params;
+  });
   registerAssemblies({ operations: assemblies, registry, mutate, getTemplates: () => templates, transaction,
     commit: (next, signal) => commit(objects, nextId, null, signal, { templates: next }),
+    async capture(group, options) {
+      const template = captureGroup(current(), reference(group), options, limits);
+      for (const node of template.nodes) if (node.material) await validateAssets(node);
+      return template;
+    },
+    async instantiate(template, label, transform, signal) {
+      for (const node of template.nodes) if (node.material) await validateAssets(node);
+      const plan = instantiateCapture(current(), template, label, prepare(transform, {}), limits);
+      const { id, ids } = await commitClone(plan, signal);
+      return { id, ids, nodes: Object.fromEntries(template.nodes.map(node => [node.id, ids[node.id]])) };
+    },
     async validate(template, signal) {
       const { nodes, clips } = assemblyValidation(template);
       const scratch = createSceneState(limits, {
@@ -1699,7 +1883,7 @@ export function createSceneState(limits, {
   }
 
   function current() {
-    return { navigationMaps, objects, nextId, collections, templates, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
+    return { navigationMaps, objects, nextId, collections, templates, spawnLimits, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion };
   }
 
   async function transaction(operations, signal, apply, assets) {
@@ -1733,9 +1917,9 @@ export function createSceneState(limits, {
       saved.navigationMaps = cleared ? [] : validationTracks ? navigationMaps : await refreshMaps(navigationMaps, saved);
       if (assets) await assets.save(() => save(saved, signal));
       else await save(saved, signal);
-      if (cleared) clearEpoch++;
+      if (cleared) changes.find(item => item.type === 'scene.clear').clearEpoch = ++clearEpoch;
       else if (previousMaps !== saved.navigationMaps) changes.push(mapChange());
-      ({ objects, nextId, collections, templates, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
+      ({ objects, nextId, collections, templates, spawnLimits, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, sky, terrain, terrainAsset, locomotion } = next);
       terrainSampler = undefined;
       for (const id of particlePlayback.keys()) if (!objects.has(id)) particlePlayback.delete(id);
       publish({ type: 'scene.transaction', revision, changes }, binary);
@@ -1785,10 +1969,10 @@ export function createSceneState(limits, {
       for (const [id, collection] of collections) {
         if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
       }
-      yield [{ type: 'scene.snapshot', ...(navigationMaps.length ? mapSnapshot() : {}), objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
+      yield [{ type: 'scene.snapshot', ...spawnLibrary(), ...(navigationMaps.length ? mapSnapshot() : {}), objects: [...objects.values()], floor, floorVisible, sky, terrain, terrainAsset, locomotion,
         ...(sounds.size ? { sounds: [...sounds.keys()] } : {}),
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
-        particleSession, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
+        particleSession, clearEpoch, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size || paths.size ? animationPayload([...tracks.values()],
           new Map([...paths].map(([id, asset]) => [id, asset.path]))) : {}) }];
       for (const [id, { rows }] of collections) {

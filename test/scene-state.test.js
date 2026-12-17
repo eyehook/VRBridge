@@ -303,3 +303,43 @@ test('timer deltas measure actual expirations, include missed intervals once and
   assert.equal((await call('trigger.invoke', { id: 't' })).error.code, 'INVALID_PARAMETERS');
   assert.equal((await call('action.execute', { actions: [action('set', 'bonus', dt)] })).error.code, 'INVALID_PARAMETERS');
 });
+
+test('group stores isolate arithmetic, guards, thresholds, resets and reconnect generations', async () => {
+  const { runtime, run, execute, tick, read } = viewer();
+  const a = { ref: 'entity', id: 'group-1' }, b = { ...a, id: 'group-2' };
+  const hp = owner => ({ key: 'hp', owner });
+  const value = async owner => (await run('state.inspect', hp(owner))).value;
+  const state = [a, b, null].map((owner, i) => ({ id: 'hp', ...(owner && { owner }),
+    generation: String(i), definition: { initial: owner ? 5 : 1 } }));
+  const condition = { op: 'eq', left: { state: 'hp', owner: b }, right: literal(5) };
+  const trigger = [{ id: 'down', definition: { condition,
+    source: { type: 'stateThreshold', ...hp(a), threshold: 0, direction: 'falling' },
+    actions: [{ type: 'flow.if', condition, then: [action('add', 'hp', literal(1))] }] } }];
+  runtime.sync({ state, trigger }, true);
+  await execute({ type: 'state.subtract', ...hp(a), operand: { state: 'hp', owner: b } });
+  tick(1);
+  assert.equal(await read('hp'), 2);
+  assert.deepEqual((await run('trigger.inspect', { id: 'down' })).last.match.owner, a);
+  await execute({ type: 'state.clamp', ...hp(a), min: ref('hp'), max: { state: 'hp', owner: b } });
+  assert.equal(await value(a), 2);
+  await execute({ type: 'state.resetAll', owner: b });
+  assert.equal(await value(a), 2);
+  assert.equal(await value(b), 5);
+  state[0] = { ...state[0], definition: { initial: 8 } };
+  runtime.sync(structuredClone({ state, trigger }));
+  assert.equal(await value(a), 2);
+  await execute({ type: 'state.resetAll', owner: a });
+  assert.equal(await value(a), 8);
+  assert.equal(await read('hp'), 2);
+  await execute({ type: 'state.resetAll' });
+  assert.equal(await value(a), 8);
+  await execute({ type: 'state.subtract', ...hp(b), operand: literal(2) });
+  state[0] = { ...state[0], generation: 'new', definition: { initial: 0 } };
+  runtime.sync({ state, trigger });
+  tick(2);
+  assert.equal(await value(a), 0);
+  assert.equal(await value(b), 3);
+  assert.deepEqual((await run('state.inspectAll', { owner: b })).entries, [{ ...hp(b), value: 3 }]);
+  runtime.sync({ state, trigger }, true);
+  assert.equal(await value(b), 5);
+});

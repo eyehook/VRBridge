@@ -1,0 +1,18 @@
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      {"operation":"spawn.setLimits","params":{"live":32,"perAssembly":8,"perFrame":4}},
+      {"operation":"group.create","as":"model","params":{"label":"Wave prototype","position":[0,-10,0]}},
+      {"operation":"scene.create","params":{"type":"box","parent":{"kind":"group","id":{"$ref":"model"}},"position":[0,0,0],"material":{"color":"#3798bf"}}},
+      {"operation":"timer.create","as":"expiry","params":{"delay":3,"autoStart":true}},
+      {"operation":"trigger.create","as":"cleanup","params":{"source":{"type":"timer","timer":{"$ref":"expiry"}},"actions":[{"type":"spawn.despawn","target":{"ref":"self"}}]}},
+      {"operation":"assembly.capture","as":"box","params":{"group":{"$ref":"model"},"name":"Short lived box","timers":[{"$ref":"expiry"}]}},
+      {"operation":"trigger.delete","params":{"id":{"$ref":"cleanup"}}},
+      {"operation":"timer.delete","params":{"id":{"$ref":"expiry"}}},
+      {"operation":"scene.delete","params":{"id":{"$ref":"model"},"cascade":true}},
+      {"operation":"timer.create","as":"wave","params":{"delay":0,"interval":4,"autoStart":true}},
+      {"operation":"trigger.create","params":{"source":{"type":"timer","timer":{"$ref":"wave"}},"actions":[{"type":"assembly.spawn","target":{"$ref":"box"},"position":[-1,1,-4]},{"type":"assembly.spawn","target":{"$ref":"box"},"position":[1,1,-4],"rotation":[0,0,0,1],"scale":0.5}]}}
+    ]
+  }
+}

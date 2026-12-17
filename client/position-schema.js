@@ -1,3 +1,4 @@
+import { scalarMap } from './scene-state.js';
 import { object } from './operations.js';
 import { parentReferences } from './parenting.js';
 
@@ -33,6 +34,11 @@ const rayPlane = object({ ...plane,
 const base = [...relativePosition(worldPosition).oneOf, rayPlane];
 const endpoint = { oneOf: [worldPosition, ...base] };
 export const segment = { set: id, from: endpoint, to: endpoint };
-export const castFilter = object({ ...segment, volume: id }, ['from', 'to', 'set', 'volume']);
+const scalarType = { enum: ['number', 'boolean', 'string'] };
+const match = object({ ownerState: scalarMap(scalarType), properties: scalarMap(scalarType) });
+export const castFilter = { oneOf: [
+  object({ ...segment, volume: id }, ['from', 'to', 'set', 'volume']),
+  object({ ...segment, match }, ['from', 'to', 'set', 'match']),
+] };
 const cast = object({ type: { enum: ['cast'] }, ...segment }, ['type', 'set', 'from', 'to']);
 export const positionExpression = (literal = worldPosition) => ({ oneOf: [literal, ...base, cast] });

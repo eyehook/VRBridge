@@ -29,12 +29,12 @@ export const applyBatchOperation = {
 };
 
 const idCreators = new Set([
-  'scene.clone', 'assembly.create', 'assembly.instantiate', 'clip.create', 'clip.bind', 'material.create', 'scene.create', 'group.create', 'instances.create',
+  'scene.clone', 'assembly.create', 'assembly.capture', 'assembly.instantiate', 'clip.create', 'clip.bind', 'material.create', 'scene.create', 'group.create', 'instances.create',
   'path.create', 'animation.create', 'animation.clip', 'volume.create', 'trigger.create', 'pressable.create', 'control.create',
   'motion.create', 'timer.create', 'navigation.create',
 ]);
 const authoringOperations = new Set([
-  ...idCreators, 'clip.delete', 'assembly.delete', 'navigation.replace', 'navigation.delete',
+  ...idCreators, 'spawn.setLimits', 'clip.delete', 'assembly.delete', 'assembly.replace', 'navigation.replace', 'navigation.delete',
   'material.update', 'material.delete', 'scene.update', 'scene.delete', 'scene.clear', 'scene.setLocomotion',
   'environment.update', 'environment.reset',
   'group.ungroup', 'parent.set',

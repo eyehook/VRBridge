@@ -2,13 +2,14 @@ import { navigationBinding, navigationInspect, navigationEvent, navigationMatch 
 import { conditionSchema, flowSchema } from './conditions.js';
 import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
-import { stateActions, stateKey, stateLiveOperations } from './scene-state.js';
+import { stateActions, stateOwner, stateKey, stateLiveOperations, actionOwner, scalarMap, stateValue } from './scene-state.js';
 import { object } from './operations.js';
 import { pathMotion, thumbstickAxis, stickDirections, tuple, worldPath, worldPosition } from './api-schema.js';
 import { anchor, segment, castFilter, intersection, positionExpression } from './position-schema.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
 const boolean = { type: 'boolean' };
+const spawnScale = { type: 'number', exclusiveMinimum: 0, maximum: 1000, description: 'Positive uniform group scale up to api.capacity maxScale.' };
 const positive = { type: 'number', minimum: 0.001, maximum: 1000 };
 const time = { type: 'number', minimum: 0 };
 const tagged = (key, value, fields = {}, optional = []) =>
@@ -57,8 +58,8 @@ const source = choices(
   tagged('type', 'timer', { timer: id, scope: timerScope }, ['scope']),
   tagged('type', 'animation', { animation: id, event: { enum: ['complete'] } }),
   tagged('type', 'stateThreshold', {
-    key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling', 'either'] },
-  }),
+    owner: stateOwner, key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling', 'either'] },
+  }, ['owner']),
   { ...tagged('type', 'update'), description: 'Once per viewer frame after timers and navigation events and before thresholds. deltaTime is capped at 0.1 seconds.' },
   tagged('type', 'manual'),
 );
@@ -85,6 +86,8 @@ function positionActions(event) {
   const point = field(position);
   const teleport = field(positionExpression({ ...worldPosition, items: randomNumber(worldPosition.items) }));
   return [
+    tagged('type', 'assembly.spawn', { target: id, position: point, rotation: tuple(4), scale: spawnScale }, ['rotation', 'scale']),
+    tagged('type', 'spawn.despawn', { target: event ? tagged('ref', 'self') : tagged('ref', 'spawn', { id }) }),
     tagged('type', 'particles.burst', { target: id, count: burstCount, position: point }),
     tagged('type', 'entity.setPosition', { target: id, position: point }),
     tagged('type', 'entity.setSegment', {
@@ -118,6 +121,7 @@ const commonActions = [
     description: 'Move the player rig through an inline world path once using the given motion profile.' },
   { ...tagged('type', 'player.stop'),
     description: 'End an active ride at the current position.' },
+  ...['volume.enable', 'volume.disable'].map(type => tagged('type', type, { target: id })),
   ...['animation.play', 'animation.pause', 'animation.resume', 'particles.play', 'particles.pause',
     'particles.resume', 'particles.reset'].map(type => tagged('type', type, { target: id })),
   tagged('type', 'animation.setLayer', {
@@ -136,9 +140,12 @@ const commonActions = [
 ];
 export const actionSchema = choices(...commonActions, ...positionActions(false));
 
+const volumeFields = { anchor, owner: stateOwner, debug: boolean,
+  enabled: { ...boolean, description: 'Authored initial detection state. Defaults to true.' },
+  properties: scalarMap(stateValue) };
 const volume = choices(
-  object({ anchor, shape: queryShape, debug: boolean, querySets: list(id, 32) }, ['anchor', 'shape']),
-  object({ anchor, shape: cone, debug: boolean }, ['anchor', 'shape']),
+  object({ ...volumeFields, shape: queryShape, querySets: list(id, 32) }, ['anchor', 'shape']),
+  object({ ...volumeFields, shape: cone }, ['anchor', 'shape']),
 );
 const description = (schema, text) => ({ ...schema, description: text });
 const enabled = description(boolean, 'Defaults to true.');
@@ -174,7 +181,7 @@ export const triggerAction = choices(...commonActions, ...positionActions(true),
     angleDegrees: contactMap({ type: 'number', minimum: -360, maximum: 360 }),
   }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: contactMap(factor) }),
-  ...['state.set', 'state.add'].map(type => tagged('type', type, { key: stateKey, operand: mappedNumber })),
+  ...['state.set', 'state.add'].map(type => tagged('type', type, { owner: actionOwner, key: stateKey, operand: mappedNumber }, ['owner'])),
   ...['motion.reflect', 'motion.slide'].map(type => tagged('type', type, { target: id })),
   tagged('type', 'motion.setVelocity', { target: id, velocity: tagged('ref', 'relativeVelocity') }),
   tagged('type', 'entity.setVisible', {
@@ -246,6 +253,7 @@ const randomSamples = { type: 'array', items: object({
 const branches = list(object({ path: id, result: boolean, selected: { enum: ['then', 'else', 'none'] } },
   ['path', 'result', 'selected']), 32);
 const batchResult = object({
+  spawns: list(object({ id, index: { type: 'integer', minimum: 0 }, path: id }, ['id', 'index']), 32),
   branches,
   bursts: list(object({ ...burstResult.properties, path: id, index: { type: 'integer', minimum: 0 }, target: id },
     [...burstResult.required, 'index', 'target']), 32),
@@ -256,7 +264,7 @@ const batchResult = object({
 }, ['completed', 'actionMs', 'remaining']);
 const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
 const count = { type: 'integer', minimum: 0 };
-const castHit = object({ id, anchor, position: tuple(3), distance: time }, ['id', 'anchor', 'position', 'distance']);
+const castHit = object({ id, anchor, owner: stateOwner, properties: scalarMap(stateValue), position: tuple(3), distance: time }, ['id', 'anchor', 'position', 'distance']);
 const castResult = object({
   source: { enum: ['runtime'] }, members: count, tested: count, boundsUpdated: count, unavailable: queryResultRows,
   hit: choices({ type: 'null' }, castHit),
@@ -267,7 +275,7 @@ const match = choices(
   object({ position: worldPosition }, ['position']),
   collisionMatch,
   object({ index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['enter', 'exit'] } }, ['index', 'anchor', 'event']),
-  object({ key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling'] }, previous: { type: 'number' }, value: { type: 'number' } },
+  object({ owner: stateOwner, key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling'] }, previous: { type: 'number' }, value: { type: 'number' } },
     ['key', 'threshold', 'direction', 'previous', 'value']),
 );
 const fired = object({ ...batchResult.properties, deltaTime: time, fired: { enum: [true] }, match }, ['fired', ...batchResult.required]);
@@ -278,9 +286,35 @@ const triggerStatus = object({
   lastCondition: choices({ type: 'null' }, object({ result: boolean, actionMs: time }, ['result', 'actionMs'])),
   id, enabled: boolean, consumed: boolean, overlap: choices(boolean, { type: 'null' }),
   lastIntersection: choices(object({ position: worldPosition }, ['position']), object({ code: id }, ['code'])),
-  lastCast: choices(castResult, { type: 'null' }), last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
+  lastCast: choices(castResult, { type: 'null' }),
+  lastCastRejection: { enum: [null, 'trackingUnavailable', 'noHit', 'volumeMismatch', 'ownerMissing', 'ownerStateMismatch', 'propertyMismatch'] }, last: choices(fired, { type: 'null' }), cooldownRemaining: time, random: randomSamples,
 }, ['id', 'enabled', 'consumed', 'overlap', 'last', 'cooldownRemaining']);
+const spawnSummary = { id, assemblyId: id, revision: count, lifecycle: { enum: ['live'] },
+  position: tuple(3), rotation: tuple(4), scale: spawnScale };
+const summaryKeys = Object.keys(spawnSummary);
+const metrics = { hits: count, crossings: count, discarded: count, errors: count };
+const historyEntry = object({
+  kind: { enum: ['hits', 'crossings', 'discarded', 'errors', 'failed', 'retired'] },
+  id, trigger: id, assemblyId: id, revision: count, reason: id, dependency: { type: 'string' },
+  code: id, message: { type: 'string' }, volume: id, position: tuple(3), key: stateKey,
+  direction: id, value: { type: 'number' },
+}, ['kind']);
+const registrations = { nodes: count, animations: count, volumes: count, triggers: count, timers: count };
+const stats = { source: { enum: ['runtime'] }, active: count, peak: count, created: count, retired: count,
+  failed: count, ...metrics, createMs: list(time, 64), retireMs: list(time, 64),
+  history: list(historyEntry, 64), registrations: object(registrations, Object.keys(registrations)) };
 export const behaviorLiveOperations = {
+  spawnStats: operation('spawn.stats', 'Read viewer lifecycle totals, registration counts and up to 64 recent events.',
+    object({}), object(stats, Object.keys(stats))),
+  spawnList: operation('spawn.list', 'List live copies in creation order. Pass next as after.',
+    object({ assemblyId: id, after: id, limit: { type: 'integer', minimum: 1, maximum: 32 } }),
+    object({ items: list(object(spawnSummary, summaryKeys), 32), next: id }, ['items'])),
+  spawnInspect: operation('spawn.inspect', 'Read live placement and owned fields, optionally including component IDs.',
+    object({ id, components: boolean }, ['id']), object({ ...spawnSummary, metrics: object({ ...metrics, lastError: batchResult.properties.error }, Object.keys(metrics)), components: { type: 'object' },
+      state: list(object({ owner: id, key: stateKey, value: stateValue }, ['owner', 'key', 'value']), 1024) }, [...summaryKeys, 'state', 'metrics'])),
+  inspectVolume: operation('volume.inspect', 'Inspect live detection state and its authored startup value.', byId,
+    object({ id, source: { enum: ['runtime'] }, enabled: boolean, authoredEnabled: boolean },
+      ['id', 'source', 'enabled', 'authoredEnabled'])),
   inspectAnimation: operation('animation.inspectClip', 'Inspect viewer playback, route segment and current joint layer weights.',
     object({ id }, ['id']), object({
       source: { enum: ['runtime'] }, id, sampledAt: time, time, status: { enum: ['playing', 'paused', 'completed'] },
@@ -317,10 +351,10 @@ export const behaviorLiveOperations = {
         slopeDegrees: choices({ type: 'number', minimum: 0, maximum: 90 }, { type: 'null' }),
         candidates: count, lastBlocked: choices({ enum: ['edge', 'steep', 'step', 'wall', 'ceiling'] }, { type: 'null' }),
       }, ['source', 'available', 'support', 'footY', 'displayY', 'slopeDegrees', 'candidates', 'lastBlocked']))),
-  cast: operation('spatial.cast', 'Cast a closed world segment against query volumes. Exclude volume IDs. Equal distances use saved order.',
+  cast: operation('spatial.cast', 'Cast a closed world segment against query volumes. Exclude volume IDs. Equal distances use saved order followed by spawn and local order.',
     object({ ...segment, exclude: exclusions }, ['set', 'from', 'to']),
     castResult),
-  spatialQuery: operation('spatial.query', 'Find saved query volumes overlapping a world-space box or sphere in the viewer.',
+  spatialQuery: operation('spatial.query', 'Find live query volumes overlapping a world-space box or sphere in the viewer.',
     object({ set: id, position, shape: queryShape }, ['set', 'position', 'shape']),
     object({
       source: { enum: ['runtime'] }, matches: queryResultRows, unavailable: queryResultRows,

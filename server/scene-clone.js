@@ -1,3 +1,4 @@
+import { stateDefinitions, stateId } from '../client/scene-state.js';
 import { randomUUID } from 'node:crypto';
 import { Vector3, Matrix3 } from 'three';
 import { OperationError } from '../client/operations.js';
@@ -13,29 +14,38 @@ function capacity(used, limit, kind) {
   if (used > limit) throw new OperationError('OBJECT_LIMIT', `Clone exceeds the ${kind} limit of ${limit}.`);
 }
 
-function copyBehaviors(original, ids, externalReferences) {
+function copyBehaviors(original, ids, externalReferences, source, allocate) {
   const selected = [];
   // Select owners before remapping so forward trigger links and cycles survive.
-  for (const kind of ['volume', 'motion', 'pressable', 'control', 'navigation', 'trigger']) {
-    for (const { id, definition } of original[kind].values()) {
-      let owned = false;
-      visitBehavior(kind, definition, (type, obj, key, field) => {
+  for (const kind of ['volume', 'motion', 'pressable', 'control', 'navigation', 'timer', 'trigger']) {
+    for (const { id, definition } of (source ?? original)[kind].values()) {
+      let owned = Boolean(source);
+      if (!source) visitBehavior(kind, definition, (type, obj, key, field) => {
         if (kind === 'navigation' && field !== 'groupId') return;
         if (type === 'state' || type === 'trigger') return;
         if (ids.has(obj[key]) && (kind !== 'trigger' || field.startsWith('source.') ||
             definition.source.type === 'manual')) owned = true;
       });
       if (!owned) continue;
-      ids.set(id, kind + '-' + randomUUID());
+      ids.set(id, allocate(kind));
       selected.push({ id, kind, definition });
     }
   }
   const result = { ...original };
+  for (const row of (source ?? original).state.values()) {
+    if (!row.owner || !ids.has(row.owner.id)) continue;
+    if (result.state === original.state) result.state = new Map(original.state);
+    const owner = { ref: 'entity', id: ids.get(row.owner.id) };
+    result.state.set(stateId(row.id, owner), { ...row, owner, generation: randomUUID() });
+  }
+  capacity(result.state.size, stateDefinitions.list.maxItems, 'state');
   const external = new Set();
   for (const { id, kind, definition } of selected) {
     const copy = structuredClone(definition);
     visitBehavior(kind, copy, (type, obj, key, field) => {
       if (type === 'sound' || type === 'navigationMap') return; // Clones share catalog assets.
+      // The subsequent entity visit remaps the owner, never the state key.
+      if (type === 'state' && obj.owner) return;
       const value = obj[key];
       if (type !== 'state' && ids.has(value)) obj[key] = ids.get(value);
       else {
@@ -48,33 +58,36 @@ function copyBehaviors(original, ids, externalReferences) {
     result[kind].set(key, { id: key, definition: copy });
     capacity(result[kind].size, behaviorCollections[kind].list.maxItems, kind);
   }
-  return { behaviors: selected.length ? result : original, external: [...external] };
+  return { behaviors: selected.length || result.state !== original.state ? result : original, external: [...external] };
 }
 
-export function planClone(state, root, params, parentFrame, limits) {
+const freshId = kind => kind === 'animation' || kind === 'sync' ? randomUUID() : kind + '-' + randomUUID();
+
+export function planClone(state, root, params, parentFrame, limits, source, localKey) {
+  const allocate = localKey ?? freshId;
   const { offset = [0, 0, 0], label, animations, behaviors, externalReferences } = params;
   if (label && root.type !== 'group') reject('Only a group clone accepts a label.');
-  const scope = [root.id, ...descendants(state.objects, root.id)];
+  const scope = source ? [...source.objects.keys()] : [root.id, ...descendants(state.objects, root.id)];
   capacity(state.objects.size + scope.length, limits.maxObjects, 'object');
   let counter = state.nextId;
-  const ids = new Map(scope.map(id => [id, 'object-' + ++counter]));
+  const ids = new Map(scope.map(id => [id, localKey ? localKey('node') : 'object-' + ++counter]));
   const objects = new Map(state.objects);
   const collections = new Map(state.collections);
   const labels = new Set([...objects.values()].map(o => o.label));
   const copies = [];
   for (const id of scope) {
-    const source = objects.get(id);
-    const copy = structuredClone(source);
+    const original = (source?.objects ?? objects).get(id);
+    const copy = structuredClone(original);
     copy.id = ids.get(id);
     if (id === root.id) {
       const delta = new Vector3().fromArray(offset).applyMatrix3(new Matrix3().setFromMatrix4(invertFrame(parentFrame)));
-      copy.position = delta.add(new Vector3().fromArray(source.position)).toArray();
-    } else copy.parent.id = ids.get(source.parent.id);
-    if (copy.type === 'group') {
+      copy.position = delta.add(new Vector3().fromArray(original.position)).toArray();
+    } else copy.parent.id = ids.get(original.parent.id);
+    if (copy.type === 'group' && !localKey) {
       if (id === root.id && label) copy.label = label;
       else {
         let n = 1;
-        do { copy.label = source.label.slice(0, 105).trimEnd() + ' copy ' + n++; } while (labels.has(copy.label));
+        do { copy.label = original.label.slice(0, 105).trimEnd() + ' copy ' + n++; } while (labels.has(copy.label));
       }
       labels.add(copy.label);
     }
@@ -95,16 +108,16 @@ export function planClone(state, root, params, parentFrame, limits) {
   }
   const added = [];
   if (animations) {
-    for (const track of saveAnimations(state.tracks)) {
+    for (const track of saveAnimations(source?.tracks ?? state.tracks)) {
       if (!ids.has(track.targetId)) continue;
-      ids.set(track.id, randomUUID());
-      if (track.syncId && !ids.has(track.syncId)) ids.set(track.syncId, randomUUID());
+      ids.set(track.id, allocate('animation'));
+      if (track.syncId && !ids.has(track.syncId)) ids.set(track.syncId, allocate('sync'));
       added.push({ ...track, id: ids.get(track.id), targetId: ids.get(track.targetId),
         ...(track.syncId ? { syncId: ids.get(track.syncId) } : {}) });
     }
   }
   const fresh = restoreAnimations(added, copies, state.paths);
-  const links = behaviors === 'internal' ? copyBehaviors(state.behaviors, ids, externalReferences)
+  const links = behaviors === 'internal' ? copyBehaviors(state.behaviors, ids, externalReferences, source?.behaviors, allocate)
     : { behaviors: state.behaviors, external: [] };
   return { objects, copies, collections, counter, tracks: new Map([...state.tracks, ...fresh]),
     fresh: [...fresh.values()], behaviors: links.behaviors,

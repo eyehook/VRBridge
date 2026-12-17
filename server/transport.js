@@ -11,6 +11,7 @@ export const sendJson = (response, status, value) => {
 };
 
 export const errorStatuses = new Map([
+  ['SPAWN_NOT_FOUND', 404], ['SPAWN_CONTEXT_REQUIRED', 409], ['SPAWN_CAPACITY', 409], ['SPAWN_INITIALIZATION_FAILED', 500],
   ['NAVIGATION_STALE', 409], ['NAVIGATION_BUDGET', 413],
   ['POSITION_OWNED', 409], ['NO_INTERSECTION', 422], ['OUT_OF_RANGE', 422],
   ['POSITION_OUT_OF_BOUNDS', 422], ['CONTACT_UNAVAILABLE', 409],

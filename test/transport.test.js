@@ -347,7 +347,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const discovery = await (await post({ operation: 'api.describe' })).json();
   assert.equal(discovery.success, true);
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
-    'api.describe', 'api.capacity', 'diagnostics.status', 'assembly.create', 'assembly.get', 'assembly.list', 'assembly.delete', 'assembly.instantiate',
+    'api.describe', 'api.capacity', 'diagnostics.status', 'spawn.getLimits', 'spawn.setLimits', 'assembly.create', 'assembly.capture', 'assembly.replace', 'assembly.dependencies', 'assembly.get', 'assembly.list', 'assembly.delete', 'assembly.instantiate',
     'material.create', 'material.update', 'material.get', 'material.list', 'material.delete', 'scene.dependencies', 'scene.clone',
     'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup',
     'instances.create', 'instances.replace', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
@@ -369,7 +369,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
-    'animation.inspectClip', 'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
+    'spawn.stats', 'spawn.list', 'spawn.inspect', 'volume.inspect', 'animation.inspectClip', 'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch', 'scene.importGlb',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',

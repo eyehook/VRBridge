@@ -178,7 +178,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover scene edits (including cloning), assembly templates and instantiation, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover scene edits (including cloning), assembly templates and instantiation, `spawn.setLimits`, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
@@ -222,7 +222,7 @@ Inspect `report.removed` for deleted entities and definitions. Each entry in `re
 
 The clone keeps the source parent, applies the world offset once to the root and preserves descendant local pivots. Omit the group label for an automatic unique label. The result has the new root `id`, a source-to-copy `ids` map and `external` behavior links. Meshes, textures, shared materials and saved paths stay shared. Placement edits are independent. Terrain-fitted copies keep the original fit until regeneration.
 
-By default no tracks or behaviors copy. `animations:true` starts copied tracks from their authored startup state with fresh synchronization IDs. Absolute world paths retain their original coordinates. `behaviors:"internal"` selects anchored volumes, motions, pressables, controls linked to copied tracks or pressables, triggers with copied source links and manual triggers targeting copied resources. Internal references are remapped in saved order. Other triggers remain on the source. State and saved timers remain shared. External behavior references are preserved by default. Use `externalReferences:"reject"` to fail on such links. Capacity violations, duplicate labels and conflicting controls abort the whole copy.
+By default no tracks or behaviors copy. `animations:true` starts copied tracks from their authored startup state with fresh synchronization IDs. Absolute world paths retain their original coordinates. `behaviors:"internal"` selects volumes anchored to or owned by copied entities, motions, pressables, controls linked to copied tracks or pressables, triggers with copied source links and manual triggers targeting copied resources. Internal references are remapped in saved order. Other triggers remain on the source. State and saved timers remain shared. External behavior references are preserved by default. Use `externalReferences:"reject"` to fail on such links. Capacity violations, duplicate labels and conflicting controls abort the whole copy.
 
 | Operation | Parameters and result |
 | --- | --- |
@@ -650,7 +650,7 @@ Directions are `left`, `right`, `up`, and `down`. Each direction independently e
 
 The bridge saves volume and trigger definitions with the rest of the scene. An ordered action list belongs to its trigger. The viewer evaluates triggers and executes actions locally. Action effects, cooldown progress, overlap history, and one-shot consumption exist only in the running viewer. Reloading the viewer restores authored defaults. `scene.clear` clears saved behaviors along with scene objects.
 
-Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes its pressable and any detection volume anchored to it. Loading rejects invalid saved relationships and identifies the affected definition. Temporary tracking loss leaves definitions intact.
+Deleting an entity, animation, volume, or trigger removes actions that reference the deleted item. A trigger is removed if it loses its source or all its actions. Surviving actions keep their authored order. Deleting an entity also removes its pressable and any detection volume anchored to it or owned by it. Loading rejects invalid saved relationships and identifies the affected definition. Temporary tracking loss leaves definitions intact.
 
 Use `volume.create` with an anchor and a shape. The following example attaches a two-meter cone to a managed entity's evaluated pivot.
 
@@ -659,6 +659,10 @@ Use `volume.create` with an anchor and a shape. The following example attaches a
 ```
 
 The cone starts at the anchor origin and extends along local negative Z. Its half-angle uses degrees. A sphere uses `radius`. A box uses `dimensions` in local X, Y, Z order. Sphere and box volumes are centered on the anchor. Debug outlines default to hidden. Use an empty group as an independently positioned, parented, or animated anchor. A volume can also anchor directly to `{"ref":"headset"}`. Supported references are `player`, `headset`, `leftController`, and `rightController`.
+
+Volumes are explicit. Groups and render geometry create no detection volumes automatically. Set optional `owner` to a saved group reference such as `{"ref":"entity","id":"group-17"}`. The owner provides state routing. The anchor supplies the transform and can refer to a different entity or tracked device. A definition can include up to 32 named `properties` with finite number, boolean, or string values. Keys are 1–128 characters. Properties are fixed at runtime. Change them through `volume.replace`.
+
+Volumes start enabled unless authored with `enabled:false`. `volume.enable` and `volume.disable` take a volume ID as `target` and change detection in the viewer only. `volume.inspect` takes `{id}` and reports `enabled` and `authoredEnabled` with `source:"runtime"`. Compatible reconnects preserve live enablement. Replacing a volume or loading a fresh viewer restores its authored value. Rendering and debug outlines are independent of detection.
 
 Box and sphere volumes can also join named sets for [spatial queries](#spatial-queries).
 
@@ -677,7 +681,7 @@ Use the returned volume ID in a spatial trigger.
 }
 ```
 
-- Spatial sources support `enter` and `exit`. Use `targets` for an ordered array of 1 to 1,024 target definitions. Each target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Use `debug:true` on a volume to inspect its shape without changing the test.
+- Spatial sources support `enter` and `exit`. Use `targets` for an ordered array of 1 to 1,024 target definitions. Each target is a point unless you provide a local `dimensions` array, which makes it an oriented box. An optional local `offset` moves either target. Tests use evaluated transforms and only run for declared pairs. They are discrete per frame, so a fast object can pass through between samples. Disabling a volume clears its overlap baseline without emitting exits. The first available sample after re-enabling establishes a fresh baseline without emitting enters. Already queued events still run. Use `debug:true` on a volume to inspect its shape without changing the test.
 - The first valid sample establishes a baseline for each target. Loading, definition changes, re-enabling, and tracking reacquisition establish a new baseline. Missing references make their pair inactive until it is valid again. Same-frame matches within a trigger run in target declaration order. Enablement, `once`, and cooldown apply to the trigger across all its targets. Deleting an entity removes its target entries and removes the trigger if its source loses all targets.
 - For a spatial firing, `trigger.inspect` reports the latest match in `last.match` with a zero-based `index`, its `anchor`, and the `event`. The top-level `overlap` is true when any target overlaps, false when at least one target has a valid sample and none overlap, and null when there is no valid sample.
 - To use the matched entity in a visibility action, use `{"type":"entity.setVisible","target":{"ref":"matchedTarget"},"value":false}`. All spatial targets of that trigger must be managed entities. Use an explicit target ID for direct actions or manual trigger invocation.
@@ -701,6 +705,7 @@ Use the returned volume ID in a spatial trigger.
 | `entity.setSegment` | Root box ID, `fromController` (leftController or rightController), and a world `position` for the end. |
 | [`navigation.goTo`, `navigation.stop`](#navigation-actions-and-inspection) | Binding ID. Go to takes a world `destination`. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
+| `volume.enable`, `volume.disable` | Volume ID. Change live detection and query participation. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
 | [Motion actions](#motion-actions) | Set, scale, stop or reset motion. Collision triggers can also reflect or slide. |
 | `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
@@ -951,11 +956,11 @@ Call `spatial.query` with a set name, a world-space center in meters, and an axi
 {"operation":"spatial.query","params":{"set":"solid","position":[0,1,-4],"shape":{"type":"sphere","radius":0.5}}}
 ```
 
-The viewer checks registered volumes at their current evaluated world transforms, including animation and parenting. It filters candidates by cached bounds, then checks overlap against the transformed shapes. Membership is independent of rendering visibility. An unknown or empty set returns empty results.
+The viewer checks registered volumes at their current evaluated world transforms, including animation and parenting. It skips disabled volumes before resolving anchors, filters candidates by cached bounds, then checks overlap against the transformed shapes. Membership is independent of rendering visibility. An unknown or empty set returns empty results.
 
 - `matches` contains overlapping volumes in saved volume order. Each row has the volume `id` and its `anchor`.
 - `unavailable` contains volumes without a current anchor pose. `indeterminate` contains candidates whose overlap test did not converge. Both use the same row format as `matches`.
-- `members` is the number of volumes in the set. `boundsUpdated` counts bounds refreshed during the call, and `tested` counts candidates tested against the query shape.
+- `members` is the number of enabled volumes in the set before exclusions. `boundsUpdated` counts bounds refreshed during the call, and `tested` counts candidates tested against the query shape.
 
 `scene.summary` reports saved membership on volume entries. `spatial.query` reports runtime results and requires a connected viewer when called through the bridge. The query runs entirely in the viewer and uses the same local definitions and transforms after a bridge disconnect.
 
@@ -967,23 +972,37 @@ The viewer checks registered volumes at their current evaluated world transforms
 
 Direct casts, cast expressions, controller cast filters and line-of-sight triggers share `set`, `from` and `to`. Endpoints accept literal points, references with optional offsets and ray–plane intersections. Nested casts and event contacts are excluded from endpoints. `spatial.query.position` also accepts a cast expression. Only event actions can read a captured contact.
 
-The closed segment uses world meters and the same box and sphere membership, cached bounds and counters as `spatial.query`. Only declared volumes participate. Optional `exclude` lists volume IDs. Unknown exclusions have no effect on a live cast. The first available hit reports `id`, `anchor`, world `position` and `distance` from the start. Starting inside counts at zero, including a zero-length segment. Saved volume order breaks equal-distance ties. A miss returns `hit:null`. Check `unavailable` for missing or singular transforms before treating a miss as clear or a hit as nearest overall.
+The closed segment uses world meters and the same box and sphere membership, cached bounds and counters as `spatial.query`. Only declared volumes participate. Optional `exclude` lists volume IDs. Unknown exclusions have no effect on a live cast. The first available hit reports `id`, `anchor`, world `position` and `distance` from the start, plus its authored `owner` and `properties` when present. Starting inside counts at zero, including a zero-length segment. Saved volume order breaks equal-distance ties. A miss returns `hit:null`. Check `unavailable` for missing or singular transforms before treating a miss as clear or a hit as nearest overall.
 
 ```json
 {"operation":"trigger.create","params":{"source":{"type":"lineOfSight","from":{"ref":"headset"},"to":{"ref":"entity","id":"beacon"},"set":"occluders","event":"clear"},"actions":[{"type":"entity.setVisible","target":"indicator","value":true}]}}
 ```
 
-Use managed IDs for the beacon and indicator. The viewer resolves both endpoints each frame, automatically excluding volumes on either endpoint. Optional additional `exclude` IDs must exist when saved. Deleting an excluded volume removes its exclusion. Deleting an endpoint removes the trigger. `scene.dependencies` exposes these links.
+Use managed IDs for the beacon and indicator. The viewer resolves both endpoints each frame, automatically excluding volumes on either endpoint. Optional additional `exclude` IDs must exist when saved. Deleting an excluded volume removes its exclusion. Enabling or disabling an occluder can produce a blocked or clear transition at the next sight sample. Deleting an endpoint removes the trigger. `scene.dependencies` exposes these links.
 
 `trigger.inspect.overlap` is true for clear, false for blocked, and null for unavailable endpoints or an inconclusive miss. Any known hit establishes blocking. The first known sample after startup or lost information establishes a baseline. Only transitions fire the specified `clear` or `blocked` event. Trigger creation is atomic. Saved definitions survive restart, while samples and action effects are temporary and continue locally after disconnect.
 
-Use an optional `cast` on a controller source to require that a segment's nearest hit is a particular saved volume. Its `from` and `to` anchors specify evaluated pivot positions and can be tracked references or managed entities. The volume must belong to the named query set. Other members of the set can occlude it.
+Use an optional `cast` on a controller source to require that a segment's nearest hit is a particular saved volume. Its `from` and `to` are segment endpoints. Use tracked references with offsets for a controller-relative segment. The volume must belong to the named query set. Other members of the set can occlude it.
 
 ```json
 {"source":{"type":"controller","hand":"right","button":"trigger","event":"press","cast":{"from":{"ref":"entity","id":"object-1"},"to":{"ref":"entity","id":"object-2"},"set":"targets","volume":"volume-target"}},"actions":[{"type":"animation.play","target":"animation-response"}]}
 ```
 
-The viewer samples enabled filters during the controller event phase before executing the phase's queued actions. Identical endpoint and set combinations share a cast within that phase. Hits use the same distance and saved order rules as `spatial.cast`. If either endpoint or any query member is unavailable, the filter does not fire. `trigger.inspect` returns `lastCast` for the latest evaluated filter, including misses, or null when an endpoint was unavailable. A successful filter also reports the nearest hit in `last.match`. Cast-filtered triggers require the controller event and cannot be invoked manually. They execute locally after a bridge disconnect.
+Use `match` in place of `volume` to qualify the nearest hit by its group's declared state types, the volume's property types, or both. Supply at least one criterion. Each map can hold up to 32 keys, with type names `number`, `boolean` or `string`.
+
+```json
+{"from":{"ref":"rightController"},"to":{"ref":"rightController","offset":[0,0,-20]},"set":"gallery","match":{"ownerState":{"hp":"number"},"properties":{"damage":"number"}}}
+```
+
+The viewer casts against the entire enabled set before applying the filter. A nearer wall or a volume with missing or mismatched fields blocks hits behind it. Edits to state declarations and volume definitions can change which volumes qualify. Exact-volume filters retain a saved dependency on their volume. Typed filters resolve membership and matching declarations dynamically.
+
+The viewer samples eligible filters before dispatching queued actions. Identical endpoint and set combinations share a cast for the phase. Repeated matching button events in that phase coalesce into one evaluation per trigger via `events.some`. Separate triggers still evaluate in saved order. A queued hit keeps its sampled volume ID, owner, world contact and properties through dispatch. Guard and action state reads use current values at dispatch. Thresholds still sample final state values at the end of the full frame.
+
+`trigger.inspect` reports `lastCast`, including the nearest available hit, or null when an endpoint was unavailable. `lastCastRejection` is null on a qualified cast and otherwise reports `trackingUnavailable`, `noHit`, `volumeMismatch`, `ownerMissing`, `ownerStateMismatch`, or `propertyMismatch`. Any unavailable participating volume prevents dispatch. A qualified cast can still fail the trigger guard. Inspect `lastCondition` for its result and `last.match` for the latest executed hit. Cast-filtered triggers require the controller event and run locally after disconnection.
+
+Inside a typed cast trigger, state actions and guard or branch state operands can use `"owner":{"ref":"hitOwner"}`. Declare each referenced key and type in `match.ownerState`. `state.resetAll` requires at least one owner-state criterion. Use `{"ref":"hitProperty","key":"damage"}` as a condition or state operand when the key and type appear in `match.properties`. These requirements apply to every branch at authoring and load. Immediate actions lack hit context.
+
+Apply [the shooting gallery](examples/shooting-gallery.json) as a batch. Aim either controller along its local negative Z axis at one of the two targets and press the trigger. Each target has 5 HP. The head, torso, and limb apply 5, 2, and 1 damage respectively. The authored guard rejects subsequent hits at zero HP, and the falling threshold disables all three of that target's volumes, plays its defeat track, and adds one to scene `score`. Inspect health with `state.inspect` and a group owner. The center wall remains an occluder. Reload the saved scene in a fresh viewer to restore startup health, score, and detection.
 
 ### Random numeric expressions
 
@@ -1001,7 +1020,7 @@ Each expression occurrence owns an independent sequence. Set an optional unsigne
 
 ## Scene state
 
-Declare scene-wide keys with a finite JSON number (integer or fractional), boolean, or string. A key is a case-sensitive string of 1–128 characters. A scene can have up to 256 keys. The initial value sets the key's type for the life of its declaration.
+Declare scene-wide or group-owned keys with a finite JSON number (integer or fractional), boolean, or string. A key is a case-sensitive string of 1–128 characters. Each store holds up to 256 keys, with 1,024 declarations total across the scene and all groups. The initial value sets the key's type for the life of its declaration.
 
 | Operation | Parameters | Result |
 | --- | --- | --- |
@@ -1013,7 +1032,19 @@ Declare scene-wide keys with a finite JSON number (integer or fractional), boole
 | `state.inspect` | `{ "key": "score" }` | Live value as `{ "source": "runtime", "key": "score", "value": 100 }` |
 | `state.inspectAll` | `{}` | Live store as `{ "source": "runtime", "entries": [{ "key": "score", "value": 100 }] }` |
 
-Initial definitions save immediately with the scene. In the scene file they appear under `behaviors.state` as rows with the key in `id`, the initial value in `definition.initial`, and a declaration identity in `generation`. Use the public operations to edit those definitions. `scene.summary` includes key names, types, and the keys referenced by each state action. `scene.validateBatch` can dry-run state edits alongside trigger authoring. To delete a key referenced by a saved trigger, first edit or remove that trigger. `scene.clear` removes all state declarations with the scene's behaviors.
+Every operation above accepts an optional `owner` such as `{"ref":"entity","id":"group-17"}`. Use a saved group ID. Omission always selects the scene store, even inside an assembly. Lists and `state.resetAll` address one store. Group entries include their owner. Use the dynamic `hitOwner` only inside a [typed controller cast trigger](#segment-casts-and-line-of-sight). Use `spawn.inspect` for state owned by a live copy.
+
+Set the owner independently on each action target, state operand (including clamp bounds), condition operand and `stateThreshold` source. This action subtracts the scene's `hp` from one group's `hp`.
+
+```json
+{"type":"state.subtract","owner":{"ref":"entity","id":"group-17"},"key":"hp","operand":{"state":"hp"}}
+```
+
+[Group state example](examples/group-state.json) creates two empty groups with independent starting values of 5 and a scene value of 1. A falling crossing at zero on the left group increments the scene value. Use the returned group IDs to inspect or change either group.
+
+`scene.summary` lists all declarations with their types and owners. Scoped trigger links include `conditionRefs` and `stateRefs` alongside the key lists, with `resetOwners` for nested group resets. Query `scene.dependencies` with `{"kind":"state","id":"hp","owner":{"ref":"entity","id":"group-17"}}` for a group's key. Remove dependent triggers and owned declarations before deleting or ungrouping an owner. Deletion previews report blockers. `scene.clone` with `behaviors:"internal"` copies owned declarations with fresh generations and remaps internal owner references. Scene-wide state stays shared.
+
+Initial definitions save immediately with the scene. In the scene file they appear under `behaviors.state` as rows with optional `owner`, the key in `id`, the initial value in `definition.initial`, and a declaration identity in `generation`. Use the public operations to edit those definitions. `scene.summary` includes key names, types, and the keys referenced by each state action. `scene.validateBatch` can dry-run state edits alongside trigger authoring. To delete a key referenced by a saved trigger, first edit or remove that trigger. `scene.clear` removes all state declarations with the scene's behaviors.
 
 A new viewer initializes its live store from the saved values before startup timers and behavior evaluation. Reloading the scene initializes a fresh store. An existing viewer reconnecting to the same bridge keeps live values for declarations that survived the disconnect. Adding a key initializes its live value, updating an initial value changes the next reset without replacing the current live value, and removing a declaration drops its live value. A deleted and redeclared key initializes from the new declaration, including after reconnect. Runtime actions execute locally and never write to the saved definition. The two inspect operations sample the connected viewer on demand and return `DISCONNECTED` when no viewer is available. A missing key returns `OBJECT_NOT_FOUND`.
 
@@ -1025,7 +1056,7 @@ Use any state action in a trigger's ordered `actions` list. Use `action.execute`
 | --- | --- | --- | --- |
 | `state.set` | Any | `key`, `operand` | Replace with a value of the declared type |
 | `state.reset` | Any | `key` | Restore the saved initial value |
-| `state.resetAll` | All keys | None | Restore every saved initial value |
+| `state.resetAll` | One store | Optional `owner` | Restore the selected store’s saved initial values |
 | `state.add`, `state.subtract`, `state.multiply`, `state.divide` | Number | `key`, `operand` | Apply the indicated arithmetic |
 | `state.modulo` | Number | `key`, `operand` | Take the remainder, with the sign of the dividend for a nonzero result |
 | `state.min`, `state.max` | Number | `key`, `operand` | Keep the smaller or larger value |
@@ -1095,7 +1126,7 @@ Use a numeric state key in a `trigger.create` source. This example dismisses an 
 
 The viewer checks changed state after other trigger phases, including timers. It compares the previous sampled value with the final value for the frame. An intermediate crossing that reverses before sampling does not fire. Matches are collected before their actions run, then dispatched in trigger creation order. A threshold action that changes state can produce another crossing on the next frame. Enablement, `once`, and cooldown use the usual trigger rules. Ignored cooldown crossings are not replayed.
 
-The trigger works locally after the bridge disconnects. `trigger.inspect` reports the latest crossing in `last.match` with `key`, `threshold`, actual `direction`, `previous`, and `value`. Saved definitions require an existing numeric key, and `state.delete` rejects removing a key used by a threshold trigger.
+The trigger works locally after the bridge disconnects. `trigger.inspect` reports the latest crossing in `last.match` with `key`, optional `owner`, `threshold`, actual `direction`, `previous`, and `value`. Saved definitions require an existing numeric key, and `state.delete` rejects removing a key used by a threshold trigger.
 
 ## Kinematic motion and collision events
 
@@ -1614,6 +1645,59 @@ Pass its ID to `assembly.instantiate` with a unique root `label`. Optional `posi
 Preset routes use world coordinates. To reuse a routed preset elsewhere, supply a `route` override with the new `path` and `motion`, and optionally `orientation`. The route still binds to the same template node. Instantiation is atomic and creates independently editable scene objects and tracks. Editing or deleting a created instance does not change the template or other instances.
 
 `assembly.list` summarizes the saved template library and its preset keys. Use `assembly.get` for nodes and presets. `assembly.delete` removes the template while leaving created instances intact. `scene.clear` removes the template library. Template creation and instantiation accept batch aliases for their returned IDs. The [articulated humanoid example](examples/articulated-humanoid/scene-data/scene.json) uses one template and three reusable clip assets bound to independent instances.
+
+### Capturing behaving assemblies
+
+Use `assembly.capture` to save a group's authored startup values, even while a viewer is playing. This batch adds another target to the [shooting gallery](examples/shooting-gallery.json). The [regenerating target example](examples/assembly-capture.json) also works in an empty scene.
+
+```json
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      {"operation":"assembly.capture","as":"target","params":{"name":"Gallery target","group":"Left gallery target"}},
+      {"operation":"assembly.instantiate","params":{"id":{"$ref":"target"},"label":"Third target","position":[3,0,-5]}}
+    ]
+  }
+}
+```
+
+- Supply a unique `name` and a saved `group` ID or label. The library holds 64 templates with up to 128 nodes each. Capture includes nested groups, built-in primitives and individual uploaded meshes. It freezes resolved material settings and shares the underlying mesh and texture assets. A nested root keeps its authored world pivot and transform. Detach tracked parents first.
+- Capture includes group state, volumes anchored to or owned by the subtree, motion, pressables and tracks targeting its nodes. Include every member of a synchronized clip or follower set. Lights, emitters, instance collections, navigation and control bindings, and temporary timer names are unsupported. Remove these components or select a smaller supported subtree.
+- Triggers with local sources follow their bindings. Manual, timer and update triggers also qualify through local action or condition references. Include additional triggers or standalone saved timers by passing ID arrays in `triggers` and `timers`. Selected triggers bring along saved timers they reference and those timers' expiration triggers, recursively. Inspect the selection before copying a timer shared with other groups. Each collection keeps its saved order. The gallery's general controller triggers stay scene-wide.
+- `assembly.get` returns the full definition. In captures, `self` names the local root group that owns all captured behaviors. Explicit state and volume owners can still name nested groups. Use the local IDs in `nodes`, `animations` and `behaviors` to follow links. Unscoped state always means scene state. Persistent instances resolve local references to ordinary saved IDs. The `self` target of `spawn.despawn` addresses the live copy.
+- `assembly.instantiate` requires the template ID and a unique root label. Optional world pivot `position`, unit quaternion `rotation` and positive uniform `scale` replace the root values. Child transforms remain local. World paths and world-space actions retain their original coordinates. Captures restore all tracks with fresh playback and accept no preset, route or paint overrides. The result includes the root `id`, the `nodes` mapping and an `ids` mapping including tracks, synchronization groups and behaviors. State starts from authored values with fresh generations. Live damage, timer countdowns and playback positions stay with the source.
+- `assembly.list` reports revision, node and track counts, preset keys, typed state fields by local owner and behavior counts. Call `assembly.dependencies` with `{"id":"<template ID>"}` for shared assets and external bindings, including owner-qualified state. Keep the entire `scene-data/` directory together when moving a scene. Paths and clip assets live in the manifest. Meshes, textures and sounds use the scene's asset directories. Restore missing assets before loading. Replace or delete dependent templates before removing their required bindings.
+- `assembly.replace` takes an existing `id` and either capture parameters or declarative `nodes` and optional `clips`. Omit `name` to keep it. Revisions start at 1, including for legacy templates. Each successful replacement advances the revision by one. Previous instances remain independent. Failed validation or persistence leaves the old definition intact. Use `scene.validateBatch` and `scene.applyBatch` for atomic preview and application.
+
+### Viewer-local spawning and retirement
+
+Use the [offline wave example](examples/spawn-waves.json) in an empty scene. It captures a box with a three-second lifetime, removes the source and starts a four-second repeating wave. After loading, the viewer runs each wave locally. The server saves the template, budgets and wave trigger. Live copies never appear in the saved hierarchy.
+
+Use `assembly.spawn` in a trigger or in `action.execute`. Substitute an ID from `assembly.list`.
+
+```json
+{"operation":"action.execute","params":{"actions":[{"type":"assembly.spawn","target":"<assembly ID>","position":[2,0,-5],"rotation":[0,0,0,1],"scale":1}]}}
+```
+
+- The required position is the world pivot. It accepts the same position expressions as `entity.setPosition`, including contact positions in eligible triggers. Rotation defaults to the identity unit quaternion and uniform scale defaults to 1. Scale must be positive and within `api.capacity`'s `maxScale`. These settings replace the root transform. World paths keep their authored coordinates. Declarative templates spawn their hierarchy without a clip preset. Capture a bound group for playback. State always starts at authored values.
+- Each success adds an entry to `result.spawns` with the viewer-local `id`, zero-based action `index` and optional nested `path`. Trigger results appear in `trigger.inspect.last`. Check `result.error` even on success. The first failing action stops the list. Earlier successes remain, with `completed` and `remaining` counting top-level actions. Capacity failures use `SPAWN_CAPACITY`. Missing preloaded assets or failed setup produce `SPAWN_INITIALIZATION_FAILED` and release the failed copy's resources.
+- Copies have independent group state, playback, volumes, saved timers, cooldowns, one-shot flags and threshold baselines. Explicit external references and scene state remain shared. Autonomous triggers start on the next advancing frame. Events already sampled keep their original targets. Within each phase, saved definitions precede copies in creation order, then local definition order. Timer deadlines still take precedence. A zero-delay timer cannot recursively start another generation in the same frame.
+- Put `{"type":"spawn.despawn","target":{"ref":"self"}}` in a trigger before capture. When a spawned trigger executes this action, the viewer immediately removes the whole copy, stops its action list and discards queued work for its IDs. A saved source or persistent instance has no spawn context and returns `SPAWN_CONTEXT_REQUIRED` if it reaches this action. Remove source-only cleanup triggers after capture as in the example. For completion-based retirement, use a finite `loop:"once"` track and start it with `animation.play`. A cleanup timer can provide a fallback.
+- For manual removal use `{"operation":"action.execute","params":{"actions":[{"type":"spawn.despawn","target":{"ref":"spawn","id":"spawn-1"}}]}}`. Explicit spawn IDs are only valid for immediate retirement. Retired IDs never return to service in that viewer. A stale ID reports `SPAWN_NOT_FOUND`.
+- `spawn.list` accepts optional `assemblyId`, `limit` (1–32, default 16) and `after` (the previous page's `next`). Each item reports ID, assembly ID, revision, live lifecycle and resolved placement at creation. `spawn.inspect` takes `{"id":"spawn-1","components":true}` and adds owned state values with runtime owner IDs. Omit `components` to skip the local-key to runtime-ID mapping. Use mapped IDs with diagnostics such as `volume.inspect`, `timer.inspect` and `trigger.inspect`. Use `scene.dependencies` with `kind:"assembly"` to find saved trigger links.
+- `spawn.getLimits` reads the saved budgets. `spawn.setLimits` replaces all three, including in atomic batches. Defaults are `{"live":32,"perFrame":4,"perAssembly":16}`. Each is a positive integer with respective maxima 32, 4 and 31. The per-assembly cap applies separately to each assembly across revisions. A copy may contain up to 512 nodes, tracks, state fields and behavior records combined. Each live copy retains its own revision data until retirement. Defeated copies count until removed. Retirement frees a live slot immediately. Only an advancing frame renews the creation budget.
+
+#### Reconnect and runtime diagnostics
+
+The viewer keeps live IDs, original revisions, timers, state and playback on compatible edits and same-session reconnects. Replacing an assembly affects subsequent creations. Removing it prevents new creations. Existing copies keep their mesh, texture and decoded audio resources until the last user releases them. Lower budgets stop new admissions while over budget. A missing external binding or a redeclared external state key retires the affected copy with reason `dependencyChanged`. A scene clear, including one missed while offline, or a fresh session resets copies and counters. A new browser starts at the saved startup state.
+
+Send `{"operation":"spawn.stats","params":{}}` for a viewer observation with `source:"runtime"`. A disconnected viewer returns `DISCONNECTED`. Use `assembly.list` and `spawn.getLimits` for saved definitions and budgets.
+
+- `active`, `peak`, `created`, `retired` and `failed` count live copies, high-water mark, successful creations, retirements and failed viewer creation attempts. Server validation failures never reach the viewer.
+- `hits` counts qualified controller trigger matches before guards, attributed to the hit copy when possible. `crossings` counts matching spawned threshold transitions. `discarded` counts stale dispatches and invalidated due spawn timers. `errors` counts failed spawned trigger action batches. A failed nested creation can increment both `failed` and `errors`. Each live `spawn.inspect` includes these four counters in `metrics` and the most recent `lastError` when present.
+- `history` contains the latest 64 events in order, including hit volume and position, threshold key, direction and value, execution errors, creation failures and retirements. Retirement reasons are `explicit`, `self` and `dependencyChanged`. The latter includes the affected dependency. Retired IDs remain unavailable for inspection.
+- `registrations` counts all viewer nodes, animations, triggers, volumes and timers including saved ones. Compare with an empty wave. `createMs` and `retireMs` hold the last 64 successful individual creation and direct retirement CPU durations in milliseconds, oldest first. These include registration updates and exclude batched dependency cleanup, rendering and transport. Browser clock precision applies. See the [endurance workload and measurements](benchmarks/spawning.md).
 
 ### Direction and speed
 

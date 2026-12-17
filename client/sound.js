@@ -12,6 +12,8 @@ function position(node, m) {
 export function createSoundRuntime(resolve, createContext = () => new AudioContext()) {
   let context, lastError = null;
   const buffers = new Map();
+  const retained = new Map();
+  let published = new Set();
   const failures = new Map();
   const voices = new Set();
   const channels = new Map();
@@ -43,7 +45,8 @@ export function createSoundRuntime(resolve, createContext = () => new AudioConte
   }
 
   async function sync(ids, signal) {
-    const keep = new Set(ids);
+    published = new Set(ids);
+    const keep = new Set([...ids, ...retained.keys()]);
     for (const voice of voices) if (!keep.has(voice.soundId)) release(voice);
     for (const id of buffers.keys()) if (!keep.has(id)) buffers.delete(id);
     failures.clear();
@@ -98,7 +101,7 @@ export function createSoundRuntime(resolve, createContext = () => new AudioConte
     }
   }
 
-  function execute({ type, soundId, anchor, volume = 1, loop = false, channel }) {
+  function execute({ type, soundId, anchor, volume = 1, loop = false, channel }, spawn) {
     const previous = channel && channels.get(channel);
     if (type === 'sound.stop') {
       if (previous) release(previous);
@@ -128,7 +131,7 @@ export function createSoundRuntime(resolve, createContext = () => new AudioConte
       source.connect(panner ?? gain);
       if (panner) panner.connect(gain);
       gain.connect(context.destination);
-      const voice = { source, gain, panner, soundId, volume, loop, channel, anchor, muted: false };
+      const voice = { source, gain, panner, spawn, soundId, volume, loop, channel, anchor, muted: false };
       source.onended = () => release(voice, false);
       source.start();
       if (previous) release(previous);
@@ -151,7 +154,22 @@ export function createSoundRuntime(resolve, createContext = () => new AudioConte
 
   return {
     sync, activate, execute, reset, tick, assets,
+    loaded: id => buffers.has(id),
     get failureCount() { return failures.size; },
+    retain(id) {
+      retained.set(id, (retained.get(id) ?? 0) + 1);
+      return () => {
+        const remaining = retained.get(id) - 1;
+        if (remaining) retained.set(id, remaining);
+        else {
+          retained.delete(id);
+          if (!published.has(id)) buffers.delete(id);
+        }
+      };
+    },
+    removeSpawn(id) {
+      for (const voice of voices) if (voice.spawn === id) release(voice);
+    },
     removeAnchor(id) {
       for (const voice of voices) if (voice.anchor?.id === id) release(voice);
     },

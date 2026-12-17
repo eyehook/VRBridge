@@ -36,7 +36,7 @@ export function createTimers(now) {
     timers.delete(timer.key);
   }
 
-  function sync(rows = [], reset, edited) {
+  function sync(rows = [], reset, edited, frame) {
     if (reset) {
       timers.clear();
       active.clear();
@@ -46,7 +46,7 @@ export function createTimers(now) {
     }
     const keys = new Set();
     const time = now();
-    for (const { id, definition } of rows) {
+    for (const { id, definition, spawn } of rows) {
       const key = timerKey(id, 'saved');
       keys.add(key);
       const previous = timers.get(key);
@@ -54,6 +54,7 @@ export function createTimers(now) {
       if (!wasEdited(edited, id) && previous?.signature === signature) continue;
       if (previous) remove(previous);
       const timer = create(id, 'saved', definition, signature, previous?.order);
+      if (spawn) timer.born = frame;
       if (definition.autoStart) start(timer, time);
     }
     for (const timer of timers.values()) {
@@ -89,17 +90,22 @@ export function createTimers(now) {
     else stop(timer);
   }
 
-  function collect(time) {
+  function collect(time, frame) {
     for (const timer of active.values()) {
+      if (timer.born !== undefined && timer.born === frame) continue;
       if (timer.deadline <= time) due.push({ timer, deadline: timer.deadline, generation: timer.generation });
     }
-    if (due.length > 1) due.sort((a, b) => a.deadline - b.deadline || a.timer.order - b.timer.order);
+    if (due.length > 1) due.sort((a, b) => a.deadline - b.deadline ||
+      Number(a.timer.born !== undefined) - Number(b.timer.born !== undefined) || a.timer.order - b.timer.order);
   }
 
-  function expire(time, emit) {
+  function expire(time, emit, observe) {
     let fired = false;
     for (const { timer, deadline, generation } of due) {
-      if (timer.generation !== generation) continue;
+      if (timer.generation !== generation) {
+        if (timer.born !== undefined) observe?.('discarded', { spawn: timer.id.split('/')[0] });
+        continue;
+      }
       timer.expirations++;
       const deltaTime = Math.max(0, time - timer.previousTime);
       timer.previousTime = time;
@@ -128,6 +134,7 @@ export function createTimers(now) {
 
   return {
     sync, execute, collect, expire, inspect,
+    size: () => timers.size,
     sourceKey: ({ timer, scope = 'saved' }) => timerKey(timer, scope),
   };
 }

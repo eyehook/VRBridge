@@ -52,9 +52,18 @@ export function invalid(value, schema, path = 'params') {
       for (const key of schema.required ?? []) {
         if (!Object.hasOwn(value, key)) return `${path}.${key} is required.`;
       }
+      if (Object.keys(value).length > (schema.maxProperties ?? Infinity)) return `${path} has too many properties.`;
       for (const [key, entry] of Object.entries(value)) {
         if (!Object.hasOwn(schema.properties ?? {}, key)) {
           if (schema.additionalProperties === false) return `${path}.${key} is unsupported.`;
+          if (schema.propertyNames) {
+            const error = invalid(key, schema.propertyNames, `${path} property name`);
+            if (error) return error;
+          }
+          if (typeof schema.additionalProperties === 'object') {
+            const error = invalid(entry, schema.additionalProperties, `${path}.${key}`);
+            if (error) return error;
+          }
           continue;
         }
         const error = invalid(entry, schema.properties[key], `${path}.${key}`);

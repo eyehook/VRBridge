@@ -5,17 +5,19 @@ import { packInstances } from '../client/instance-format.js';
 export function collectChanges() {
   const changes = [];
   const edited = {};
-  let behavior;
+  let behavior, library;
   function publish(change) {
     if (change.type === 'scene.transaction') {
       for (const item of change.changes) publish(item);
+    } else if (change.type === 'scene.assemblies') {
+      library = change;
     } else if (change.type === 'scene.behaviors') {
       behavior = change.behaviors;
       for (const [kind, id] of Object.entries(change.edited ?? {})) (edited[kind] ??= []).push(id);
     } else if (change.type !== 'scene.instances') {
       if (change.type === 'scene.clear') {
         changes.length = 0;
-        behavior = undefined;
+        behavior = library = undefined;
       }
       changes.push(change);
     }
@@ -29,6 +31,7 @@ export function collectChanges() {
       if (bytes.length) buffers.push(bytes);
       changes.push({ type: 'scene.upsert', object, resetInstances: true, length: bytes.length });
     }
+    if (library) changes.push(library);
     if (behavior) changes.push({ type: 'scene.behaviors', behaviors: behavior, edited });
     return { changes, binary: buffers.length ? Buffer.concat(buffers) : undefined };
   }

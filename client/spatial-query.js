@@ -13,12 +13,13 @@ export function createSpatialQueries(resolve, overlap) {
   function sync(volumes) {
     const nextEntries = new Map();
     const nextSets = new Map();
-    for (const [id, { definition }] of volumes) {
+    for (const [id, volume] of volumes) {
+      const { definition } = volume;
       const { querySets, anchor, shape } = definition;
       if (!querySets?.length) continue;
       const previous = entries.get(id);
-      const entry = previous?.definition === definition ? previous : {
-        definition, result: { id, anchor }, target: { targetShape: shape },
+      const entry = previous?.volume === volume ? previous : {
+        volume, definition, result: { id, anchor }, target: { targetShape: shape },
         frame: new Matrix4(), bounds: new Box3(),
       };
       nextEntries.set(id, entry);
@@ -34,9 +35,11 @@ export function createSpatialQueries(resolve, overlap) {
   // Both operations sample current transforms and share the same bounds cache.
   function candidates(set, result, visit, exclude, endpoints) {
     const members = sets.get(set);
-    result.members = members?.size ?? 0;
+    result.members = 0;
     if (!members) return;
     for (const entry of members) {
+      if (entry.volume.enabled === false) continue;
+      result.members++;
       if (exclude?.includes(entry.result.id)) continue;
       if (endpoints && (sameAnchor(endpoints.from, entry.result.anchor) || sameAnchor(endpoints.to, entry.result.anchor))) continue;
       const frame = resolve(entry.definition.anchor);
@@ -82,6 +85,7 @@ export function createSpatialQueries(resolve, overlap) {
     queryBounds.set(start, start).expandByPoint(end);
     const length = start.distanceTo(end);
     let best = Infinity;
+    let nearest;
     candidates(set, result, entry => {
       inverse.copy(entry.frame).invert();
       ray.origin.copy(start).applyMatrix4(inverse);
@@ -102,8 +106,13 @@ export function createSpatialQueries(resolve, overlap) {
       }
       if (fraction > 1 || fraction >= best) return;
       best = fraction;
-      result.hit = { ...entry.result, distance: length * fraction, position: point.lerpVectors(start, end, fraction).toArray() };
+      nearest = entry;
     }, exclude, endpoints);
+    if (nearest) {
+      const { owner, properties } = nearest.definition;
+      result.hit = { ...nearest.result, ...(owner && { owner }), ...(properties && { properties }),
+        distance: length * best, position: point.lerpVectors(start, end, best).toArray() };
+    }
     return result;
   }
 

@@ -1,0 +1,16 @@
+{
+  "operation": "scene.applyBatch",
+  "params": {
+    "operations": [
+      { "operation": "group.create", "as": "left", "params": { "label": "Left target", "position": [-1, 1, -3] } },
+      { "operation": "group.create", "as": "right", "params": { "label": "Right target", "position": [1, 1, -3] } },
+      { "operation": "state.create", "params": { "key": "hp", "initial": 1 } },
+      { "operation": "state.create", "params": { "owner": { "ref": "entity", "id": { "$ref": "left" } }, "key": "hp", "initial": 5 } },
+      { "operation": "state.create", "params": { "owner": { "ref": "entity", "id": { "$ref": "right" } }, "key": "hp", "initial": 5 } },
+      { "operation": "trigger.create", "as": "crossing", "params": {
+        "source": { "type": "stateThreshold", "owner": { "ref": "entity", "id": { "$ref": "left" } }, "key": "hp", "threshold": 0, "direction": "falling" },
+        "actions": [{ "type": "state.add", "key": "hp", "operand": { "literal": 1 } }]
+      } }
+    ]
+  }
+}

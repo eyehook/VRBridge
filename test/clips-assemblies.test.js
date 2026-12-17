@@ -54,7 +54,8 @@ test('assembly presets bind isolated clips and retime route motion and dwell ato
   });
   const second = await run('assembly.instantiate', { id: template.id, label: 'Test B', position: [1, 0, 0] });
   assert.equal(writes, 3);
-  assert.equal(publications.length, 2);
+  assert.equal(publications.length, 3);
+  assert.equal(publications[0][0].type, 'scene.assemblies');
   assert.equal(first.id, first.nodes.rig);
   assert.equal((await run('scene.get', { id: first.nodes.arm })).material.color, '#ff0000');
   assert.notEqual(first.nodes.arm, second.nodes.arm);

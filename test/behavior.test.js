@@ -408,3 +408,61 @@ test('Admin and session reset evaluate release casts once using available endpoi
   assert.equal((await inspect()).lastCast, null);
   assert.deepEqual(actions, ['lamp', 'lamp']);
 });
+
+test('volume enablement gates overlap, casts, queries and sight with a fresh overlap baseline', async () => {
+  const registry = createRegistry();
+  const frame = x => new Matrix4().makeTranslation(x, 0, 0);
+  const anchor = id => ({ ref: 'entity', id });
+  const frames = new Map([['body', frame(0)], ['point', frame(0)], ['from', frame(-2)], ['to', frame(2)]]);
+  const events = [];
+  const runtime = createBehaviorRuntime(new Scene(), ({ id }) => frames.get(id), ({ target }) => events.push(target));
+  runtime.register(registry);
+  const shape = { type: 'sphere', radius: 0.5 };
+  const segment = { set: 'bodies', from: anchor('from'), to: anchor('to') };
+  const actions = target => [{ type: 'entity.setVisible', target, value: true }];
+  runtime.sync({
+    volume: [{ id: 'body-volume', definition: { anchor: anchor('body'), shape, querySets: ['bodies'], enabled: false } }],
+    trigger: [
+      { id: 'exit', definition: { source: { type: 'spatial', event: 'exit', volume: 'body-volume',
+        targets: [{ anchor: anchor('point') }] }, actions: actions('exit') } },
+      { id: 'blocked', definition: { source: { ...segment, type: 'lineOfSight', event: 'blocked' }, actions: actions('blocked') } },
+      { id: 'clear', definition: { source: { ...segment, type: 'lineOfSight', event: 'clear' }, actions: actions('clear') } },
+    ],
+  });
+  const live = async (operation, params) => {
+    const reply = await registry.dispatch({ requestId: 'volume', operation, params });
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  };
+  const enable = value => live('action.execute', { actions: [{ type: 'volume.' + value, target: 'body-volume' }] });
+  const query = () => live('spatial.query', { shape, position: [0, 0, 0], set: 'bodies' });
+  const cast = () => live('spatial.cast', segment);
+  const tick = () => runtime.evaluate([], true);
+  tick();
+  assert.equal((await query()).members, 0);
+  assert.equal((await cast()).hit, null);
+  await enable('enable');
+  tick();
+  assert.deepEqual(events, ['blocked']);
+  assert.equal((await query()).matches[0].id, 'body-volume');
+  assert.equal((await cast()).hit.id, 'body-volume');
+  assert.equal((await live('trigger.inspect', { id: 'exit' })).overlap, true);
+
+  await enable('disable');
+  const body = frames.get('body');
+  frames.delete('body');
+  tick();
+  assert.deepEqual(events, ['blocked', 'clear']);
+  assert.deepEqual((await cast()).unavailable, []);
+  assert.equal((await live('trigger.inspect', { id: 'exit' })).overlap, null);
+  frames.set('point', frame(2));
+  frames.set('body', body);
+  await enable('enable');
+  tick();
+  assert.deepEqual(events, ['blocked', 'clear', 'blocked']);
+  frames.set('point', frame(0));
+  tick();
+  frames.set('point', frame(2));
+  tick();
+  assert.deepEqual(events, ['blocked', 'clear', 'blocked', 'exit']);
+});
