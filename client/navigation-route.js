@@ -1,6 +1,6 @@
 import { Matrix4, Vector3 } from 'three';
 import { decodeMesh } from './mesh-format.js';
-import { checkLimit, queryLimits as budgets, frameLimits } from './navigation-format.js';
+import { tileGrid, checkLimit, queryLimits as budgets, frameLimits } from './navigation-format.js';
 import { createNavigationGeometry } from './navigation-geometry.js';
 import { crossings } from './navigation-crossing.js';
 import { OperationError } from './operations.js';
@@ -65,9 +65,11 @@ export function createRouter(summary, graph) {
   const { bounds, resolution, mapId, generation } = summary;
   const geometry = connectorGeometry(graph.source);
   const test = crossings(geometry, summary);
-  const columns = new Array(width * depth);
+  const grid = graph.fine && tileGrid(width, depth, resolution, graph.fine);
+  const columns = new Map();
   const points = layers.map(([column, y], id) => {
-    (columns[column] ??= []).push(id);
+    if (!columns.has(column)) columns.set(column, []);
+    columns.get(column).push(id);
     return [bounds.min[0] + (column % width) * resolution, y,
       bounds.min[2] + Math.floor(column / width) * resolution];
   });
@@ -81,6 +83,8 @@ export function createRouter(summary, graph) {
   function* resolve(request, snap, destination) {
     if (!inside(request, bounds)) return { reason: 'outsideBounds' };
     const [x, y, z] = request;
+    snap ??= grid ? resolution * grid.step(grid.tile((x - bounds.min[0]) / resolution,
+      (z - bounds.min[2]) / resolution)) : resolution;
     const heights = test.heights(x, z).filter(h => Math.abs(h - y) <= snap + 1e-7 &&
       h >= bounds.min[1] - 1e-7 && h <= bounds.max[1] + 1e-7);
     if (!heights.length) return { reason: 'noSupport' };
@@ -95,7 +99,7 @@ export function createRouter(summary, graph) {
     const [top, bottom] = range(2, z - snap, z + snap);
     for (let j = top; j <= bottom; j++) for (let i = left; i <= right; i++) {
       if (++scans % frameLimits.endpointScans === 0) yield;
-      for (const id of columns[j * width + i] ?? []) {
+      for (const id of columns.get(j * width + i) ?? []) {
         if (++scans % frameLimits.endpointScans === 0) yield;
         const p = points[id], d = distance(request, p);
         if (d > snap + 1e-7) continue;
@@ -117,7 +121,48 @@ export function createRouter(summary, graph) {
     return { reason: candidates.length ? 'insufficientClearance' : 'noSupport' };
   }
 
+  // Collapse directed crossings into a tile graph. A tile can contain
+  // disconnected floors, so a corridor is a hint, never proof of reachability.
+  const owners = grid && layers.map(([c]) => grid.tile(c % width, Math.floor(c / width)));
+  const links = new Map();
+  if (grid) for (const [id, layer] of layers.entries()) {
+    const from = owners[id];
+    if (!links.has(from)) links.set(from, new Set());
+    for (const [next] of layer[3]) if (owners[next] !== from) links.get(from).add(owners[next]);
+  }
+
   function* search(start, goal, work) {
+    if (grid) {
+      const first = owners[start], last = owners[goal];
+      const parents = new Map([[first, null]]), costs = new Map([[first, 0]]);
+      const open = frontier();
+      open.push({ id: first, g: 0, f: grid.distance(first, last) });
+      for (let item; (item = open.pop());) {
+        const { id, g } = item;
+        if (costs.get(id) !== g) continue;
+        if (id === last) break;
+        if (++work.expanded % frameLimits.expansions === 0) yield;
+        budget('expansions', work.expanded);
+        for (const next of links.get(id)) {
+          if (++work.scanned % frameLimits.edgeVisits === 0) yield;
+          budget('edges', work.scanned);
+          const cost = g + grid.distance(id, next);
+          if (cost >= (costs.get(next) ?? Infinity)) continue;
+          parents.set(next, id);
+          costs.set(next, cost);
+          open.push({ id: next, g: cost, f: cost + grid.distance(next, last) });
+        }
+      }
+      if (!parents.has(last)) return null;
+      const corridor = new Set();
+      for (let i = last; i !== null; i = parents.get(i)) corridor.add(i);
+      const route = yield* detailed(start, goal, work, corridor);
+      if (route) return route;
+    }
+    return yield* detailed(start, goal, work);
+  }
+
+  function* detailed(start, goal, work, corridor) {
     // Concurrent short routes should allocate in proportion to their search,
     // even when the map contains hundreds of thousands of unrelated nodes.
     const open = frontier(), visited = new Map();
@@ -144,6 +189,7 @@ export function createRouter(summary, graph) {
         budget('edges', ++work.scanned);
         budget('segments', work.segments += edge.length);
         const next = edge[0];
+        if (corridor && !corridor.has(owners[next])) continue;
         let tentative = g, p = points[id];
         for (let j = 1; j < edge.length; j++) {
           if (j % frameLimits.bendVisits === 0) yield;
@@ -178,10 +224,12 @@ export function createRouter(summary, graph) {
     const { min, max } = region;
     if (min.some((v, i) => v >= max[i])) throw new OperationError('INVALID_PARAMETERS', 'Supply increasing diagnostic XYZ bounds.');
     const [left, right] = range(0, min[0], max[0]), [top, bottom] = range(2, min[2], max[2]);
-    budget('columns', Math.max(0, right - left + 1) * Math.max(0, bottom - top + 1));
+    let scanned = 0;
     const selected = new Set(), blocked = [], links = [];
     for (let z = top; z <= bottom; z++) for (let x = left; x <= right; x++) {
-      const ids = columns[z * width + x] ?? [];
+      if (grid && !grid.columns.has(z * width + x)) continue;
+      budget('columns', ++scanned);
+      const ids = columns.get(z * width + x) ?? [];
       for (const id of ids) if (inside(points[id], region)) {
         selected.add(id);
         budget('layers', selected.size);
@@ -193,17 +241,25 @@ export function createRouter(summary, graph) {
         budget('layers', selected.size + blocked.length);
       }
     }
-    const task = reachable(chooseFirst ? selected.values().next().value : start, { expanded: 0, scanned: 0 });
-    let reachability;
-    do { reachability = task.next(); } while (!reachability.done);
-    const seen = reachability.value;
+    const origin = chooseFirst ? selected.values().next().value : start;
+    let seen = selected;
+    if (origin === undefined || summary.regionCount !== 1) {
+      const task = reachable(origin, { expanded: 0, scanned: 0 });
+      let reachability;
+      do { reachability = task.next(); } while (!reachability.done);
+      seen = reachability.value;
+    }
     const samples = [];
     for (const id of selected) {
       const [column, , regionId, edges] = layers[id];
       samples.push({ position: points[id], region: regionId, reachable: seen.has(id) });
-      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const adjacent = grid ? grid.neighbors(column) : new Set();
+      if (!grid) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
         if ((!dx && !dz) || column % width + dx < left || column % width + dx > right) continue;
-        for (const j of columns[column + dz * width + dx] ?? []) {
+        adjacent.add(column + dz * width + dx);
+      }
+      for (const neighbor of adjacent) {
+        for (const j of columns.get(neighbor) ?? []) {
           if (!selected.has(j)) continue;
           links.push({ from: points[id], to: points[j], allowed: edges.some(([next]) => next === j) });
           budget('crossings', links.length);
@@ -280,7 +336,7 @@ export function createRouter(summary, graph) {
     return result;
   }
 
-  function* plan({ start, destination, snapDistance = resolution, diagnostics, destinationFallback, smoothPath }) {
+  function* plan({ start, destination, snapDistance, diagnostics, destinationFallback, smoothPath }) {
     const a = yield* resolve(start, snapDistance, false);
     let b = yield* resolve(destination, snapDistance, true);
     const result = { mapId, generation, start, destination, found: false };

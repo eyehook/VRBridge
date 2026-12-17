@@ -541,3 +541,21 @@ test('direct placement respects baked geometry and authored edits clear temporar
   assert.equal((await read()).positionOverride, undefined);
   near((await read()).world.position, [3,0,0]);
 });
+
+test('one offline goTo crosses multiple tiles without restarting the group', async t => {
+  const { run, connect, mapId, groupId, tick, inspect, requests } = await fixture(t, {
+    bounds: { min: [-12,-1,-12], max: [228,4,24] },
+  });
+  const { id } = await run('navigation.create', { ...binding(groupId, mapId), speed: 10 });
+  await connect();
+  tick(0);
+  const before = requests();
+  globalThis.fetch.mock.mockImplementation(() => { throw new Error('offline'); });
+  await run('action.execute', { actions: [go(id, [60,0,0])] });
+  for (let i = 1; i <= 61; i++) {
+    tick(i * 100);
+    near((await inspect(id)).foot, [Math.min(i, 60),0,0]);
+  }
+  assert.equal((await inspect(id)).status, 'arrived');
+  assert.equal(requests(), before);
+});

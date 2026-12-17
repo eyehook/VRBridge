@@ -1,3 +1,4 @@
+import { tileGrid } from '../client/navigation-format.js';
 import { Vector3 } from 'three';
 import { crossings } from '../client/navigation-crossing.js';
 import { checkLimit, dimensions, format } from './navigation.js';
@@ -43,14 +44,41 @@ function regions(nodes) {
   return count;
 }
 
+// Include the footprint beyond each border so thin obstacles and surfaces
+// crossing a seam refine both sides. Inspect terrain vertices, not just corners.
+function refinement({ rows, field }, { bounds: { min }, resolution, profile }) {
+  return (x0, z0, x1, z1) => {
+    const left = min[0] + x0 * resolution - profile.radius;
+    const right = min[0] + x1 * resolution + profile.radius;
+    const top = min[2] + z0 * resolution - profile.radius;
+    const bottom = min[2] + z1 * resolution + profile.radius;
+    if (rows.some(({ bounds: b }) => b.min.x <= right && b.max.x >= left &&
+        b.min.z <= bottom && b.max.z >= top)) return true;
+    if (!field) return false;
+    const { minX, minZ, maxX, maxZ } = field.bounds;
+    if (right < minX || left > maxX || bottom < minZ || top > maxZ) return false;
+    if (left < minX || right > maxX || top < minZ || bottom > maxZ) return true;
+    const x = Math.floor((left - minX) / field.step), z = Math.floor((top - minZ) / field.step);
+    const endX = Math.min(field.columns - 1, Math.ceil((right - minX) / field.step));
+    const endZ = Math.min(field.rows - 1, Math.ceil((bottom - minZ) / field.step));
+    const y = field.sample(x, z);
+    for (let j = z; j <= endZ; j++) for (let i = x; i <= endX; i++) {
+      if (field.sample(i, j) !== y) return true;
+    }
+    return false;
+  };
+}
+
 export function bakeGraph(geometry, settings, fingerprint, source) {
-  const { width, depth } = dimensions(settings);
+  const { width, depth, tiled } = dimensions(settings);
   const { resolution, bounds: { min } } = settings;
   const { heights, valid, path } = crossings(geometry, settings);
-  const columns = [], nodes = [];
-  for (let z = 0; z < depth; z++) for (let x = 0; x < width; x++) {
-    const column = columns.length, ids = [];
-    columns.push(ids);
+  const grid = tiled && tileGrid(width, depth, resolution, refinement(geometry, settings));
+  const columns = new Map(), nodes = [];
+  const samples = grid ? grid.columns : Array(width * depth).keys();
+  for (const column of samples) {
+    const ids = [], x = column % width, z = Math.floor(column / width);
+    columns.set(column, ids);
     const px = min[0] + x * resolution, pz = min[2] + z * resolution;
     for (const y of heights(px, pz)) {
       const point = new Vector3(px, y, pz);
@@ -65,9 +93,12 @@ export function bakeGraph(geometry, settings, fingerprint, source) {
   let edgeCount = 0, bendBytes = 0;
   for (const directions of [cardinals, diagonals]) for (const node of nodes) {
     const x = node.column % width, z = Math.floor(node.column / width);
-    for (const [dx, dz] of directions) {
+    const offsets = grid ? Array.from(grid.neighbors(node.column), id =>
+      [id % width - x, Math.floor(id / width) - z]) : directions;
+    for (const [dx, dz] of offsets) {
+      if (Boolean(dx && dz) !== (directions === diagonals)) continue;
       if (x + dx < 0 || x + dx >= width || z + dz < 0 || z + dz >= depth) continue;
-      for (const id of columns[node.column + dx + dz * width]) {
+      for (const id of columns.get(node.column + dx + dz * width)) {
         if (dx && dz) {
           const via = col => node.edges.some(([j]) => nodes[j].column === col && nodes[j].edges.some(([k]) => k === id));
           if (!via(node.column + dx) || !via(node.column + dz * width)) continue;
@@ -83,7 +114,7 @@ export function bakeGraph(geometry, settings, fingerprint, source) {
   }
   const regionCount = regions(nodes);
   const layers = nodes.map(({ column, point, region, edges }) => [column, point.y, region, edges]);
-  const bytes = new TextEncoder().encode(JSON.stringify({ format, fingerprint, width, depth, layers, source }));
+  const bytes = new TextEncoder().encode(JSON.stringify({ format, fingerprint, width, depth, fine: grid ? grid.fine : undefined, layers, source }));
   checkLimit('bytes', bytes.length);
-  return { bytes, counts: { columnCount: columns.length, layerCount: nodes.length, edgeCount, regionCount, byteLength: bytes.length } };
+  return { bytes, counts: { columnCount: columns.size, layerCount: nodes.length, edgeCount, regionCount, byteLength: bytes.length } };
 }

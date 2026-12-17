@@ -1,20 +1,18 @@
 # VRBridge handoff
 
-December 17, 2026 · `main` · `0.3.28`
+December 17, 2026 · `main` · `0.3.29`
 
 ## Changes in this push
 
-- Brought shared position expressions, controller casts, navigation improvements, player spawn settings, animation clips, articulated assemblies and animated GLB import and export to main.
-
-- Added group-owned state, volume ownership and typed controller hit routing.
-- Added revisioned assembly capture and replacement, viewer-local spawning and retirement, saved budgets and offline waves.
-- Preserved live copies across compatible reconnects and added lifecycle diagnostics. See [the API](API.md#viewer-local-spawning-and-retirement) and [phase log](SPAWNING_TODO.md).
+Oversized navigation bakes now use variable-resolution tiles behind one map ID. Tiles share boundary samples. The planner searches a directed tile graph, then routes inside the chosen corridor and retries across the full graph if needed. Existing bindings and actions work offline without a map switch. See the [API](API.md) for local snap distances and limits.
 
 ## Verification
 
-All 222 tests passed with `node --test` including loopback transport. Tests covered offline waves, reconnects, dependency changes, shared audio and 70 revision changes. The Apple M2 desktop benchmark returned registrations to baseline after every one of 500 measured waves. Post-GC heap rose about 61 kB over the final 250 waves.
+All 225 tests passed with `node --test`, including loopback transport, offline movement, reload, mixed-resolution detours and one-way drops. The [Apple M2 benchmark](benchmarks/navigation-release.md#large-map-comparison-0329) baked 65,353 columns for a mostly open 500 × 500 m map at 0.25 m requested spacing in 3.03 seconds. The route query took 7.2 ms.
 
 ## Remaining work
+
+Measure tiled routing on Quest 3 with rendering active. Dense geometry can exhaust the shared column budget. Rebakes still replace the full map. Evaluate selective rebaking and route quality on complex layouts.
 
 Run the [Quest 3 spawning workload](benchmarks/spawning.md) to qualify endurance, memory, frame performance and input latency before finalizing spawn limits. Phase 5 remains open for hardware qualification.
 

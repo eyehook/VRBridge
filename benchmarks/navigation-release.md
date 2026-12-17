@@ -79,3 +79,14 @@ On an arm64 Mac, 100 warm in-process route queries per mode on the laser chase m
 - **Declarative and reusable.** Public operations describe the example. Server validation and saved definitions govern the viewer. The same solver, profile and trigger sources serve other groups without scene-specific runtime logic.
 - **Compact and inspectable.** Summary and capacity calls expose counts and limits. Graphs remain separate assets. Waypoints and bounded diagnostics are opt-in. Saved bindings, live progress and trigger failures have distinct inspection paths.
 - **Target cost.** Host data and browser parity are recorded above. Quest timing, missed frames, memory, route latency and input latency remain release gates.
+
+### Large map comparison, 0.3.29
+
+Run `node benchmarks/navigation-tiles.js`. One Apple M2 run with Node v24.24.0 used a 500 × 500 m ground plane and one low step near the center. The unsmoothed route went from (−249, 0, −249) to (249, 0, 177). Both routes measured 677.28 m. Load includes decoding, validation and router creation. Peak RSS is the cumulative process high-water mark across the two cases, including the worker.
+
+| Requested spacing | Columns | Asset bytes | Bake | Load | Query | Peak RSS so far |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 m uniform | 63,001 | 4,793,137 | 3,079 ms | 79 ms | 18 ms | 287,248 KiB |
+| 0.25 m adaptive | 65,353 | 5,110,116 | 3,025 ms | 152 ms | 7 ms | 413,136 KiB |
+
+These single samples establish feasibility on a mostly open map. Measure viewer memory, startup, request-to-movement latency and missed frames with rendering active on Quest 3. Include repeated trips through dense obstacles, disconnected floors and one-way crossings.

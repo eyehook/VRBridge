@@ -208,3 +208,36 @@ test('legacy map summaries survive until an explicit rebake supplies connector d
   assert.equal((await call('navigation.bake', { ...settings, mapId })).generation, 2);
   assert.equal((await call('navigation.findPath', query)).found, true);
 });
+
+test('automatic tiles join fine obstacles and open ground across reload and offline', async t => {
+  const { call, reload, viewer, connect } = await setup(t);
+  await call('scene.create', { type: 'box', position: [48,1,24], collidable: true,
+    geometry: { width: 0.05, height: 2, depth: 6 } });
+  const map = await call('navigation.bake', { ...settings, resolution: 0.25,
+    bounds: { min: [0,-1,0], max: [192,4,48] } });
+  assert.ok(map.columnCount < 131072);
+  const query = { mapId: map.mapId, start: [1,0,25], destination: [191,0,25] };
+  const route = await call('navigation.findPath', query);
+  assert.ok(route.found);
+  assert.ok(route.waypoints.some(([x,,z]) => Math.abs(x - 48) < 1 && Math.abs(z - 24) > 3));
+  assert.equal((await call('navigation.findPath', { ...query, snapDistance: 0.25 })).found, false);
+  await reload();
+  assert.deepEqual(await call('navigation.findPath', query), route);
+  await connect();
+  const bounds = { min: [34,-1,23], max: [38,3,26] };
+  await call('navigation.debug', { enabled: true, mapId: map.mapId, bounds });
+  globalThis.fetch.mock.mockImplementation(() => { throw new Error('offline'); });
+  const reply = await viewer.dispatch({ operation: 'navigation.debug', params: { ...query, enabled: true, bounds } });
+  assert.deepEqual(reply.result?.route, route);
+});
+
+test('a tiled route can descend a ledge but cannot climb back onto it', async t => {
+  const { call } = await setup(t);
+  await call('scene.create', { type: 'box', position: [12,0.15,12], walkable: true,
+    collidable: true, geometry: { width: 2, height: 0.3, depth: 2 } });
+  const { mapId } = await call('navigation.bake', { ...settings, resolution: 0.25,
+    bounds: { min: [0,-1,0], max: [240,4,36] } });
+  const start = [12,0.3,12], destination = [81,0,13];
+  assert.ok((await call('navigation.findPath', { mapId, start, destination })).found);
+  assert.equal((await call('navigation.findPath', { mapId, start: destination, destination: start })).reason, 'noRoute');
+});
