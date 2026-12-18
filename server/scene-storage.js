@@ -1,3 +1,4 @@
+import { animationStorage } from './animation-assets.js';
 import { loadMaps, stageMaps } from './navigation-storage.js';
 import { bindMaterial, storedObject } from './materials.js';
 import { createHeightfield } from '../client/heightfield.js';
@@ -23,16 +24,16 @@ const recipeSchema = definitions.createInstances.parameters.properties.recipe;
 const rowSchema = definitions.getInstances.response.properties.instances.items;
 
 
-function withDefaultLights(objects, nextId) {
+function defaultLights() {
   const defaults = [
     { name: 'Hemisphere', light: { kind: 'hemisphere', skyColor: '#e6efff', groundColor: '#8a7765', intensity: 2 } },
     { name: 'Directional', light: { kind: 'directional', color: '#ffffff', intensity: 3,
       direction: [-3, -5, -2].map(value => value / Math.sqrt(38)) } },
   ];
-  return [...objects, ...defaults.map((data, index) => ({
-    ...data, id: `object-${nextId + index + 1}`, type: 'light', position: [0, 0, 0],
+  return defaults.map((data, index) => ({
+    ...data, id: `object-${index + 1}`, type: 'light', position: [0, 0, 0],
     scale: [1, 1, 1], rotation: [0, 0, 0, 1], visible: true,
-  }))];
+  }));
 }
 
 export async function openSceneStorage(directory = sceneDirectory, writeManifest = writeFile) {
@@ -42,6 +43,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
   const mapDirectory = join(directory, 'navigation');
   let mapFiles = new Set();
   let assets = new Map();
+  const clips = animationStorage(directory);
   const initial = await load();
 
   async function load() {
@@ -50,13 +52,18 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       bytes = await readFile(file, 'utf8');
     } catch (error) {
       if (error.code === 'ENOENT') {
-        const objects = withDefaultLights([], 0);
+        const objects = defaultLights();
         return { nextId: objects.length, objects, collections: new Map() };
       }
       throw error;
     }
     try {
-      const { format, nextId, objects, navigationMaps = [], materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], clipAssets = [], assemblies = [], spawnLimits, paths = [], behaviors = {}, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion } = JSON.parse(bytes);
+      const manifest = JSON.parse(bytes);
+      if (manifest.format !== 9) throw new Error('Unsupported scene format. Expected format 9.');
+      Object.assign(manifest, await clips.load({
+        animations: manifest.animations, assemblies: manifest.assemblies, clipAssets: manifest.clipAssets,
+      }));
+      const { nextId, objects, navigationMaps = [], materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], clipAssets = [], assemblies = [], spawnLimits, paths = [], behaviors = {}, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion } = manifest;
       if (invalid(materials, definitions.listMaterials.response) || new Set(materials.map(m => m.id)).size !== materials.length) {
         throw new Error('Invalid saved materials.');
       }
@@ -69,7 +76,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
           bindMaterial(o, {}, library);
         } else if (o.overrides !== undefined) throw new Error('Orphaned material overrides.');
       }
-      if ((format !== 5 && format !== 6 && format !== 7 && format !== 8) || !Number.isSafeInteger(nextId) || nextId < 0 ||
+      if (!Number.isSafeInteger(nextId) || nextId < 0 ||
           invalid(objects, { type: 'array', items: definitions.get.response }) || invalid(floor, floorSchema) || typeof floorVisible !== 'boolean' || invalid(viewDistance, viewDistanceSchema) || invalid(fog, fogSchema) ||
           invalid(sky, skySchema) || invalid(terrain, terrainSelection) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
@@ -82,7 +89,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
         throw new Error('Invalid saved locomotion settings.');
       }
       const lights = objects.filter(object => object.type === 'light');
-      if (lights.length > maxLights || (format === 5 && lights.length) || lights.some(({ light }) => lightNeedsDirection(light))) {
+      if (lights.length > maxLights || lights.some(({ light }) => lightNeedsDirection(light))) {
         throw new Error('Invalid saved lighting configuration.');
       }
       let particleCapacity = 0;
@@ -159,7 +166,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       mapFiles = new Set(maps.map(row => row.file));
       // Cross-references are validated after animation restoration in createSceneState.
       return {
-        nextId: format === 5 ? nextId + 2 : nextId, objects: format === 5 ? withDefaultLights(objects, nextId) : objects,
+        nextId, objects,
         navigationMaps: maps, collections, materials, animations, clipAssets, assemblies, spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion,
       };
     } catch (error) {
@@ -196,10 +203,13 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       }
       const maps = await stageMaps(mapDirectory, navigationMaps, mapFiles, staged, signal);
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
-      await writeManifest(temporary, JSON.stringify({ format: maps.length ? 8 : 7, ...(maps.length ? { navigationMaps: maps } : {}), objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      const animationFiles = await clips.stage({ animations, assemblies, clipAssets }, staged, signal);
+      ({ animations, assemblies, clipAssets } = animationFiles.body);
+      await writeManifest(temporary, JSON.stringify({ format: 9, ...(maps.length ? { navigationMaps: maps } : {}), objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;
+      await animationFiles.committed();
       const previousFiles = mapFiles;
       mapFiles = new Set(maps.map(row => row.file));
       await Promise.all([...previousFiles].filter(name => !mapFiles.has(name))

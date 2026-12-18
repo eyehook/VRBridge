@@ -12,7 +12,6 @@ import { createScreenshots } from './screenshots.js';
 import { handleMesh } from './meshes.js';
 import { serveTexture } from './textures.js';
 import { createApi } from './api.js';
-import { migrateSceneAssets } from './scene-paths.js';
 import { openScene } from './scene.js';
 
 function integer(name, fallback, minimum, maximum) {
@@ -46,9 +45,7 @@ const readTranscript = createTranscriptReader(process.env.VRBRIDGE_TRANSCRIPT_FI
 const transport = createTransport(server, {
   version, timeoutMs, maxResponseBytes: 8 * 1024 * 1024, sceneSnapshot: () => scene.snapshot(),
 });
-const finishMigration = await migrateSceneAssets();
 const scene = await openScene(limits, transport);
-await finishMigration();
 const screenshots = createScreenshots(transport);
 const execute = createApi(scene, screenshots, transport.execute, { version, maxRequestBytes, connected: transport.connected });
 

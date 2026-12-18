@@ -1,3 +1,4 @@
+import { animationDecoder } from './animation-assets.js';
 import { sampleBlockers } from './navigation-blockers.js';
 import { createNavigationMotion } from './navigation-motion.js';
 import { createNavigationMaps } from './navigation-maps.js';
@@ -103,6 +104,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
   const emission = new Map();
   const runtimePlayback = new Map();
+  const { decode, signature } = animationDecoder();
   const authoredPlayback = new Map();
   const authoredParticlePlayback = new Map();
   const pivotPoint = new THREE.Vector3();
@@ -1034,6 +1036,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
 
   async function render(message, signal, staging = false) {
     signal?.throwIfAborted();
+    if (!staging) message = decode(message);
     switch (message.type) {
       case 'scene.transaction':
         await transaction(message, signal);
@@ -1086,8 +1089,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         }
         animations.clear();
         for (const track of incoming) {
-          if (authoredPlayback.get(track.id) !== JSON.stringify(track)) runtimePlayback.delete(track.id);
-          authoredPlayback.set(track.id, JSON.stringify(track));
+          const definition = signature(track);
+          if (authoredPlayback.get(track.id) !== definition) runtimePlayback.delete(track.id);
+          authoredPlayback.set(track.id, definition);
           animations.set(track.id, runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
         }
         for (const track of survivors) animations.set(track.id, track);
@@ -1179,7 +1183,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           byTarget.delete(id);
         }
         for (const track of message.animations ?? []) {
-          authoredPlayback.set(track.id, JSON.stringify(track));
+          authoredPlayback.set(track.id, signature(track));
           storeAnimation(runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
         }
         if (message.animations?.length) indexAnimations();
@@ -1220,7 +1224,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           if (track) {
             runtimePlayback.delete(id);
             const next = { ...track, playback };
-            authoredPlayback.set(id, JSON.stringify(next));
+            authoredPlayback.set(id, signature(next));
             animations.set(id, next);
           }
         }
@@ -1231,7 +1235,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         for (const id of message.deleted) forgetAnimation(id);
         for (const track of hydrateAnimations(message.upsert, message.paths)) {
           runtimePlayback.delete(track.id);
-          authoredPlayback.set(track.id, JSON.stringify(track));
+          authoredPlayback.set(track.id, signature(track));
           storeAnimation(track);
         }
         indexAnimations();

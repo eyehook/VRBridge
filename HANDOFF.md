@@ -1,20 +1,22 @@
 # VRBridge handoff
 
-December 17, 2026 · `main` · `0.3.37`
+December 17, 2026 · `main` · `0.3.39`
 
 ## Changes in this push
 
-Raised the default managed-object authoring limit from 128 to 1,024. The launcher still accepts `VRBRIDGE_MAX_OBJECTS` to configure a lower limit. Updated the README.
+Shared animation samples across tracks and assembly templates while preserving independent playback. Format 9 stores compressed, content-addressed files in `scene-data/clips/`. Viewer updates include each required sequence once. Removed older scene readers, asset migration and inline animation messages. Copy the entire scene directory when moving a scene.
 
-The local scene also gained a sidearm smoke tracer with 21 irregularly spaced puffs along the first 18 meters of its firing ray. The puffs rise, expand and fade, and spawn jitter was reduced by 25%. This scene edit is saved in the Git-ignored `scene-data/` directory.
+Converted four bundled examples. The active scene and five archives were also converted locally and remain Git-ignored.
 
 ## Verification
 
-All 229 tests passed with `node --test`. Verified the default limit directly through the application's limit configuration.
+All 231 tests passed with `node --test`. Verified server initialization for all ten scenes. The 507-object scene went from 5,290,983 bytes inline to 360,138 bytes of manifest plus 290,661 bytes of animation files. The format 9 benchmark verified a save and reload.
 
-The user reported good performance at the current 507-object scene size and confirmed that the smoke tracer worked. Verified the reduced jitter settings through the bridge API. The full 1,024-object limit has not been measured on Quest.
+On Quest 3, the 0.3.38 shared viewer recorded 1,347 frames and four estimated misses in 15 seconds at 90 Hz. See [animation measurements](benchmarks/animation-assets.md).
 
 ## Remaining work
+
+Repeat the Quest run with the format 9-only build. Measure browser memory and GPU frame times and compare against the prior viewer under matching conditions.
 
 Monitor Quest frame times as the scene grows toward the new object limit. The smoke tracer currently extends 18 meters even when a bullet hits closer to the muzzle.
 

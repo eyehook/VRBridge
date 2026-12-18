@@ -1,3 +1,5 @@
+import { openSceneStorage } from '../server/scene-storage.js';
+import { fileURLToPath } from 'node:url';
 import { audio } from './audio-fixture.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -14,7 +16,7 @@ const forward = new Vector3(0, 0, -1);
 test('the restored gallery transfers hands, hits moving ducks and refills off to the side offline', async t => {
   let clock = 1000;
   t.mock.method(performance, 'now', () => clock);
-  const initial = JSON.parse(await readFile(gallery, 'utf8'));
+  const initial = (await openSceneStorage(fileURLToPath(new URL('.', gallery)))).initial;
   const findTrigger = name => initial.behaviors.trigger.find(row => row.definition.name === name).id;
   const filters = initial.behaviors.trigger.filter(row => row.definition.source.cast);
   const sparks = initial.objects.filter(o => o.particles);

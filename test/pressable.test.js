@@ -1,3 +1,5 @@
+import { openSceneStorage } from '../server/scene-storage.js';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
@@ -409,7 +411,7 @@ test('thumbstick axes mix with pressables, validate and survive a reload', async
 });
 
 test('Prism paddle follows analog deflection, holds on release and clamps at the rails', async () => {
-  const initial = JSON.parse(await readFile(new URL('../examples/prism/scene-data/scene.json', import.meta.url)));
+  const initial = (await openSceneStorage(fileURLToPath(new URL('../examples/prism/scene-data/', import.meta.url)))).initial;
   const { run, scene, tick } = await fixture(initial);
   const [{ id }] = await run('control.list');
   const paddle = scene.getObjectByName('Slider');

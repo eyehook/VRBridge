@@ -701,19 +701,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
       await viewer.close();
       await stopBridge();
-      const oldUploads = join(checkout, 'uploads');
-      await rename(join(sceneDir, 'textures'), oldUploads);
-      await rename(join(sceneDir, 'meshes'), join(oldUploads, 'meshes'));
-      await rename(join(instancesDir, asset), join(sceneDir, asset));
       base = await startBridge();
       assert.deepEqual((await call('texture.list')).result, [wood]);
       assert.deepEqual(Buffer.from(await (await fetch(base + '/assets/' + wood.id)).arrayBuffer()), woodPng);
       assert.equal((await call('mesh.list')).result.length, 3);
       assert.deepEqual(Buffer.from(await (await fetch(base + '/mesh/uploads/' + meshId)).arrayBuffer()), archBytes(0.5));
       assert.deepEqual(await readdir(instancesDir), [asset]);
-      await assert.rejects(readFile(join(sceneDir, asset)), { code: 'ENOENT' });
-      await assert.rejects(readFile(join(oldUploads, wood.id, 'image')), { code: 'ENOENT' });
-      await assert.rejects(readFile(join(oldUploads, 'meshes', meshId, 'mesh.bin')), { code: 'ENOENT' });
       viewer = await connect();
       await render(await viewer.next());
       await renderDelta(100000);
@@ -936,7 +929,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(mesh.getWorldPosition(new Vector3()).toArray(), [3, 3, 0]);
 
     const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
-    assert.equal(manifest.format, 7);
+    assert.equal(manifest.format, 9);
     assert.deepEqual(manifest.objects.find(object => object.id === group.id), group);
     assert.deepEqual(manifest.objects.find(object => object.id === child.id), child);
   });

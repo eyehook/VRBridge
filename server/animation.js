@@ -1,3 +1,4 @@
+import { animationId } from './animation-assets.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
 import { animationEasing as easing, animationTime as time, pathMotion as motion, relativePosition, rgb, tuple,
@@ -602,7 +603,14 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     const shared = { syncId, ...(layer ? { layer } : {}), ...(name !== undefined ? { name } : {}), easing, loop, speed };
     const tracks = new Map(getTracks());
     const upsert = [];
+    const sequences = new Map();
+    for (const { keyframes } of tracks.values()) if (keyframes) sequences.set(animationId(keyframes), keyframes);
     function stage(track) {
+      if (track.keyframes) {
+        const id = animationId(track.keyframes);
+        track.keyframes = sequences.get(id) ?? track.keyframes;
+        sequences.set(id, track.keyframes);
+      }
       checkConflicts(track, [...tracks.values()].filter(other => other.targetId === track.targetId));
       const next = upsert.length ? { ...track, playback: upsert[0].playback } : anchor(track, 0, 'paused', 0);
       tracks.set(next.id, next);

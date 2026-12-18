@@ -72,7 +72,7 @@ Give Codex a PNG or JPEG and ask it to upload the image as a named texture, appl
 
 Upload WAV or MP3 effects with [the sound API](API.md#sound-effects). Play them from a controller or physical button, attach a looping sound to an animated group, or test a clip with `action.execute`. Click the viewer or enter VR to enable audio.
 
-To back up the scene, stop VRBridge and copy the entire `scene-data/` directory. To restore it, put that directory back before starting the bridge. Move or delete the directory while the bridge is stopped to start with an empty scene and asset library. Screenshots stay in `screenshots/`. On startup, VRBridge 0.2.2 moves legacy meshes and textures into `scene-data/` and preserves their IDs.
+To back up the scene, stop VRBridge and copy the entire `scene-data/` directory. To restore it, put that directory back before starting the bridge. Move or delete the directory while the bridge is stopped to start with an empty scene and asset library. Screenshots stay in `screenshots/`. Include the `clips/` directory when copying animated scenes.
 
 ## Repeated meshes
 
@@ -86,7 +86,7 @@ Use [atomic batches](API.md#validate-a-planned-scene-update) to build a complete
 
 Meshes, groups, instance collections, and particle emitters can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](API.md#parenting).
 
-The bridge saves scenes in manifest format 7 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](API.md#lighting) to edit them or attach a point light to a moving group.
+The bridge reads and writes only manifest format 9 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](API.md#lighting) to edit them or attach a point light to a moving group.
 
 At startup the bridge checks referenced meshes, textures, and terrain. Warnings identify unavailable assets and their affected scene components. Missing meshes are omitted from rendering, object textures fall back to the base material, and unavailable floor and sky textures use their default appearances. Unavailable active terrain falls back to the flat floor. Scatter collections that depend on unavailable terrain keep their recipes, but their placements are unavailable until the terrain is restored and the bridge restarted, or the recipe is replaced. These fallbacks preserve the saved asset references.
 

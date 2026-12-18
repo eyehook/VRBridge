@@ -1,6 +1,7 @@
+import { openSceneStorage } from '../server/scene-storage.js';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { Scene, Vector3 } from 'three';
 import { createRegistry } from '../client/operations.js';
 import { createSceneRenderer } from '../client/scene.js';
@@ -114,7 +115,7 @@ test('slide removes normal velocity, stop holds, reset restores the authored pos
 });
 
 test('Prism serves, breaks a brick, misses and restores the serve without an external loop', async () => {
-  const {run,tick,scene} = await fixture(JSON.parse(await readFile(new URL('../examples/prism/scene-data/scene.json',import.meta.url))));
+  const {run,tick,scene} = await fixture((await openSceneStorage(fileURLToPath(new URL('../examples/prism/scene-data/', import.meta.url)))).initial);
   const serve = (await run('trigger.list')).find(t=>t.definition.name==='Serve');
   tick(0);
   await run('trigger.invoke',{id:serve.id});
@@ -162,7 +163,7 @@ test('a pass-through collision fires once across frames inside a thick box', asy
 });
 
 test('Prism can clear all bricks with ordinary analog input and no bridge updates', async () => {
-  const initial = JSON.parse(await readFile(new URL('../examples/prism/scene-data/scene.json', import.meta.url)));
+  const initial = (await openSceneStorage(fileURLToPath(new URL('../examples/prism/scene-data/', import.meta.url)))).initial;
   const { run, tick, scene } = await fixture(initial);
   const serve = (await run('trigger.list')).find(t => t.definition.name === 'Serve');
   const paddle = scene.getObjectByName('Slider');
@@ -182,7 +183,7 @@ test('Prism can clear all bricks with ordinary analog input and no bridge update
 });
 
 test('Prism aims continuously from vertical to ±60 degrees without changing speed', async () => {
-  const initial = JSON.parse(await readFile(new URL('../examples/prism/scene-data/scene.json', import.meta.url)));
+  const initial = (await openSceneStorage(fileURLToPath(new URL('../examples/prism/scene-data/', import.meta.url)))).initial;
   const { run, tick } = await fixture(initial);
   const [{ id }] = await run('motion.list');
   const [paddle] = await run('control.list');

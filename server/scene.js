@@ -34,6 +34,7 @@ import { inspectTransformOperation, geometryDefaults, geometryIssue, markOperati
 import { createRegistry, object as schemaObject, invalid, OperationError } from '../client/operations.js';
 import { packInstances, transformBytes, unpackTransforms } from '../client/instance-format.js';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
+import { packAnimations } from './animation-assets.js';
 import { openSceneStorage } from './scene-storage.js';
 import { applyBatchOperation, validateBatch, validateBatchOperation } from './scene-validation.js';
 import { prepareInstance, selectInstances } from './instances.js';
@@ -194,9 +195,11 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
 }
 
 export function createSceneState(limits, {
-  initial, save: persist, readMap, publish, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
+  initial, save: persist, readMap, publish: send, queryViewer, terrainAsset = null, meshMetadata, meshBounds = readMeshBounds, textureMetadata,
   validationTracks, sounds = new Map(),
 }) {
+  // Draft changes are combined before packing the whole transaction.
+  const publish = validationTracks ? send : (message, binary) => send(packAnimations(message), binary);
   let { nextId, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
   function validateView(settings, asset) {
     const { fog, viewDistance, terrain } = settings;
@@ -1989,12 +1992,12 @@ export function createSceneState(limits, {
       for (const [id, collection] of collections) {
         if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
       }
-      yield [{ type: 'scene.snapshot', ...spawnLibrary(), ...(navigationMaps.length ? mapSnapshot() : {}), objects: [...objects.values()], floor, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion,
+      yield [packAnimations({ type: 'scene.snapshot', ...spawnLibrary(), ...(navigationMaps.length ? mapSnapshot() : {}), objects: [...objects.values()], floor, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion,
         ...(sounds.size ? { sounds: [...sounds.keys()] } : {}),
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, clearEpoch, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),
         ...(tracks.size || paths.size ? animationPayload([...tracks.values()],
-          new Map([...paths].map(([id, asset]) => [id, asset.path]))) : {}) }];
+          new Map([...paths].map(([id, asset]) => [id, asset.path]))) : {}) })];
       for (const [id, { rows }] of collections) {
         if (rows.size) yield [{ type: 'scene.instances', id }, packInstances(rows)];
       }
