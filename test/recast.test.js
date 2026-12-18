@@ -68,8 +68,8 @@ async function fixture(t) {
     load,
     reconnect,
     downloads: () => downloads,
-    tick: (frames = 1) => {
-      for (let i = 0; i < frames; i++) render.tick((time += 1000 / 60), []);
+    tick: (frames = 1, events = []) => {
+      for (let i = 0; i < frames; i++) render.tick((time += 1000 / 60), i === 0 ? events : []);
     },
   };
 }
@@ -326,6 +326,39 @@ test('weighted traversal changes the route and movement actions use shared posit
   tick(30);
   assert.ok((await get()).destination);
   await run('scene.clear');
+});
+
+test('controller reset restores the authored agent position and resumes pursuit offline', async t => {
+  const { run, tick, load } = await fixture(t);
+  const { id: mapId } = await run('navigation.bake', { settings });
+  const start = [-6, 0, 0];
+  const { id: target } = await run('group.create', { label: 'Runner', position: start });
+  const { id: marker } = await run('group.create', { label: 'Goal', position: [6, 0, 0] });
+  const { id } = await run('navigation.create', {
+    mapId, target, profile: 'walker', destination: { ref: 'entity', id: marker },
+    pursue: true, autoStart: true, speed: 2,
+  });
+  const { id: trigger } = await run('trigger.create', {
+    source: { type: 'controller', hand: 'right', button: 'primary', event: 'press' },
+    actions: [{ type: 'navigation.reset', target: id }],
+  });
+  await load();
+  globalThis.fetch = () => { throw Error('offline'); };
+  const inspect = () => run('navigation.inspect', { id });
+  tick(120);
+  const before = await inspect();
+  assert.equal(before.status, 'moving');
+  assert.ok(before.foot[0] > start[0] + 1);
+  tick(1, [{ hand: 'right', button: 4, event: 'press' }]);
+  const reset = await inspect();
+  assert.deepEqual(reset.foot, start);
+  assert.equal(reset.status, 'planning');
+  assert.equal(reset.request, before.request + 1);
+  assert.equal((await run('trigger.inspect', { id: trigger })).last.error, undefined);
+  tick(120);
+  const after = await inspect();
+  assert.equal(after.status, 'moving');
+  assert.ok(after.foot[0] > start[0] + 1);
 });
 
 test('the standalone brick assembly loads without agent or surface tables', async () => {

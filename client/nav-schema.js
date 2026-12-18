@@ -157,7 +157,7 @@ export const agentSchema = object(
 const event = { enum: ['arrived', 'unreachable', 'blocked'] };
 export const navSource = all({ type: { enum: ['navigation'] }, navigation: id, event });
 export const navMatch = all({ event, position: point, request: count });
-export const navActions = ['stop', 'start', 'pursue', 'wander'].map(name =>
+export const navActions = ['stop', 'start', 'reset', 'pursue', 'wander'].map(name =>
   all({
     type: { enum: ['navigation.' + name] },
     target: id,

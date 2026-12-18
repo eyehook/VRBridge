@@ -419,6 +419,13 @@ export function createNavigation(scene, managed, resolve, physics) {
     switch (action.type) {
       case 'navigation.start':
         return request(a, a.d.destination, a.d.pursue);
+      case 'navigation.reset': {
+        const root = managed.get(a.d.target).data;
+        a.foot = [...root.position];
+        a.foot[1] -= a.d.offset ?? 0;
+        a.yaw = 2 * Math.atan2(root.rotation[1], root.rotation[3]);
+        return request(a, a.d.destination, a.d.pursue);
+      }
       case 'navigation.goTo':
         return request(a, action.position);
       case 'navigation.pursue':
