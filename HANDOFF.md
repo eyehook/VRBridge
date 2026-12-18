@@ -1,14 +1,16 @@
 # VRBridge handoff
 
-December 18, 2026 · `main` · `0.3.45`
+December 18, 2026 · `main` · `0.3.46`
 
 ## Changes
+
+Removed the obsolete top-level spawning TODO and Recast architecture documents. The API reference and benchmark results retain their existing coverage.
 
 Added the temporary `navigation.reset` action to restore an agent's authored pose and restart its saved navigation request. The local bricks and eight-ball pursuit scenes are archived under `scene-archive/bricks` and `scene-archive/pathfinding-test`. The active local scene is the manually converted zombie district with ten animated Recast agents, headset pursuit, automatic route retries, and fixed-position respawns. The original is preserved under `scene-archive/zombie`. Scene data and archives are Git-ignored.
 
 Added [live collider queries](API.md#live-collider-queries), collider visibility triggers and [saved surface queries](API.md#query-saved-geometry). Detour JS omits wall distance, so the adapter searches connected polygon edges with a 2,048-polygon limit. Ray results expose XZ because the binding returns no polygon corridor. Existing volume queries remain available.
 
-Replaced the custom grid engine with local Recast and Detour 0.44.0. See [architecture](RECAST.md), [API](API.md#recast-navigation) and the [pursuit example](examples/recast-pursuit.json). The worker builds tiled surfaces from authored geometry and fixed colliders. The viewer runs local queries, crowd motion, off-mesh links, pursuit and moving obstacle carving. Rebuild after static edits. Old grid maps and agent definitions require manual scene conversion.
+Replaced the custom grid engine with local Recast and Detour 0.44.0. See the [API](API.md#recast-navigation) and the [pursuit example](examples/recast-pursuit.json). The worker builds tiled surfaces from authored geometry and fixed colliders. The viewer runs local queries, crowd motion, off-mesh links, pursuit and moving obstacle carving. Rebuild after static edits. Old grid maps and agent definitions require manual scene conversion.
 
 ## Verification
 
