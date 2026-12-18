@@ -14,3 +14,6 @@ export async function checkAssetFile(path) {
   if (!file.isFile() || !file.size) throw new Error('Expected a nonempty asset file.');
   await access(path, constants.R_OK);
 }
+
+// Staged bytes are never part of the scene definition or the viewer snapshot.
+export const surfacePayload = Symbol('surfacePayload');

@@ -1,10 +1,6 @@
+import { createNavigation } from './nav-runtime.js';
 import { createPhysics } from './physics.js';
 import { animationDecoder } from './animation-assets.js';
-import { sampleBlockers } from './navigation-blockers.js';
-import { createNavigationMotion } from './navigation-motion.js';
-import { createNavigationMaps } from './navigation-maps.js';
-import { createNavigationDebug } from './navigation-debug.js';
-import { navigationOperations } from './navigation-schema.js';
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
@@ -56,53 +52,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let sampleTime = 0;
 
   const positions = new Map();
-  let bakedGeometry = new Set();
   const visibility = new Map();
-  const missingObjects = new Map();
-  let blockerIds;
-  function sampleNavigationBlockers() {
-    if (!blockerIds) {
-      blockerIds = new Set(mapSnapshot.navigationBlockers);
-      for (const copy of spawning.live.values()) {
-        for (const node of copy.nodes) if (node.collidable) blockerIds.add(node.id);
-      }
-      // Direct actions may reveal or move colliders omitted from the bake.
-      if (visibility.size || positions.size) {
-        function includeRevealed(id, data) {
-          if (!data.collidable) return;
-          for (let node = data; node; node = managed.get(node.parent?.id)?.data) {
-            if (positions.has(node.id) || (node.visible === false && visibility.get(node.id))) {
-              blockerIds.add(id);
-              break;
-            }
-          }
-        }
-        for (const [id, entry] of managed) includeRevealed(id, entry.data);
-        for (const [id, data] of missingObjects) includeRevealed(id, data);
-      }
-    }
-    return sampleBlockers(blockerIds, managed, missingObjects, id => evaluateEntry(id, animationTime));
-  }
-  const mapCache = createNavigationMaps();
-  const navigation = createNavigationDebug(scene, mapCache);
-  const travel = createNavigationMotion(mapCache, id => managed.get(id)?.data, resolveBehaviorAnchor,
-    sampleNavigationBlockers);
-  let mapSnapshot = {}, bindings = [], navigationChanged = false;
-  function syncNavigation({ navigationMaps, navigationAssets, navigationBlockers, bakedGeometry: ids }) {
-    bakedGeometry = new Set(ids);
-    mapSnapshot = { navigationMaps, navigationAssets, navigationBlockers };
-    navigation.sync(mapSnapshot);
-    navigationChanged = true;
-  }
-  const bakedSupport = new Set();
-  function syncBakedSupport(ids = []) {
-    bakedSupport.clear();
-    for (const id of ids) {
-      bakedSupport.add(id);
-      const entry = managed.get(id);
-      if (visibility.delete(id) && entry) entry.mesh.visible = entry.data.visible;
-    }
-  }
   const emission = new Map();
   const runtimePlayback = new Map();
   const { decode, signature } = animationDecoder();
@@ -120,6 +70,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     const entry = managed.get(id);
     if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
   });
+  const navigation = createNavigation(scene, managed, resolveBehaviorAnchor, physics);
   let physicsRows, gravitySettings;
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
@@ -208,7 +159,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     for (const copy of spawning.live.values()) {
       for (const [kind, rows] of Object.entries(copy.behaviors)) (combined[kind] ??= []).push(...rows);
     }
-    blockerIds = undefined;
     physicsRows = combined.physics;
     gravitySettings = combined.gravitySettings;
     physics.sync(physicsRows, gravitySettings, reset);
@@ -218,11 +168,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function syncBehaviors(definitions, reset, edited) {
+    navigation.changed(reset, edited);
     authored = definitions ?? {};
     // Remove stale threshold sources before reading their baselines.
     reconcileCopies(true);
-    bindings = definitions?.navigation ?? [];
-    navigationChanged = true;
     for (const id of [...pressables.targets(), ...behavior.motions.keys()]) {
       const entry = managed.get(id);
       if (entry) applyTransform(entry.mesh, entry.data, noTracks, 0);
@@ -372,7 +321,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function positionOwned(id) {
-    return physics.owns(id) || travel.owns(id) || behavior.motions.has(id) || pressables.get(id) ||
+    return physics.owns(id) || navigation.owns(id) || behavior.motions.has(id) || pressables.get(id) ||
       byTarget.get(id)?.some(track => track.property === 'position');
   }
 
@@ -386,7 +335,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (positionOwned(id)) throw new OperationError('POSITION_OWNED', 'Position already driven for ' + id);
     const previous = positions.get(id);
     if (point) {
-      if (bakedGeometry.has(id)) throw new OperationError('NAVIGATION_CONFLICT', 'Cannot move baked geometry.');
       evaluateEntry(id, animationTime);
       if (entry.trackingStatus !== 'current') throw new OperationError('TRACKING_UNAVAILABLE', 'Parent tracking unavailable.');
       const local = mesh.parent.worldToLocal(localOffset.fromArray(point));
@@ -395,7 +343,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       override.segment = segment;
       positions.set(id, override);
     } else positions.delete(id);
-    if (Boolean(previous) !== Boolean(point)) blockerIds = undefined;
     evaluated.clear();
     applyTransform(mesh, data, byTarget.get(id) ?? noTracks, animationTime);
     evaluateEntry(id, animationTime);
@@ -417,14 +364,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
 
   function applyAction(action, batchTime = performance.now(), spawn) {
     const { type, target, value, time } = action;
+    if (type.startsWith('navigation.')) return navigation.execute(action);
     if (type.startsWith('physics.')) return physics.execute(action);
     if (type === 'assembly.spawn') return spawning.spawn(action, batchTime + clockOffset);
     if (type === 'spawn.despawn') return spawning.retire(target, spawn === target ? 'self' : 'explicit');
-    if (type.startsWith('navigation.')) {
-      travel.execute(action);
-      if (type === 'navigation.relocate') evaluated.clear();
-      return;
-    }
     if (type.startsWith('sound.')) return sound.execute(action, spawn);
     if (isPlayerAction(type)) {
       if (!playerMotion) throw new OperationError('PLAYER_UNAVAILABLE', 'The viewer has no player rig.');
@@ -467,9 +410,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (type === 'entity.setPosition' || type === 'entity.resetPosition') return place(entry, action.position);
     if (type === 'entity.setSegment') return placeSegment(entry, action);
     if (kind === 'entity') {
-      if (bakedSupport.has(target)) throw new OperationError('NAVIGATION_CONFLICT',
-        'Visibility of baked navigation support cannot change at runtime.');
-      if (visibility.get(target) !== value) blockerIds = undefined;
       visibility.set(target, value);
       entry.mesh.visible = value;
     } else if (operation === 'burst') {
@@ -485,13 +425,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   function applyTransform(mesh, data, tracks, now, parentWorld) {
     evaluator.evaluate(data, tracks, now, parentWorld);
     controls.sample(tracks, evaluator);
+    navigation.apply(data.id, evaluator);
     const override = positions.get(data.id);
     if (override) evaluator.position.copy(override.local);
     if (override?.segment) {
       evaluator.rotation.copy(override.segment.rotation);
       evaluator.scale.z = override.segment.depthScale;
     }
-    if (data.type === 'group') travel.apply(data.id, evaluator);
     if (!physics.owns(data.id)) {
       mesh.position.copy(evaluator.geometryPosition(data.pivot));
       mesh.quaternion.copy(evaluator.rotation);
@@ -542,7 +482,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (worldPaths.has(id) || motion) parentNode?.updateWorldMatrix(true, false);
     const tracks = byTarget.get(id);
     const pressable = pressables.get(id);
-    if (tracks || pressable || motion || travel.owns(id)) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
+    if (tracks || pressable || motion || navigation.owns(id)) applyTransform(mesh, data, tracks ?? noTracks, now, parentNode?.matrixWorld);
     if (motion) {
       localOffset.copy(motion.offset);
       if (parentNode) localOffset.applyMatrix3(inverseParent.setFromMatrix4(parentNode.matrixWorld).invert());
@@ -574,7 +514,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         if (seat) playerMotion.sampleSeat(resolveBehaviorAnchor({ ref: 'entity', id: seat.targetId }));
       }
     }
-    for (const id of travel.targets()) evaluateEntry(id, now);
+    for (const id of navigation.targets()) evaluateEntry(id, now);
     for (const id of behavior.motions.keys()) evaluateEntry(id, now);
     for (const id of framed) evaluateEntry(id, now);
     for (const id of byTarget.keys()) evaluateEntry(id, now);
@@ -604,13 +544,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     pressableFrame = undefined;
     particleFrameTime = frameTime;
     if (behavior.motions.size && behavior.advanceMotions(interactionFrame.dt)) tickSceneOnly(frameTime);
-    if (travel.advance(interactionFrame.dt)) tickSceneOnly(frameTime);
+    if (navigation.advance(interactionFrame.dt)) tickSceneOnly(frameTime);
     physics.advance(interactionFrame.dt, behavior.collision);
     const previous = lastCompletionTime ?? now;
     lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.
     if (behavior.evaluate(controllerEvents, true, pressables,
-      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now), frameTime / 1000, travel.drain())) tickSceneOnly(frameTime);
+      id => !controls.owns(id) && completedBetween(animations.get(id), previous, now), frameTime / 1000, navigation.drain())) tickSceneOnly(frameTime);
     particleFrameTime = undefined;
     pressables.finishFrame();
     sound.tick();
@@ -733,7 +673,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function remove(id) {
-    missingObjects.delete(id);
     errors.delete(id);
     const entry = managed.get(id);
     if (!entry) return;
@@ -764,7 +703,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   async function upsert(data, signal) {
-    missingObjects.delete(data.id);
     let entry = managed.get(data.id);
     if (data.light) {
       const { kind, color, skyColor, groundColor, intensity, range } = data.light;
@@ -878,7 +816,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       geometryAsset?.release();
       if (signal?.aborted) return;
       if (geometryAsset) remove(data.id);
-      missingObjects.set(data.id, data);
       console.warn('VRBridge could not render a scene object:', data.id, error);
       errors.set(data.id, {
         ...(geometryAsset ? { kind: 'mesh', assetId: data.meshId } : { kind: 'object' }),
@@ -1054,10 +991,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       case 'scene.transaction':
         await transaction(message, signal);
         break;
-      case 'scene.navigationMaps':
-        syncNavigation(message);
-        syncBakedSupport(message.bakedSupport);
-        break;
       case 'scene.path':
         if (message.added) ridePaths.set(message.added.id, message.added);
         if (message.deleted) ridePaths.delete(message.deleted);
@@ -1144,8 +1077,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           if (authoredParticlePlayback.get(object.id) !== signature) entry.particles.playback(authored, freshSession);
           authoredParticlePlayback.set(object.id, signature);
         }
-        syncNavigation(message);
-        syncBakedSupport(message.bakedSupport);
         syncBehaviors(message.behaviors, freshSession);
         setView?.(message);
         floorVisible = message.floorVisible ?? true;
@@ -1267,8 +1198,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         clearEpoch = message.clearEpoch ?? clearEpoch;
         spawning.reset();
         await spawning.load({}, signal);
-        syncNavigation({});
-        bakedSupport.clear();
         sound.reset();
         ridePaths.clear();
         unavailableScatter.clear();
@@ -1283,30 +1212,20 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         authoredParticlePlayback.clear();
         for (const id of managed.keys()) remove(id);
         errors.clear();
-        missingObjects.clear();
         animations.clear();
         byTarget.clear();
         break;
     }
-    blockerIds = undefined;
     if (staging) return;
     reconcileCopies();
-    // A transaction may deliver bindings, maps and newly cloned groups in
-    // any order. Reconcile only once the complete scene edit is installed.
-    if (navigationChanged) {
-      navigationChanged = false;
-      const prior = [...travel.targets()];
-      await travel.sync(bindings, mapSnapshot);
-      for (const id of prior) {
-        const entry = managed.get(id);
-        if (entry && !travel.owns(id)) applyTransform(entry.mesh, entry.data, noTracks, 0);
-      }
+    for (const id of await navigation.sync(authored, signal)) {
+      const entry = managed.get(id);
+      if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
     }
     for (const [id, override] of positions) {
       const entry = managed.get(id);
-      if (!entry || bakedGeometry.has(id) || positionOwned(id) || override.key !== positionKey(entry.data)) {
+      if (!entry || positionOwned(id) || override.key !== positionKey(entry.data)) {
         positions.delete(id);
-        blockerIds = undefined;
         if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
       }
     }
@@ -1326,7 +1245,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       sceneLoaded = true;
       syncFailure = undefined;
     }
-    return sound.failureCount + errors.size + [...unavailableScatter.keys()].filter(id => !errors.has(id)).length +
+    return navigation.failures() + sound.failureCount + errors.size + [...unavailableScatter.keys()].filter(id => !errors.has(id)).length +
       [...environment.values()].filter(({ status }) => status === 'fallback').length;
   }
   return Object.assign(render, {
@@ -1337,12 +1256,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     },
     readiness: () => ({ sceneLoaded, lastError: syncFailure ?? null }),
     registerDiagnostics(registry) {
-      registry.registerDefinition(navigationOperations.debug, navigation.debug);
       registry.registerDefinition(sceneLoadOperation, sceneLoad);
       registry.registerDefinition(inspectTransformOperation, inspectTransform);
     },
     registerBehaviors(registry) {
-      registry.registerDefinition(behaviorLiveOperations.inspectNavigation, travel.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAttachment, inspectAttachment);
       controls.register(registry);
       behavior.register(registry);
@@ -1353,6 +1270,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.spawnInspect, params => spawning.inspect(params, behavior.read));
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectClip);
+      navigation.register(registry);
       registry.registerDefinition(behaviorLiveOperations.inspectPhysics, ({ id }) => physics.inspect(id));
       registry.registerDefinition(behaviorLiveOperations.physicsStats, physics.stats);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));

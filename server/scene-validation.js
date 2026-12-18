@@ -30,17 +30,17 @@ export const applyBatchOperation = {
 
 const idCreators = new Set([
   'scene.clone', 'assembly.create', 'assembly.capture', 'assembly.instantiate', 'clip.create', 'clip.bind', 'material.create', 'scene.create', 'group.create', 'instances.create',
-  'path.create', 'animation.create', 'animation.clip', 'volume.create', 'trigger.create', 'physics.create', 'pressable.create', 'control.create',
-  'motion.create', 'timer.create', 'navigation.create',
+  'path.create', 'animation.create', 'animation.clip', 'volume.create', 'trigger.create', 'navigation.create', 'physics.create', 'pressable.create', 'control.create',
+  'motion.create', 'timer.create',
 ]);
 const authoringOperations = new Set([
-  ...idCreators, 'spawn.setLimits', 'clip.delete', 'assembly.delete', 'assembly.replace', 'navigation.replace', 'navigation.delete',
+  ...idCreators, 'spawn.setLimits', 'clip.delete', 'assembly.delete', 'assembly.replace',
   'material.update', 'material.delete', 'scene.update', 'scene.delete', 'scene.clear', 'scene.setLocomotion',
   'environment.update', 'environment.reset',
   'group.ungroup', 'parent.set',
   'instances.add', 'instances.update', 'instances.remove', 'instances.replace',
   'path.delete', 'animation.deleteClip', 'animation.setClipRoute', 'animation.follow', 'animation.update', 'animation.delete',
-  'volume.replace', 'volume.delete', 'trigger.replace', 'trigger.delete', 'physics.replace', 'physics.delete', 'physics.setSettings', 'pressable.replace', 'pressable.delete', 'control.replace', 'control.delete',
+  'volume.replace', 'volume.delete', 'trigger.replace', 'trigger.delete', 'navigation.replace', 'navigation.delete', 'physics.replace', 'physics.delete', 'physics.setSettings', 'pressable.replace', 'pressable.delete', 'control.replace', 'control.delete',
   'motion.replace', 'motion.delete', 'timer.replace', 'timer.delete', 'state.create', 'state.update', 'state.delete',
 ]);
 

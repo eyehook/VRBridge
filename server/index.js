@@ -83,14 +83,14 @@ async function handle(request, response) {
     await handleMesh(request, response, path === '/mesh/uploads' ? undefined : path.slice('/mesh/uploads/'.length));
     return;
   }
-  const navigation = /^\/navigation\/assets\/([a-f0-9]{64})$/.exec(path);
-  if (navigation) {
-    if (request.method !== 'GET' || ![undefined, 'same-origin'].includes(request.headers['sec-fetch-site'])) {
+  const surface = /^\/surfaces\/([a-f0-9]{64})$/.exec(path);
+  if (surface) {
+    if (request.method !== 'GET' || ![undefined,'same-origin'].includes(request.headers['sec-fetch-site'])) {
       return sendJson(response, 403, failure(null, 'FORBIDDEN', 'Use the same-origin viewer.'));
     }
-    const bytes = await scene.navigationAsset(navigation[1]).catch(() => null);
-    if (!bytes) return sendJson(response, 404, failure(null, 'NAVIGATION_UNAVAILABLE', 'Map unavailable.'));
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
+    const bytes = await scene.navigationAsset(surface[1]).catch(()=>null);
+    if (!bytes) return sendJson(response, 404, failure(null, 'OBJECT_NOT_FOUND', 'Surface unavailable.'));
+    response.writeHead(200, { 'Content-Type':'application/octet-stream', 'Cache-Control':'no-store' });
     return response.end(bytes);
   }
   if (path.startsWith('/terrain/assets/')) {

@@ -1,4 +1,4 @@
-import { navigationBinding, navigationInspect, navigationEvent, navigationMatch } from './navigation-schema.js';
+import { navActions, navLive, navMatch, navSource, mapSchema, agentSchema, mapOperations } from './nav-schema.js';
 import { conditionSchema, flowSchema } from './conditions.js';
 import { burstCount, burstResult } from './particle-schema.js';
 import { randomNumber } from './random-expression.js';
@@ -53,7 +53,7 @@ const source = choices(
   tagged('type', 'thumbstick', {
     hand: { enum: ['left', 'right'] }, direction: { enum: stickDirections }, event: { enum: ['enter', 'exit'] },
   }),
-  tagged('type', 'navigation', { navigation: id, event: navigationEvent }),
+  navSource,
   tagged('type', 'physics', { physics: id, event: { enum: ['start', 'end'] } }),
   tagged('type', 'pressable', { pressable: id, event: { enum: ['contact', 'press', 'release', 'cancel'] } }),
   tagged('type', 'timer', { timer: id, scope: timerScope }, ['scope']),
@@ -61,7 +61,7 @@ const source = choices(
   tagged('type', 'stateThreshold', {
     owner: stateOwner, key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling', 'either'] },
   }, ['owner']),
-  { ...tagged('type', 'update'), description: 'Once per viewer frame after timers and navigation events and before thresholds. deltaTime is capped at 0.1 seconds.' },
+  { ...tagged('type', 'update'), description: 'Once per viewer frame after timers and before thresholds. deltaTime is capped at 0.1 seconds.' },
   tagged('type', 'manual'),
 );
 
@@ -91,12 +91,11 @@ function positionActions(event) {
     tagged('type', 'spawn.despawn', { target: event ? tagged('ref', 'self') : tagged('ref', 'spawn', { id }) }),
     tagged('type', 'particles.burst', { target: id, count: burstCount, position: point,
       ...(event && { direction: tagged('ref', 'contactNormal') }) }, event ? ['direction'] : []),
+    tagged('type', 'navigation.goTo', { target: id, position: point }),
     tagged('type', 'entity.setPosition', { target: id, position: point }),
     tagged('type', 'entity.setSegment', {
       target: id, fromController: { enum: ['leftController', 'rightController'] }, position: point,
     }),
-    tagged('type', 'navigation.goTo', { target: id, destination: point }),
-    tagged('type', 'navigation.relocate', { target: id, position: teleport }),
     tagged('type', 'player.detach', { position: point }, ['position']),
     { ...tagged('type', 'player.teleport', { position: teleport }),
       description: 'Set the player rig origin to a world position in meters. Ends an active ride.' },
@@ -114,8 +113,8 @@ const commonActions = [
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [true] } }, ['anchor', 'volume']),
   tagged('type', 'sound.stop', { channel: id }),
   tagged('type', 'entity.resetPosition', { target: id }),
+  ...navActions,
   ...stateActions,
-  tagged('type', 'navigation.stop', { target: id }),
   tagged('type', 'motion.setVelocity', { target: id, velocity: { ...velocity, items: randomNumber(velocity.items) } }),
   tagged('type', 'motion.scaleVelocity', { target: id, factor: randomNumber(factor) }),
   ...['motion.stop', 'motion.reset'].map(type => tagged('type', type, { target: id })),
@@ -172,7 +171,7 @@ export const usesMatchedTarget = action => action.target?.ref === 'matchedTarget
 export const needsContact = action => ['motion.reflect', 'motion.slide'].includes(action.type) ||
   action.velocity?.ref === 'relativeVelocity' || action.type === 'motion.setDirection' ||
   action.factor?.ref === 'normalizedContact' || action.operand?.ref === 'normalizedContact';
-export const usesContactPosition = action => (action.destination ?? action.position)?.ref === 'contactPosition';
+export const usesContactPosition = action => action.position?.ref === 'contactPosition';
 export const usesContactNormal = action => action.type === 'particles.burst' && action.direction?.ref === 'contactNormal';
 export const matchedTargetIssue = ({ source, actions }) =>
   actions.some(usesContactNormal) && source.type !== 'collision' && !source.cast
@@ -240,8 +239,8 @@ const physics = object({ target: id, name: id, body: { enum: ['dynamic', 'fixed'
   linearDamping: { ...time, maximum: 1000 }, angularDamping: { ...time, maximum: 1000 }, velocity: vector, angularVelocity: vector,
   ccd: boolean, canSleep: boolean, sleeping: boolean }, ['target', 'body', 'colliders']);
 const gravitySettings = object({ gravity: vector }, ['gravity']);
-export const behaviorCollections = Object.fromEntries(Object.entries({ physics, gravitySettings, volume, trigger, pressable, control, timer, motion, navigation: navigationBinding }).map(([kind, definition]) => {
-  const saved = object({ id, definition, ...(kind === 'navigation' && { revision: id }) }, ['id', 'definition']);
+export const behaviorCollections = Object.fromEntries(Object.entries({ physics, gravitySettings, volume, trigger, pressable, control, timer, motion, navMap: mapSchema, navigation: agentSchema }).map(([kind, definition]) => {
+  const saved = object({ id, definition }, ['id', 'definition']);
   return [kind, {
     saved, list: list(saved),
     operations: {
@@ -253,6 +252,9 @@ export const behaviorCollections = Object.fromEntries(Object.entries({ physics, 
     },
   }];
 }));
+behaviorCollections.navMap.list.maxItems = 8;
+behaviorCollections.navMap.operations = mapOperations;
+behaviorCollections.navigation.list.maxItems = 64;
 behaviorCollections.gravitySettings.list.maxItems = 1;
 behaviorCollections.gravitySettings.operations = {
   get: operation('physics.getSettings', 'Read saved world gravity.', object(), gravitySettings),
@@ -301,9 +303,9 @@ const castResult = object({
   hit: choices({ type: 'null' }, castHit),
 }, ['source', 'members', 'tested', 'boundsUpdated', 'unavailable', 'hit']);
 const match = choices(
-  navigationMatch,
   castHit,
   object({ position: worldPosition }, ['position']),
+  navMatch,
   collisionMatch,
   object({ index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['enter', 'exit'] } }, ['index', 'anchor', 'event']),
   object({ owner: stateOwner, key: stateKey, threshold: { type: 'number' }, direction: { enum: ['rising', 'falling'] }, previous: { type: 'number' }, value: { type: 'number' } },
@@ -335,6 +337,7 @@ const stats = { source: { enum: ['runtime'] }, active: count, peak: count, creat
   failed: count, ...metrics, createMs: list(time, 64), retireMs: list(time, 64),
   history: list(historyEntry, 64), registrations: object(registrations, Object.keys(registrations)) };
 export const behaviorLiveOperations = {
+  ...navLive,
   spawnStats: operation('spawn.stats', 'Read viewer lifecycle totals, registration counts and up to 64 recent events.',
     object({}), object(stats, Object.keys(stats))),
   spawnList: operation('spawn.list', 'List live copies in creation order. Pass next as after.',
@@ -356,7 +359,6 @@ export const behaviorLiveOperations = {
       }, ['id', 'targetId', 'property', 'time', 'weight'])),
     }, ['source', 'id', 'sampledAt', 'time', 'status', 'channels'])),
 
-  inspectNavigation: navigationInspect,
   inspectSound: operation('sound.inspect', 'Inspect viewer audio readiness, preloaded assets, active voices and the last audio error.',
     object(), object({
       source: { enum: ['runtime'] }, state: id, ready: boolean, activeCount: count, limit: count,

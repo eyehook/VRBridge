@@ -28,7 +28,7 @@ function checkNode(node) {
 }
 
 function checkBehavior(kind, { id, definition }) {
-  if (['navigation', 'control'].includes(kind)) reject(`Remove unsupported ${kind} binding ${id} before capture.`);
+  if (kind === 'control' || kind === 'navigation' || kind === 'navMap') reject(`Remove unsupported ${kind} binding ${id} before capture.`);
   if (kind === 'trigger' && (definition.source.scope === 'temporary' ||
       leaves(definition.actions).some(a => isTimerAction(a.type) && !targetsSavedTimer(a)))) {
     reject(`Use saved timers instead of temporary timer names in trigger ${id}.`);
@@ -74,7 +74,7 @@ export function captureGroup(state, root, { triggers = [], timers = [] }, limits
       visitBehavior(kind, definition, (type, obj, key, field) => {
         if (type === 'timer') bound.push(obj[key]);
         if (['state', 'trigger', 'timer', 'sound', 'path'].includes(type)) return;
-        if (kind === 'navigation' && field !== 'groupId') return;
+        if (kind === 'navigation' && field !== 'target') return;
         if (selected.has(obj[key]) && (kind !== 'trigger' || field.startsWith('source.') ||
             ['manual', 'timer', 'update'].includes(definition.source.type))) selected.add(id);
       });

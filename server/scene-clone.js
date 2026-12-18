@@ -21,8 +21,8 @@ function copyBehaviors(original, ids, externalReferences, source, allocate) {
     for (const { id, definition } of (source ?? original)[kind].values()) {
       let owned = Boolean(source);
       if (!source) visitBehavior(kind, definition, (type, obj, key, field) => {
-        if (kind === 'navigation' && field !== 'groupId') return;
         if (type === 'state' || type === 'trigger') return;
+        if (kind === 'navigation' && field !== 'target') return;
         if (ids.has(obj[key]) && (kind !== 'trigger' || field.startsWith('source.') ||
             definition.source.type === 'manual')) owned = true;
       });
@@ -43,7 +43,7 @@ function copyBehaviors(original, ids, externalReferences, source, allocate) {
   for (const { id, kind, definition } of selected) {
     const copy = structuredClone(definition);
     visitBehavior(kind, copy, (type, obj, key, field) => {
-      if (type === 'sound' || type === 'navigationMap') return; // Clones share catalog assets.
+      if (type === 'sound' || type === 'navMap') return; // Clones share catalog assets.
       // The subsequent entity visit remaps the owner, never the state key.
       if (type === 'state' && obj.owner) return;
       const value = obj[key];

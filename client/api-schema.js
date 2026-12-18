@@ -1,7 +1,6 @@
 import { stateOwner, actionOwner } from './scene-state.js';
-import { worldPosition, anchor as summaryAnchor, segment, castFilter, intersection, navigationDestination, relativePosition } from './position-schema.js';
+import { worldPosition, anchor as summaryAnchor, segment, castFilter, intersection, relativePosition } from './position-schema.js';
 export { relativePosition, worldPosition } from './position-schema.js';
-import { navigationSummary } from './navigation-schema.js';
 import { terrainSelection, terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
@@ -266,7 +265,7 @@ export function sceneOperations(limits) {
     subtree: reference, recursive: boolean, space: { enum: ['local', 'world'] },
     filter: object({ type: { enum: descriptor.oneOf.map(schema => schema.properties.type.enum[0]) },
       name, visible, material: object(materialProperties), materialId: id, meshId: meshIdSchema, ...surfaces,
-      behavior: { enum: ['physics', 'motion', 'pressable', 'volume', 'trigger', 'animation', 'control', 'navigation'] } }),
+      behavior: { enum: ['navigation', 'physics', 'motion', 'pressable', 'volume', 'trigger', 'animation', 'control'] } }),
     fields: batch({ enum: fields }, fields.length), limit: { type: 'integer', minimum: 1, maximum: 1000 },
     cursor: { type: 'string', maxLength: 180 },
   });
@@ -282,7 +281,7 @@ export function sceneOperations(limits) {
     array(object({ id, name: string, ...fields, ...optional }, ['id', ...Object.keys(fields)]));
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
-    owner: stateOwner, key: string, threshold: { type: 'number' }, volume: id, physics: id, motion: id, animation: id, targetCount: nonnegativeInteger, navigation: id, pressable: id,
+    owner: stateOwner, key: string, threshold: { type: 'number' }, volume: id, physics: id, navigation: id, motion: id, animation: id, targetCount: nonnegativeInteger, pressable: id,
     ...segment, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
     intersection, cast: castFilter,
   }, ['type']);
@@ -294,7 +293,7 @@ export function sceneOperations(limits) {
     deleteMaterial: operation('material.delete', 'Reject referenced materials unless inline is true.', object({ id, inline: boolean }, ['id']), object({ id, detached: array(id) }, ['id', 'detached'])),
     dependencies: operation('scene.dependencies', 'Read direct saved links in both directions with field paths.',
       object({ owner: stateOwner, id: reference, kind: { enum: ['entity', 'assembly', 'material', 'animation', 'path', 'trigger', 'volume', 'motion',
-        'control', 'physics', 'pressable', 'timer', 'state', 'mesh', 'texture', 'sound', 'terrain', 'environment', 'sync', 'navigationMap', 'navigation'] } }, ['id']),
+        'control', 'navigation', 'navMap', 'physics', 'pressable', 'timer', 'state', 'mesh', 'texture', 'sound', 'terrain', 'environment', 'sync'] } }, ['id']),
       object({ inbound: array(record), outbound: array(record) }, ['inbound', 'outbound'])),
     clone: operation('scene.clone', 'Copy a subtree with a world offset. Share assets, optionally copy tracks and dependent behaviors.',
       object({ id: reference, label, offset: position, animations: boolean, behaviors: { enum: ['none', 'internal'] },
@@ -304,8 +303,9 @@ export function sceneOperations(limits) {
       object(), object({
         source: { enum: ['savedScene'] },
         objectCount: nonnegativeInteger,
-        navigationMaps: array(navigationSummary), entities: array(object(summaryEntity, ['id', 'type'])),
-        navigation: behaviorLink({ groupId: id, mapId: id, destination: navigationDestination }),
+        entities: array(object(summaryEntity, ['id', 'type'])),
+        navigation: behaviorLink({ target: id, mapId: id, profile: id }),
+        navMaps: behaviorLink({ name: id, generation: nonnegativeInteger }),
         motions: behaviorLink({ target: id }),
         volumes: behaviorLink({ anchor: summaryAnchor }, { enabled: boolean, owner: stateOwner, querySets: array(id), propertyKeys: array(string) }),
         physics: behaviorLink({ target: id }),

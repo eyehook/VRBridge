@@ -40,8 +40,8 @@ HTTP validation failures before dispatch have a null request ID. A timeout or in
 | 400 | `INVALID_REQUEST`, `INVALID_PARAMETERS` |
 | 403 | `FORBIDDEN` |
 | 404 | `UNKNOWN_OPERATION`, `OBJECT_NOT_FOUND`, `CAPTURE_NOT_FOUND`, `TEXTURE_NOT_FOUND`, `PATH_NOT_FOUND` |
-| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS`, `NAVIGATION_CONFLICT`, `NAVIGATION_UNAVAILABLE`, `NAVIGATION_STALE` |
-| 413 | `PAYLOAD_TOO_LARGE`, `NAVIGATION_LIMIT`, `NAVIGATION_BUDGET` |
+| 409 | `OBJECT_LIMIT`, `TEXTURE_NAME_EXISTS` |
+| 413 | `PAYLOAD_TOO_LARGE` |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` |
 | 500 | `EXECUTION_FAILED`, `INTERNAL_ERROR` |
 | 502 | `INVALID_RESPONSE` |
@@ -56,7 +56,7 @@ Use `list` for collections, `create` for new definitions, `update` for patches, 
 
 **Migration to 0.3.2** applies to saved definitions, API requests and dry runs. Convert affected files before loading them.
 
-- Replace `relativeTo` with `ref`. Use `{"ref":"entity","id":"<ID>"}` for entity anchors, entity positions and navigation destinations. Use `{"ref":"headset"}` for a device anchor. Parent relationships and dependency records retain `kind`.
+- Replace `relativeTo` with `ref`. Use `{"ref":"entity","id":"<ID>"}` for entity anchors and entity positions. Use `{"ref":"headset"}` for a device anchor. Parent relationships and dependency records retain `kind`.
 - Put spatial and collision source targets in `targets`, even for a single entry. Remove `preserveWorld` from detach actions.
 - Replace `group.delete` with `scene.delete` and `cascade:true`. Preview first and pass the returned revision for guarded deletion.
 - Replace `action.executeBatch` and single-action requests with `action.execute` and `{"actions":[...]}`. Check `result.error` for execution failures. Read completed particle results from `result.bursts`.
@@ -65,7 +65,7 @@ Use `list` for collections, `create` for new definitions, `update` for patches, 
 
 `api.describe` accepts optional filters. Use `{"detail":"summary"}` for names and descriptions, `{"namespace":"scene"}` for one family or `{"operation":"scene.create"}` for one complete schema. Filters intersect. Unmatched filters give an empty list. The default detail is `full`. Validation errors identify invalid fields and numeric limits when the operation can identify a unique schema branch.
 
-`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `navigationMaps`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation and apply) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
+`api.capacity` reads the saved scene without a viewer. Each of `objects`, `instances`, `lights`, `particles` (reserved capacity) and the individual `behaviors` categories reports `used`, `limit` and `remaining`. Groups and lights count toward objects. A 94-box building with seven groups needs 101 available objects. Check `maxDimension`, `maxScale`, `maxRequestBytes` (JSON), `maxBatchOperations` (validation and apply) and `maxBatchActions` (viewer actions) separately. Counts are a snapshot and reserve no capacity.
 
 `diagnostics.status` returns `serverVersion`, `connected`, `viewerVersion`, `sceneLoaded`, `immersive`, `trackingAvailable` and `lastError`. A response confirms server reachability. Disconnected viewer fields are null. With a connected viewer it samples current readiness without waiting for asset loading. Tracking describes headset pose availability during XR and is null before sampling or outside XR. Scene readiness means a snapshot was applied. Inspect individual resource failures through `diagnostics.sceneLoad`. A failed status probe records its error code in `lastError`. A scene synchronization failure records its reason there. Startup failures before connection appear on the page, including an explicit reload prompt on version mismatch.
 
@@ -178,7 +178,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover scene edits (including cloning), assembly templates and instantiation, `spawn.setLimits`, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, physics, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover scene edits (including cloning), assembly templates and instantiation, `spawn.setLimits`, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, physics, state, pressable, control, navigation agent and timer changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
@@ -233,7 +233,7 @@ By default no tracks or behaviors copy. `animations:true` starts copied tracks f
 | `scene.getTransform` | Takes an ID or group label in `id`. Returns the local pivot and authored and evaluated transforms in parent coordinates. The `world` field contains both world poses with pivot `position` and a column-major, 4×4 `matrix` mapping local geometry coordinates to world coordinates. |
 | `scene.inspectTransform` | Takes an ID or group label in `id`. Samples the viewer's latest world pivot and matrix after queued scene edits. Requires a connected viewer. |
 | `scene.delete` | Takes `id`, removes a managed entity from the saved scene, and returns `{id, deleted: true, deletedIds}`. |
-| `scene.clear` | Saves an empty scene, including removal of lights, navigation maps and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
+| `scene.clear` | Saves an empty scene, including removal of lights and shared materials, and returns `{removed}`. The terrain selection, floor and sky appearances, uploaded assets, and diagnostics remain available. |
 
 ### Transform ownership and frame order
 
@@ -399,212 +399,96 @@ For a star field or cloud panorama, upload a seamless 360° equirectangular imag
 
 Use `input.getMode` without parameters to read the controller mode. Use `input.setMode` with `{"mode":"admin"}` or `{"mode":"default"}` to switch it. Both return `{"mode":"default"}` or `{"mode":"admin"}` from the connected viewer. Each immersive session starts in Default. Admin routes controller buttons to the built-in tools and suppresses controller button events for future scene triggers. Returning to Default closes Admin Settings and cancels an unfinished mark while retaining the confirmed position. Held buttons must be released before they can act in the new mode.
 
-## Navigation maps
+## Recast navigation
 
-### Try the courtyard
+Use `api.describe` with `{"namespace":"navigation"}` to discover saved operations and live diagnostics. Discover actions under `action.execute` and event sources under `trigger.create`. The bridge builds world-space surfaces in a worker. Once the viewer has loaded the local WebAssembly and surface resources, simulation, pursuit and events continue offline.
 
-Open [the two courtyard requests](examples/navigation-courtyard.json) in a clean project with the default ground. They are separate JSON requests. Baking runs outside batches. The [release report](benchmarks/navigation-release.md) includes the automated demo and performance measurements.
+### Try the two scouts
 
-1. Send the first object to `POST /execute`. Copy `result.mapId` into the second object's `<map ID>` field.
-2. Preview the second object's `params` with `scene.validateBatch`. Check `valid:true`, then send the second object unchanged. Keep `result.aliases.trip` and `result.aliases.arrival` for inspection.
-3. In a newly loaded viewer, the blue rover travels from X = −2 to X = 2 at Z = −3. After four seconds of movement it lights the green sphere. Once the map has loaded, movement and the arrival handler continue offline. Start a fresh viewer to replay from the authored start.
-4. Use `navigation.inspect` with the trip ID and `includeWaypoints:true`. Check `trigger.inspect` with the arrival ID and `state.inspect` with `{"key":"arrivals"}`. A completed trip reports `arrived` and increments the counter once. Reconnecting to the same bridge preserves the count. Restarting the server resets transient state. A retained viewer keeps an unchanged binding's progress without replaying its last event.
+Use [the pursuit example](examples/recast-pursuit.json) in an empty scene. It contains three separate requests.
 
-| Symptom | What to check |
-| --- | --- |
-| No movement | Check viewer connection, binding ID, `autoStart`, `status` and `reason`. If startup was skipped, restore the map and submit `navigation.goTo`. |
-| Stale or unavailable map | Read `navigation.getMap` and `staleReason`. Verify all of `scene-data/navigation/` transferred. Restore missing inputs and rebake with the original ID. For a fresh map check the viewer download and reconnect. |
-| No route | Compare the foot and destination with `navigation.findPath`. Inspect a small diagnostic region at each end and check clearance, support, snap distance and direction of allowable drops. |
-| The route exists but movement stops | Inspect `blockerId` and the blocker's live transform. Restore tracking or clear the obstruction, then request travel again. |
-| Arrival action seems missing | Compare `lastTerminal.requestId` with `trigger.inspect.last.match`. Check enablement, condition, cooldown, one-shot consumption and `last.error`. |
+1. Preview the first batch with `scene.validateBatch`, then submit it with `scene.applyBatch`. Keep `result.aliases.gateBody` and `result.aliases.beacon`.
+2. Substitute the physics ID for `<gateBody>` in the second request. Send it and keep `result.id`.
+3. In the last batch replace both occurrences each of `<map>` and `<beacon>` with the surface ID and beacon entity ID. Preview and apply. Inspect either `result.aliases.first` or `result.aliases.second` with `navigation.inspect`.
 
-### Bake and manage maps
+The blue and pink scouts pursue a gold beacon around a divider. Hold right A in Default mode to slide the orange gate aside. Release to return it. Disconnect after loading and repeat. The gate uses a kinematic body. A saved timer starts the moving beacon. The [measurements](benchmarks/recast.md) include a headless browser check.
 
-Bake a saved map without a connected viewer. Use world XYZ coordinates in meters, with Y up. Use [route queries](#navigation-route-queries) to test connectivity and [viewer diagnostics](#navigation-diagnostics-and-overlay) to inspect the result. Use [group navigation](#group-navigation) to follow routes offline.
+### Bake a surface
 
 ```json
 {
-  "operation": "navigation.bake",
-  "params": {
-    "name": "Courtyard",
-    "bounds": { "min": [-10, -1, -10], "max": [10, 7, 10] },
-    "resolution": 0.25,
-    "profile": {
-      "radius": 0.3, "height": 1.2, "maxSlopeDegrees": 30,
-      "maxStep": 0.2, "maxDrop": 0.3
-    }
-  }
+  "operation":"navigation.bake",
+  "params":{"settings":{
+    "name":"Atrium",
+    "bounds":{"min":[-10,-1,-10],"max":[10,6,10]},
+    "resolution":0.2,
+    "profiles":[
+      {"id":"walker","radius":0.3,"height":1.7,"step":0.2,"slope":35,"abilities":["ladder","drop"]},
+      {"id":"cart","radius":0.6,"height":1.2,"step":0.1,"slope":15}
+    ],
+    "areas":[{"id":"mud","bounds":{"min":[-1,-1,-3],"max":[1,1,3]}}]
+  }}
 }
 ```
 
-| Operation | Parameters and result |
-| --- | --- |
-| `navigation.bake` | Supply all settings above. Omit `mapId` for a new map. Include an existing `mapId` for an atomic replacement with the same ID and incremented generation. Returns the saved summary. |
-| `navigation.getMap` | Send `{"mapId":"<map ID>"}` to read a summary, including stale maps. |
-| `navigation.listMaps` | Send `{}` for summaries in creation order. |
-| `navigation.deleteMap` | Send `{"mapId":"<map ID>"}` to remove the saved map and return its `mapId`. |
+| Operation | Input and behavior |
+|---|---|
+| `navigation.bake` | Supply `settings` and optionally an existing `id` to fully replace. Returns `{id,definition}`. |
+| `navigation.rebuild` | Supply `{id}` to refresh geometry with the saved settings. Reuses matching padded tile layers and publishes a complete new generation. |
+| `navigation.getMap`, `navigation.listMaps` | Send `{id}` or `{}` for settings, generation, content hash, compressed bytes, tile count, rebuilt tile count and worker bakeMs. |
+| `navigation.deleteMap` | Send `{id}` after removing its agents. Returns `{id}`. |
 
-Each summary includes settings, `mapId`, `generation`, `sourceRevision`, `fresh`, `staleReason`, `columnCount`, `layerCount`, `edgeCount`, `regionCount` and `byteLength`. Columns start at minimum X/Z and include the maximum when aligned. Bounds limit foot positions. Each eligible height in a column contributes one layer. Edges are directed. Regions count mutually reachable layers, so a one-way drop may connect separate regions. An empty map has zero layers and regions. Use `scene.summary` for saved maps and `scene.dependencies` with `{"kind":"navigationMap","id":"<map ID>"}` for bake inputs. Stale dependencies describe the last bake.
+**Maps are snapshots.** Run rebuild after static edits. Authored geometry edits do not update existing surfaces automatically. Changes to large meshes can invalidate every tile touched by their bounds. Rebuild still extracts inputs and checks the complete result. Baking, rebuilding and deleting maps are standalone edits. Scene mutations serialize during a bake. Publication is atomic. A failed bake leaves the previous generation in place. Transfer the entire scene directory including `surfaces/`. For a missing or damaged asset use a full bake with the existing ID and settings.
 
-All numbers must be finite. Supply increasing bounds on all axes, positive resolution, radius and height, slope from 0 inclusive to 90 exclusive in degrees, and nonnegative step and drop in meters. Use a nonblank name up to 128 characters. Limits are 32 maps per scene and 131,072 sampled columns, 262,144 layers, 1,600,000 edges, 300,000 input triangles and 32 MiB encoded per map. A `NAVIGATION_LIMIT` error identifies the limit. Try a smaller area, coarser resolution or simpler geometry. Only one bake runs at a time. A second returns `BUSY`. Map operations are standalone.
+- Use increasing world XYZ bounds in meters, Y up. Leave headroom and space below the floor. Resolution is horizontal cell size from 0.05 to 1 m. Tiles contain 48 × 48 cells. Vertical spacing is 0.05 m. Expect voxel rounding including a possible 0.05 m lift at the feet. Narrow gaps and small steps can disappear.
+- Give each profile a unique ID, upright radius, height, maximum symmetric step in meters and slope in degrees from 0 through 89. Radius and height round up, step rounds down. Height is 0.15–10 m and radius up to 16 horizontal cells. Use explicit directed links for larger drops.
+- `ground` defaults to true and uses the current terrain or flat Y = 0, independently of grid visibility. `surfaces` defaults to true and includes visible stationary walkable and collidable primitives and uploaded meshes. Use upward winding for support. Collidable-only triangles obstruct. Rasterized sheets can limit clearance. Tracked parents, transform animation, motion, pressables, agents, trigger repositioning and moving physics exclude affected visual geometry. Instance collections require separate proxy geometry.
+- `colliders:[{"physics":"<body ID>","walkable":false}]` takes fixed Rapier bodies. It replaces visual input under the selected target. Nonsensor boxes, capsules, spheres, cylinders, convex hulls and triangle meshes use collider dimensions and offsets in meters. Rounded shapes use tessellation. Physics masks do not determine traversal rights.
+- `areas` labels walkable spans inside world boxes in array order. Later boxes win. The default area is `ground`. For links supply e.g. `{"id":"up","kind":"ladder","from":[0,0,0],"to":[2,3,0],"radius":0.4,"bidirectional":false}` in `links`. The profile must list the kind in `abilities`. Both ends need nearby support within attachment radius and compatible height. Test both directions. A link that cannot attach supplies no crossing.
+- `obstacles:[{"physics":"<body ID>"}]` selects live dynamic or kinematic bodies with one nonsensor box, sphere, capsule or cylinder. The viewer uses conservative world boxes expanded horizontally by agent radius. Keep obstacles small and slow. Sampling runs at 5 Hz with a half-cell position threshold. Carving, replanning and steering do not provide continuous physical collision detection. A moving platform cannot provide moving support.
 
-`api.capacity` returns the map quota in `navigationMaps`, the saved binding quota in `behaviors.navigation` and the numerical limits in `navigationLimits`. Its `map` section covers bake and storage limits, `query` covers search, endpoint and diagnostic limits, and `frame` covers local scheduling. For larger regions start at 0.5 m and verify that narrow passages remain connected before choosing a finer grid.
+Use `api.capacity` for `behaviors.navMap` and `behaviors.navigation`. Limits are eight maps, four profiles each, 64 agents total, 14 named areas, 64 links, 128 fixed bodies and 16 moving obstacles per map. Allow 1,024 tiles per profile, 2,048 across the scene, four layers per tile, 300,000 triangles per bake, 12 million overlapping triangle visits and 32 MiB uncompressed per map. The viewer loads all saved surfaces. Prefer small bounds on headsets.
 
-When a uniform grid would exceed 131,072 columns, the baker automatically divides the same map into tiles. The requested `resolution` is the fine spacing. Open tiles use the largest whole multiple up to eight times that spacing and at most 2 m. Tiles touching static geometry bounds, terrain boundaries or varying terrain heights use fine spacing, including a margin for the agent radius. Adjacent grids share samples along their boundaries. Each crossing still requires a valid passage in its travel direction. Map IDs, bindings, actions and save operations work as usual.
-
-`columnCount` counts unique baked columns. All tiles together must fit the existing map limits. Large meshes with broad bounds or continuously varying terrain can force extensive refinement. In that case try a coarser resolution. Inspect a small region with `navigation.debug` or `navigation.findPath` diagnostics to see actual spacing and connectivity. A rebake replaces the whole map.
-
-The bake uses terrain or implicit ground at Y = 0 even with a hidden grid. Visible static `walkable` primitives and meshes supply extra heights. Static `collidable` surfaces constrain an upright cylinder. Geometry near the bounds can affect clearance even when its pivot lies outside. The sampler checks the center and 16 rim probes for support, sweeps the body along slopes and steps, and requires both adjacent cardinal passages for diagonal travel. Very small footprint holes between probes can be missed. Use consistently wound closed meshes for solid interiors.
-
-Moving or action-controlled support fails with `NAVIGATION_UNAVAILABLE` and the affected IDs. Transform tracks, motion, pressables, tracked parenting and visibility actions also apply through ancestors. Movable solids are recorded as live blockers and excluded from static clearance. A fresh bake restores the authored visibility of its support and ancestors. Runtime visibility actions on them return `NAVIGATION_CONFLICT`.
-
-Relevant edits mark maps stale atomically. Changes to static world geometry, terrain placement, support flags or blocker classification can invalidate a map. Color changes, live blocker motion and normal restarts preserve freshness. The source revision records when inputs were captured. The bridge compares fingerprints before publishing. Conflicting edits during a bake return `NAVIGATION_CONFLICT`. Failed replacements preserve the previous generation. Batch previews leave maps untouched. Applied batches consider the final scene. `scene.clear` removes maps.
-
-Copy all of `scene-data/`, including `navigation/`, with the bridge stopped. Missing or corrupt payloads leave a readable summary with `fresh:false` and `staleReason:"invalidPayload"`. Other reasons include `inputsChanged`, `assetUnavailable` and a detailed `inputsUnavailable` message. Restore required assets and explicitly rebake with the same ID to refresh a stale map.
-
-### Navigation route queries
-
-Use `navigation.findPath` without a viewer. Supply the saved map ID, start and destination in world meters at foot level. For example, query the courtyard above after replacing the placeholder ID.
+### Query saved geometry
 
 ```json
-{
-  "operation": "navigation.findPath",
-  "params": {
-    "mapId": "<map ID>",
-    "start": [0, 0, 0],
-    "destination": [4, 0, -6],
-    "snapDistance": 0.35
-  }
-}
+{"operation":"navigation.findPath","params":{"mapId":"<map>","profile":"walker","start":[-5,0,0],"destination":[5,0,0],"costs":[{"area":"mud","cost":8}]}}
 ```
 
-The result echoes `mapId`, `generation`, `start` and `destination`. Each resolved graph anchor appears as `resolvedStart` or `resolvedDestination`. On success, `found:true` includes ordered world XYZ `waypoints` and `length` in meters. The polyline starts and ends at supported foot positions, including the validated connectors between those positions and the graph anchors. Projection from an off-surface request to foot height adds no travel distance. The same foot position needs one waypoint and zero travel.
+All three queries require `mapId` and `profile`. Optional `snap` limits the 3D projection distance in meters, default 1. `exclude:["mud"]` forbids an area. `costs` gives area multipliers from 1 to 1,000. Omitted costs are 1. Queries use saved surfaces and omit viewer obstacles.
 
-- `snapDistance` is a nonnegative 3D distance, defaulting to one local grid spacing at each endpoint. An explicit value smaller than the open tile spacing can leave an endpoint without an anchor. Both requests must be inside the bounds. The sampler checks local support at each requested X/Z, then tests nearby anchors by distance, breaking ties by X, Z and Y. A connector must pass footprint, solid clearance, step and drop checks in its direction of travel. Endpoints resolve independently before graph search. An unreachable deck stays selected.
-- On tiled maps, directed A* first chooses a corridor using distances between tile centers. A second search minimizes 3D segment length between anchors inside that corridor. If disconnected surfaces prevent passage, the planner retries across the full graph within the remaining query budget. A tiled route can be longer than the global minimum. On uniform maps directed A* minimizes total 3D segment length between anchors. It uses straight-line distance as a lower bound, fixed neighbor order and stable node order for ties. Waypoints preserve validated bends, including vertical steps. Live obstacles do not affect this saved-map query.
-- `found:false` includes a `reason`. Check `outsideBounds` for out-of-range points, `noSupport` for absent support or samples beyond snapping distance, `insufficientClearance` for invalid foot poses or blocked connectors, and `noRoute` for disconnected anchors. If both endpoints fail, the start reason takes precedence.
-- An unknown ID returns `OBJECT_NOT_FOUND`. A stale map returns `NAVIGATION_STALE`. A failed payload read or verification returns `NAVIGATION_UNAVAILABLE`. Maps baked before 0.2.105 lack connector geometry and show `staleReason:"rebakeRequired"`. Rebake with complete settings and the same ID.
-- `NAVIGATION_BUDGET` means the query exceeded a limit. Reachability remains unproven. Per endpoint, at most 8,192 candidates and 256 connector attempts are considered. Search allows 65,536 expanded layers, 524,288 directed edge visits, 1,048,576 edge segments and 4,096 output waypoints. Try smaller maps, a coarser bake or a shorter snap distance.
+- `navigation.findPath` takes foot-level `start` and `destination`. Success returns `found:true`, world `points`, geometric `length` and `links` with ID, zero-based takeoff index and exit. Length includes link chords. Funnel smoothing is on by default. Set `smooth:false` to include polygon crossings. Partial corridors never count as success.
+- `navigation.nearestPoint` takes `position` and returns the projected `position` on success. Connectivity is independent.
+- `navigation.randomReachable` takes `start`, positive `radius` and uint32 `seed`. It samples up to 32 times within the directed neighborhood and checks 3D radius. Reusing a seed on the same surface repeats the sample.
+- `found:false` reports `noStart`, `noDestination`, `disconnected`, `sampleLimit` or `budget`. Sampling and search limits leave reachability unresolved. Query capacity is 4,096 nodes, 1,024 corridor polygons and 512 output points.
 
-Set `destinationFallback:"nearestReachable"` on a route query or saved navigation binding to handle an unreachable destination. The router selects the node reachable from the start with the smallest 3D distance to the original destination, whether it lies inside or outside the map. Ties sort by X, then Z, then Y. The fallback plans one route to the winning node. It uses directed reachability and shares the normal graph budgets. Route results and live inspection report `fallbackDestination` alongside the original destination and resolved graph anchor.
-
-Set `smoothPath:true` on a route query or saved navigation binding to skip grid waypoints where a straight segment passes the map's footprint, clearance and ground support checks. Shortcuts preserve changes in surface height that require a bend or step. The planner tries up to 64 shortcuts. It reserves up to 16 checks for the final stretch when it reaches the forward search limit, and keeps validated grid segments where it finds no shortcut. Live blockers still apply as the group moves. The default is `false`.
-
-### Navigation diagnostics and overlay
-
-Add `"diagnostics":{"min":[-1,-1,-7],"max":[5,3,1]}` to the query parameters for local connectivity details. The result's `diagnostics` contains `bounds`, `layers` with world `position`, map-local `region` number and directed `reachable` flag from the resolved start, `crossings` with `from`, `to` and `allowed`, and `blocked` positions where candidate support failed the bake checks. Reachability considers the entire graph. Only samples and neighbor pairs in the requested box are returned. Diagnostics allow 1,024 horizontal columns, 2,048 displayed samples including blocked points and 8,192 directed crossings. Reachability uses the same layer and edge visit budgets as search. Reduce the box for dense maps.
-
-For a temporary viewer overlay, send the following request. Omit both endpoints for a connectivity view from the first displayed layer. Omit `bounds` only when the entire map fits the diagnostics limits.
+### Group agents
 
 ```json
-{
-  "operation": "navigation.debug",
-  "params": {
-    "enabled": true,
-    "mapId": "<map ID>",
-    "bounds": { "min": [-1, -1, -7], "max": [5, 3, 1] },
-    "start": [0, 0, 0],
-    "destination": [4, 0, -6],
-    "snapDistance": 0.35
-  }
-}
+{"operation":"navigation.create","params":{"target":"<group>","mapId":"<map>","profile":"walker","destination":{"ref":"entity","id":"<marker>"},"pursue":true,"autoStart":true,"speed":2,"acceleration":6,"turnSpeed":180,"arrival":0.3,"separation":2}}
 ```
 
-Green crosses indicate reachable layers and gray crosses indicate other layers. Red crosses show rejected samples. Short red marks point from a layer toward a rejected neighbor. Blue-gray lines show permitted travel. The route is yellow, connectors and snapped anchors are cyan, and requested endpoints are white. The viewer returns `layerCount`, `rejectedCount` for directed crossings, map ID and generation, and the local `route` result when endpoints were supplied.
+Use an upright root group ID and a foot-level destination or an anchor. The root pivot is `offset` meters above the foot, default zero. One agent owns position and yaw. Animated children and kinematic physics followers are allowed. Remove the agent before adding a conflicting transform driver. Dynamic and fixed bodies cannot own the root or its descendants. Agent speed is m/s. Defaults are 8 m/s² acceleration, 360°/s yaw toward travel, 0.1 m arrival radius and separation weight 2. Separation fades near the destination. Agents share avoidance within a map and profile, with up to 16 filter combinations. They accept the same snap, exclusion and cost options as saved queries.
 
-A connected viewer is required to issue debug commands. The viewer downloads and verifies the selected generation on demand. The displayed overlay and loaded solver can operate locally after disconnect. Send `{"operation":"navigation.debug","params":{"enabled":false}}` to release the overlay. The map remains loaded while bindings use it. Replacement, invalidation, deletion or clearing the scene also removes it. Debug selections and query results are temporary.
+Manual startup is the default. An anchor is sampled when planning. With `pursue:true` use an anchor, sampled every `interval` seconds (default 0.4, minimum 0.1). A displacement of at least 0.1 m triggers a replacement plan. A pursuing agent holds near its target and resumes when it moves. Missing anchors end the request. Finished or stopped agents leave the crowd.
 
-### Group navigation
+Use `navigation.get`, `navigation.delete` with `{id}`, `navigation.list` with `{}` and `navigation.replace` with `{id,definition}`. These IDs identify bindings. Agent edits work in batches and internal clones share the map. Remove agent bindings before assembly capture. Inspect `scene.summary` and `scene.dependencies` with kind `navigation` or `navMap`. Keep map and physics references valid. Replacing a map or binding restarts affected agents from the authored pose and startup policy. Compatible reconnects preserve live progress.
 
-Use `navigation.create` to bind an upright root group to a saved map. A loaded viewer plans and moves locally, including after disconnection. To try the courtyard map above, place the group pivot at `[0,0.4,0]` and substitute the returned group and map IDs.
+### Actions, events and diagnostics
 
 ```json
-{
-  "operation": "navigation.create",
-  "params": {
-    "groupId": "<group ID>",
-    "mapId": "<map ID>",
-    "destination": [4, 0, 0],
-    "speed": 0.8,
-    "arrivalRadius": 0.2,
-    "pivotOffset": [0, 0.4, 0],
-    "faceRoute": true,
-    "autoStart": true
-  }
-}
+{"operation":"action.execute","params":{"actions":[{"type":"navigation.goTo","target":"<agent>","position":[3,0,-4]}]}}
 ```
 
-Supply `groupId`, `mapId`, a destination, positive speed in meters per second and a nonnegative arrival radius in meters. Use a world XYZ foot position or `{"ref":"entity","id":"<entity ID>"}`. The viewer samples the entity's evaluated world pivot once per request. Choose an accessible ground-level marker. Optional `snapDistance` follows the [route query rules](#navigation-route-queries).
+Use the agent ID as `target`. `navigation.start` uses the saved destination. `navigation.goTo` takes a [shared position expression](#shared-position-expressions). `navigation.pursue` takes an `anchor`. `navigation.wander` takes `radius` and `seed` for one random trip. `navigation.stop` cancels and holds. A new request supersedes the previous one. Neither cancellation nor supersession fires a terminal event. Check action errors separately from later planning results.
 
-The default `pivotOffset` is zero. It runs from foot to group pivot along the group's yaw-local axes, in world meters regardless of group scale. With `faceRoute:true`, local −Z faces horizontal travel. Vertical segments retain the last yaw. Both `faceRoute` and `autoStart` default to false.
+Use a trigger source such as `{"type":"navigation","navigation":"<agent>","event":"arrived"}`. One-shot trips fire `arrived`. Failed initial plans fire `unreachable`. Failed replans, obstacle errors or three seconds without progress can fire `blocked`. Pursuit entering holding does not fire arrival. The viewer queues terminal events in agent order, then evaluates matching triggers in saved order after timers and before updates. Inspect `trigger.inspect.last.match` for event, foot position and request number. Link traversal leaves the crowd and replans on landing. Ladders interpolate linearly, drops accelerate vertically, jumps add a 0.5 m parabolic arc, and portals move immediately. Check authored clearance for the entire crossing. Link travel is kinematic and unswept.
 
-| Operation | Saved behavior |
-| --- | --- |
-| `navigation.create` | Return the binding's `id`, `definition` and revision. Use the binding ID for actions and inspection. |
-| `navigation.get`, `navigation.list` | Send `{"id":"<binding ID>"}` or `{}` respectively. List order is creation order. |
-| `navigation.replace` | Send `{id, definition}` with complete settings. Even an identical replacement resets the viewer to the authored pose and applies the startup policy again. |
-| `navigation.delete` | Send `{id}` to remove an unreferenced binding and restore the authored group pose. |
-
-Use one binding per upright root. While bound, even when idle, remove the binding before changing the root position, rotation, pivot or parent, or adding transform animation, motion or a pressable to the root. Controls that drive transform tracks conflict as well. Child animations remain available. Moving support is unsupported. A collidable descendant can change a map's blocker classification when bound. If that makes the map stale, rebake it before requesting travel.
-
-Use `scene.dependencies` with `kind:"navigation"` and the binding ID for map, group, destination and action references. `scene.summary` lists saved bindings under `navigation`. `scene.delete` previews report protected references in `report.blockedBy`. Edit or remove those dependents first, including references in either branch of a conditional. A clone with `behaviors:"internal"` copies an owned binding, shares its map and remaps internal entity destinations. It starts from the copied authored pose. Point destinations remain absolute. `scene.clear` removes maps and bindings.
-
-### Navigation actions and inspection
-
-Use a [shared position expression](#shared-position-expressions) for `navigation.goTo.destination`. A saved binding accepts a literal or an entity reference with optional offset.
-
-Use these temporary actions in triggers or through `action.execute`. The first starts a new request from the current foot position and supersedes any pending request. The second cancels planning or travel and holds the current pose. Cancellation emits no terminal event.
-
-```json
-{"operation":"action.execute","params":{"actions":[{"type":"navigation.goTo","target":"<binding ID>","destination":[2,0,-3]}]}}
-```
-
-```json
-{"operation":"action.execute","params":{"actions":[{"type":"navigation.stop","target":"<binding ID>"}]}}
-```
-
-Use `{"type":"navigation.relocate","target":"<binding ID>","position":[3,0,-4]}` to place the foot immediately. The action resolves a [shared position expression](#shared-position-expressions) once, then cancels startup, planning or travel without emitting a terminal event. A failed expression leaves travel unchanged. The binding holds idle with its current yaw and yaw-local pivot offset. The next route starts at that foot. This is a viewer-only teleport with no sweep, map requirement or support check. Choose a reachable location with clearance. Inspect `foot` and `pivot` for placement. The previous request ID, destination and last terminal event remain historical.
-
-Acceptance acknowledges the request. Check its progress separately.
-
-```json
-{"operation":"navigation.inspect","params":{"id":"<binding ID>","includeWaypoints":true}}
-```
-
-Inspection returns viewer-local `status`, `requestId`, map `generation`, `destination`, world `foot` and `pivot`, and `traveled` and `remaining` in meters. Check `sampledDestination`, `resolvedStart`, `resolvedDestination`, `reason`, `resetReason` and `lastTerminal` when present. Waypoints require explicit opt-in. Request IDs are scoped to one binding in the viewer. Without a viewer inspection returns `DISCONNECTED`.
-
-Planning rotates through pending requests with at most eight slices per frame. The solver yields at intervals of 512 endpoint scans, four connector attempts, 64 search expansions, 512 edge visits or 512 bends within an edge. These are work counts. Map loading, sorting, route reconstruction, collision checks and action execution also take time. Travel advances once per full frame before spatial checks, with elapsed time capped at 0.1 seconds. The group can cross several segments in one frame. Arrival uses the remaining route length and holds the pose at the arrival radius. A short route can finish on the first frame.
-
-- `idle` covers manual startup, stop and failed startup. Check for `mapStale` or `mapUnavailable`.
-- `planning` and `moving` indicate an active request. A planning failure gives `unreachable` with a reason.
-- `arrived` holds the arrival pose. `blocked` holds the last pose after map invalidation or replacement, with `mapStale` or `mapReplaced`. A stale map rejects new travel. After rebaking, send a new request to resume.
-- Reconnecting the same viewer preserves surviving requests. A fresh viewer starts with saved settings. Replacement reports `resetReason:"bindingReplaced"`. Temporary movement never changes the saved group transform. Use `scene.inspectTransform` for its live transform.
-
-### Live blockers and navigation events
-
-The viewer samples visible movable solids once per movement phase after evaluating animations, controls, pressables and motion. Each traveler sweeps its upright map profile along every proposed segment, including the initial snap and any corners. The group ignores its own descendants. Other moving groups contribute their collidable geometry at the start of the phase.
-
-An obstruction stops the group at the last clear position. Check `navigation.inspect` for `status:"blocked"`, `reason:"obstruction"` and `blockerId`. If the viewer cannot sample a blocker, for example because tracking is unavailable, it holds position with `reason:"blockerUnavailable"` and the affected ID. Travel resumes only on a new request. Static path queries omit live obstacles.
-
-Subscribe to `arrived`, `blocked` or `unreachable` with a saved trigger. For example, reopen a door by seeking its paused track and retry the trip once.
-
-```json
-{
-  "operation": "trigger.create",
-  "params": {
-    "source": {"type":"navigation","navigation":"<binding ID>","event":"blocked"},
-    "once": true,
-    "actions": [
-      {"type":"animation.seek","target":"<door animation ID>","time":0},
-      {"type":"navigation.goTo","target":"<binding ID>","destination":[2,0,-3]}
-    ]
-  }
-}
-```
-
-Each request emits at most one terminal event. Handlers run after timers and before updates, in binding creation order and then trigger creation order. Conditions, enablement, one-shot consumption and cooldown apply normally. A handler can request travel for the next movement phase. Cancellation and supersession emit nothing. Reconnection does not replay events.
-
-Read `trigger.inspect.last.match` or `navigation.inspect.lastTerminal` for the completed request's `requestId`, `event`, world foot `position` and any `reason` and `blockerId`. These details survive a handler starting another request. Check the trigger's action outcome separately, especially when a stale map prevents a retry. Edit or remove source references before deleting the binding.
+| Viewer operation | Result |
+|---|---|
+| `navigation.inspect` with `{id}` | Current request, foot, sampled destination, latest planned points, status and optional reason or resetReason. Status can be idle, planning, moving, traversing, holding, arrived, blocked or unreachable. |
+| `navigation.stats` with `{}` | Loaded profile surfaces, compressed asset bytes, agent and pending counts, last navigation frame, query, crowd and obstacle milliseconds, cumulative tile updates and errors. Bytes exclude live WASM memory. |
+| `navigation.debug` with `{"enabled":true,"mapId":"<map>","profile":"walker"}` | Draw a temporary wireframe snapshot and return the triangle count. Repeat after carving to refresh. Use `{"enabled":false}` to release it. |
 
 ## Walkable surfaces
 
@@ -705,7 +589,7 @@ Use the returned volume ID in a spatial trigger.
 - A controller source looks like `{"type":"controller","hand":"right","button":"primary","event":"press"}`. Available buttons are `trigger`, `grip`, `touchpad`, `thumbstick`, `primary`, and `secondary`, where exposed by the device. On Quest, primary and secondary are A/B on the right and X/Y on the left. Entering Admin, losing an input source, or ending a session sends releases for outstanding Default-mode presses. A [cast filter](#segment-casts-and-line-of-sight) evaluates again at release. Use an unfiltered release for cleanup that must run even if tracking or the hit changes. Admin suppresses subsequent controller events. Returning to Default requires a fresh press.
 - Use a [thumbstick direction source](#thumbstick-movement-and-input) for stick enter and exit events.
 - Use `{"type":"animation","animation":"<animation ID>","event":"complete"}` to run actions on the frame a finite, one-shot animation naturally reaches its end. This works for translations, paths, and keyframes. Pausing, seeking to the endpoint, and scrubbing with a physical control do not emit completion. Looping and indefinite tracks have no completion event. Playing a completed track starts a new run that can emit completion again. Completion shares the controller and spatial event phase and runs in trigger creation order.
-- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. Manual invocation is unavailable for updates, [navigation events](#live-blockers-and-navigation-events), controller cast or intersection filters and triggers requiring frame time, a matched target or contact.
+- Use `{"type":"manual"}` for a trigger that fires only through `trigger.invoke`. Manual invocation respects enablement, one-shot consumption, and cooldown. Manual invocation is unavailable for updates, navigation events, controller cast or intersection filters and triggers requiring frame time, a matched target or contact.
 - Use `{"type":"timer","timer":"<saved timer ID>"}` for a trigger that fires when a timer expires. See [timers](#timers).
 - Use a [state threshold source](#state-threshold-triggers) to fire when a numeric state value reaches or crosses a boundary.
 - Triggers default to enabled and repeatable. Set `once:true` to consume a trigger on its first firing, or set `cooldown` in seconds to ignore events during an interval after firing. `trigger.rearm` clears both consumption and cooldown. Enablement changes preserve consumption. Within an event phase, triggers run in creation order. Controller and spatial events run before pressable events. Pressable cancellations and releases run before contact, then press. Actions run in list order and the list stops on the first failure. `trigger.inspect` reports overlap, effective enablement, consumption, remaining cooldown, and the last action outcome.
@@ -720,7 +604,6 @@ Use the returned volume ID in a spatial trigger.
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | [`entity.setPosition`, `entity.resetPosition`](#shared-position-expressions) | Managed entity or group ID. Set takes a world `position`. |
 | `entity.setSegment` | Root box ID, `fromController` (leftController or rightController), and a world `position` for the end. |
-| [`navigation.goTo`, `navigation.stop`, `navigation.relocate`](#navigation-actions-and-inspection) | Binding ID. Go to takes a world `destination`. Relocate takes a world foot `position`. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `volume.enable`, `volume.disable` | Volume ID. Change live detection and query participation. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
@@ -738,11 +621,11 @@ Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `del
 
 ### Shared position expressions
 
-Use a world point in `entity.setPosition.position`, `player.teleport.position`, `player.detach.position`, `particles.burst.position`, `navigation.relocate.position` or `navigation.goTo.destination`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
+Use a world point in `entity.setPosition.position`, `player.teleport.position`, `player.detach.position` or `particles.burst.position`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
 
 | Input | Meaning |
 | --- | --- |
-| `[2,0,-3]` | Literal world point. Teleport and navigation relocation also accept random numeric components. |
+| `[2,0,-3]` | Literal world point. Teleport also accepts random numeric components. |
 | `{"ref":"entity","id":"<ID>"}` | Current evaluated world pivot of a managed entity or group. Optional `offset` follows its orientation in meters, independent of scale. |
 | `{"ref":"leftController","offset":[0,0,-1]}` | Local offset in meters from a current controller grip, headset or player frame. Other references are `rightController`, `headset` and `player`. |
 | `{"ref":"markedPosition"}` | Last confirmed spatial mark with optional world-axis offset. Fails with `MARK_UNAVAILABLE` before confirmation. |
@@ -770,19 +653,16 @@ The plane normal must have finite length of at least 1e-12. The viewer normalize
   },
   "actions": [
     {"type":"entity.setPosition","target":"<marker ID>","position":{"ref":"contactPosition"}},
-    {"type":"navigation.goTo","target":"<binding ID>","destination":{"ref":"contactPosition"}},
     {"type":"particles.burst","target":"<emitter ID>","count":12,"position":{"ref":"contactPosition"}}
   ]
 }
 ```
 
-Use the [point-and-go example](examples/point-and-go.json) in an empty scene with the default floor. Run the bake first, substitute its returned map ID in the batch and submit the batch. The saved scene includes the trigger. After the viewer loads the map, the interaction runs offline.
+A filter miss skips the firing, preserving `once` and cooldown. Check `trigger.inspect.lastIntersection` for the latest eligible sample's `position` or failure `code`, and `last.match.position` for the last firing. Manual invocation cannot supply a filtered event. An expression failure during an action leaves that action unapplied, keeps earlier effects and stops the list. Check `last.error` or the batch error for the index, code and message.
 
-A filter miss skips the firing, preserving `once` and cooldown. Check `trigger.inspect.lastIntersection` for the latest eligible sample's `position` or failure `code`, and `last.match.position` for the last firing. Manual invocation cannot supply a filtered event. An expression failure during an action leaves that action unapplied, keeps earlier effects and stops the list. Check `last.error` or the batch error for the index, code and message. A failed destination expression leaves any current route intact. A valid point outside the map can still start a request that later reports `unreachable`.
+**Move a pivot temporarily.** Supply a managed ID as `target`. The viewer converts the world point into the effective parent frame, preserving rotation, scale and parent linkage. The child then follows its parent. Use `{"type":"entity.resetPosition","target":"<ID>"}` to remove the override. Position animation (including paused paths), motion, navigation agents and pressables on the target reject both actions with `POSITION_OWNED`. Rotation and scale tracks can coexist.
 
-**Move a pivot temporarily.** Supply a managed ID as `target`. The viewer converts the world point into the effective parent frame, preserving rotation, scale and parent linkage. The child then follows its parent. Use `{"type":"entity.resetPosition","target":"<ID>"}` to remove the override. Position animation (including paused paths), navigation bindings, motion and pressables on the target reject both actions with `POSITION_OWNED`. Rotation and scale tracks can coexist. Fresh baked geometry cannot move directly. Author a movement trigger before baking to classify colliders as live blockers. Walkable support must remain static.
-
-`scene.inspectTransform` reports the optional local `positionOverride` alongside the evaluated `world.position`. Authored reads retain the startup position. Same-session reconnects retain overrides. Changing the target's authored position, pivot or parent, assigning a conflicting owner, baking it as static geometry or loading a fresh instance clears the override. Inspect dependencies with `scene.dependencies` and the complete expression with `trigger.get`. Internal clones remap entity IDs. Remove navigation destination references before deleting their source. Other position references follow ordinary action cleanup on deletion.
+`scene.inspectTransform` reports the optional local `positionOverride` alongside the evaluated `world.position`. Authored reads retain the startup position. Same-session reconnects retain overrides. Changing the target's authored position, pivot or parent, assigning a conflicting owner or loading a fresh instance clears the override. Inspect dependencies with `scene.dependencies` and the complete expression with `trigger.get`. Internal clones remap entity IDs. Position references follow ordinary action cleanup on deletion.
 
 ### Batched actions
 
@@ -1029,7 +909,7 @@ Use `{"ref":"random"}` in a supported numeric action field to draw a number in t
 {"type":"state.set","key":"roll","operand":{"ref":"random","range":[0,10],"seed":42}}
 ```
 
-`range` defaults to `[0,1]`. Sampling is uniform from the lower endpoint inclusive to the upper endpoint exclusive. Endpoints must be finite, strictly increasing and within the limits of the receiving field. Supply a range explicitly if the field cannot accept the default range. Supported fields are numeric state operands and clamp bounds, `timer.create` delay and interval, `animation.seek` time, `player.teleport` and `navigation.relocate` position components, `motion.setVelocity` components and `motion.scaleVelocity` factor. Action-specific checks still apply to sampled values. For example, a sampled zero divisor fails the action.
+`range` defaults to `[0,1]`. Sampling is uniform from the lower endpoint inclusive to the upper endpoint exclusive. Endpoints must be finite, strictly increasing and within the limits of the receiving field. Supply a range explicitly if the field cannot accept the default range. Supported fields are numeric state operands and clamp bounds, `timer.create` delay and interval, `animation.seek` time, `player.teleport` position components, `motion.setVelocity` components and `motion.scaleVelocity` factor. Action-specific checks still apply to sampled values. For example, a sampled zero divisor fails the action.
 
 Each expression occurrence owns an independent sequence. Set an optional unsigned 32-bit `seed` to reproduce that sequence across fresh loads. The viewer chooses the seed when omitted. A reconnect or trigger rearm preserves the runtime sequence. A fresh scene load or replacement of a trigger definition starts its sequences again. An action draws once per occurrence when reached, even if applying the sampled value subsequently fails. To reuse one draw, store it in numeric state and read that key from subsequent actions.
 
@@ -1165,7 +1045,7 @@ The following atomic batch drops a ball onto a fixed slab. The first contact giv
 
 - `physics.getSettings` reads world gravity. `physics.setSettings` takes `{"gravity":[0,-9.81,0]}` in m/s² (the default). Changes wake dynamic bodies. Clearing the scene restores default gravity.
 - `physics.create` takes a definition and returns `{id,definition}`. `physics.list` returns saved rows in order. Use `physics.get` or `physics.delete` with `{id}`, and `physics.replace` with `{id,definition}`. The ID identifies the behavior. Its `target` is a managed mesh or group ID. Use one body per target and an optional `name`. Use `scene.summary` for compact links and `scene.dependencies` with kind `physics` for references.
-- Set `body` to `fixed` for stationary geometry, `dynamic` for simulated motion or `kinematic` to follow evaluated transforms. Fixed and dynamic bodies require stationary parent groups. Remove transform tracks, motion, pressables, navigation and position actions on those targets and their ancestors. Use kinematic bodies on driven targets. Existing spherical motion probes retain their declared responses.
+- Set `body` to `fixed` for stationary geometry, `dynamic` for simulated motion or `kinematic` to follow evaluated transforms. Fixed and dynamic bodies require stationary parent groups. Remove transform tracks, motion, pressables, navigation agents and position actions on those targets and their ancestors. Use kinematic bodies on driven targets. Existing spherical motion probes retain their declared responses.
 - The initial body frame uses the target's world geometry origin and orientation after pivot placement. Distances are meters, Y up. Collider sizes and offsets are explicit meters independent of visual scale, including assembly placement scale. Use unit quaternions [x,y,z,w]. Dynamic options include `mass` (1 kg divided equally among colliders), `gravityScale` (1), `linearDamping` and `angularDamping` (0), world `velocity` in m/s and `angularVelocity` in rad/s (zero vectors), `ccd` (false), `canSleep` (true) and `sleeping` (false).
 - Supply 1–16 `colliders`. Each has a `shape`. A box takes full `size` [x,y,z], a sphere takes `radius`, a capsule or cylinder takes `radius` and Y-axis `height` (exclude capsule caps). A convex hull takes `shape:"convex"` and 4–256 noncoplanar `vertices` as triples. A fixed or kinematic `trimesh` takes 3–4096 vertices and 1–8192 `triangles` as zero-based index triples.
 - Each collider accepts local `offset` and `rotation`, `friction` (0.5), `restitution` (0–1, default 0), `sensor` (false) and unsigned 16-bit `membership` and `filter` masks (65535). Each membership must intersect the other's filter. Sensors report overlaps without contact response. Use a dynamic participant for collision events.
@@ -1177,7 +1057,7 @@ Use a dynamic physics ID as `target` in a trigger action or `action.execute`. Su
 
 After motion and navigation, the viewer samples kinematic poses and advances at 60 Hz, dropping excess whole steps beyond five per frame. Dynamic visuals interpolate the last two poses. Use source `{"type":"physics","physics":"<body ID>","event":"start"}` or event `end`. Each collider pair can generate its own transition. The viewer queues transitions in step and engine delivery order, then dispatches matching triggers in saved order before the regular trigger pass. Actions run outside the solver. Retiring a body can discard pending events. No contact or matched-target substitutions are supplied.
 
-Volumes, casts, sight, walking support and navigation retain their own geometry contracts. Keep explicit volume and surface declarations where needed. Moving physics targets count as driven for navigation. Collider shapes, body type and sensor flags are available through saved reads for future baking. No collider-based routing or automatic player collision is provided.
+Volumes, casts, sight and walking support retain their own geometry contracts. Keep explicit volume and surface declarations where needed. Physics bodies do not automatically block player movement.
 
 ### Diagnostics
 
@@ -1732,7 +1612,7 @@ Use `assembly.capture` to save a group's authored startup values, even while a v
 ```
 
 - Supply a unique `name` and a saved `group` ID or label. The library holds 64 templates with up to 128 nodes each. Capture includes nested groups, built-in primitives and individual uploaded meshes. It freezes resolved material settings and shares the underlying mesh and texture assets. A nested root keeps its authored world pivot and transform. Detach tracked parents first.
-- Capture includes group state, volumes anchored to or owned by the subtree, motion, pressables and tracks targeting its nodes. Include every member of a synchronized clip or follower set. Lights, emitters, instance collections, navigation and control bindings, and temporary timer names are unsupported. Remove these components or select a smaller supported subtree.
+- Capture includes group state, volumes anchored to or owned by the subtree, motion, pressables and tracks targeting its nodes. Include every member of a synchronized clip or follower set. Lights, emitters, instance collections, control bindings, navigation agents and temporary timer names are unsupported. Remove these components or select a smaller supported subtree.
 - Triggers with local sources follow their bindings. Manual, timer and update triggers also qualify through local action or condition references. Include additional triggers or standalone saved timers by passing ID arrays in `triggers` and `timers`. Selected triggers bring along saved timers they reference and those timers' expiration triggers, recursively. Inspect the selection before copying a timer shared with other groups. Each collection keeps its saved order. The gallery's general controller triggers stay scene-wide.
 - `assembly.get` returns the full definition. In captures, `self` names the local root group that owns all captured behaviors. Explicit state and volume owners can still name nested groups. Use the local IDs in `nodes`, `animations` and `behaviors` to follow links. Unscoped state always means scene state. Persistent instances resolve local references to ordinary saved IDs. The `self` target of `spawn.despawn` addresses the live copy.
 - `assembly.instantiate` requires the template ID and a unique root label. Optional world pivot `position`, unit quaternion `rotation` and positive uniform `scale` replace the root values. Child transforms remain local. World paths and world-space actions retain their original coordinates. Captures restore all tracks with fresh playback and accept no preset, route or paint overrides. The result includes the root `id`, the `nodes` mapping and an `ids` mapping including tracks, synchronization groups and behaviors. State starts from authored values with fresh generations. Live damage, timer countdowns and playback positions stay with the source.

@@ -13,7 +13,7 @@ Run `node --expose-gc benchmarks/animation-assets.js` from the repository root w
 | Median parse, resolve and reconnect signatures, ms | 25.73 | 1.34 |
 | Approximate retained JS heap for that message and signatures, bytes | 12,393,648 | 860,848 |
 
-Times are medians of 11 warm filesystem or in-memory trials. Storage open includes navigation checks and excludes full server startup. The message benchmark uses saved tracks and templates as a proxy for a viewer snapshot. Heap is one post-GC Node heap delta, excluding the input string, other scene data and graphics resources. Browser startup, peak allocation and Quest heap remain unmeasured.
+Times are medians of 11 warm filesystem or in-memory trials. These historical storage timings include checks for the retired map format and exclude full server startup. The message benchmark uses saved tracks and templates as a proxy for a viewer snapshot. Heap is one post-GC Node heap delta, excluding the input string, other scene data and graphics resources. Browser startup, peak allocation and Quest heap remain unmeasured.
 
 The 15 gzip files occupy 290,661 bytes in total. Lossless JSON preserves doubles, color strings and optional fields without a second interpolation format. Compiled tracks remain independent of symbolic clips because binding can transform values and source clips can be removed. Different sequences still carry their own timestamps. Consider packed channels if larger workloads show a decode or memory bottleneck.
 

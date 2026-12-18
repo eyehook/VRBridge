@@ -167,11 +167,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       return;
     }
-    const field = action.type === 'navigation.goTo' ? 'destination' : 'position';
-    const expression = action[field];
+    const expression = action.position;
     if (expression) {
-      const point = resolvePosition(expression, resolve, { match, field, cast: queries.cast });
-      if (point !== expression) action = { ...action, [field]: point };
+      const point = resolvePosition(expression, resolve, { match, field: 'position', cast: queries.cast });
+      if (point !== expression) action = { ...action, position: point };
     }
     if (usesContactNormal(action)) {
       if (!match?.normal) throw new OperationError('CONTACT_NORMAL_UNAVAILABLE', 'This event has no sampled surface normal.');
@@ -367,11 +366,11 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       batch.length = 0;
     }
     if (timers.expire(time, fireTimer, observe)) fired = true;
-    for (const { id, match } of transitions) {
+    for (const {id,match} of transitions) {
       for (const trigger of triggers.values()) {
-        const { source } = trigger.definition;
+        const source = trigger.definition.source;
         if (source.type === 'navigation' && source.navigation === id && source.event === match.event &&
-          fire(trigger, time, match).fired) fired = true;
+            fire(trigger, time, match).fired) fired = true;
       }
     }
     if (evaluateUpdates(time, frameTime ?? time)) fired = true;

@@ -1,18 +1,18 @@
 # VRBridge handoff
 
-December 18, 2026 · `main` · `0.3.40`
+December 18, 2026 · `codex/recast-navigation` · `0.3.43`
 
-## Changes in this push
+## Changes
 
-Added saved rigid bodies, colliders, gravity, collision triggers, runtime actions and diagnostics. See [the API](API.md#rigid-body-physics) and [viewer simulation](client/physics.js). Rapier 0.21.0 runs locally at 60 Hz. Dynamic bodies own their transforms. Use kinematic bodies for animated targets.
-
-In the [brick drop example](examples/brick-drop/scene-data/scene.json), press right A in Default mode to drop a 2 kg brick. Up to 31 bricks remain until viewer reload. The active scene and the previous 507-object scene in `scene-archive/zombie` remain Git-ignored.
+Replaced the custom grid engine with local Recast and Detour 0.44.0. See [architecture](RECAST.md), [API](API.md#recast-navigation) and the [pursuit example](examples/recast-pursuit.json). The worker builds tiled surfaces from authored geometry and fixed colliders. The viewer runs local queries, crowd motion, off-mesh links, pursuit and moving obstacle carving. Rebuild after static edits. The separate zombie archive depends on the retired engine. There is no migration path.
 
 ## Verification
 
-All 236 tests passed with `node --test`. Simulated 31 A presses and verified all bricks settled and survived a compatible reconnect. Verified the archive byte for byte and reloaded it.
+All 203 tests passed with `node --test`, including rollback, asset retirement, HTTP restart, profile filtering, live obstacles, offline playback and assembly loading. Both the active scene and the brick-drop example passed scene validation. The [integrated benchmark](benchmarks/recast.md) covers 1–64 agents. Headless Chrome completed the offline two-agent pursuit check.
 
 ## Remaining work
+
+Run the [Quest 3 checks](benchmarks/recast.md#quest-3-release-checks). Profile cold-load stalls, including the 28.94 ms host outlier, native memory over repeated reloads, moving obstacles and crowd traffic with rendering active.
 
 Verify A presses, stereo alignment, offline operation and sustained performance on Quest 3. See [desktop measurements and headset checks](benchmarks/physics.md).
 
@@ -24,10 +24,6 @@ Verify directional zombie impacts and gunshot playback on Quest 3. Measure cast 
 
 Verify the floor in both eyes on Quest 3 after a browser refresh and measure [rendering performance](benchmarks/view.md).
 
-Measure simultaneous relocation on Quest 3. Frequent retargeting can cancel long routes before planning completes. The local scene refreshes pursuit within 24 m and lets distant routes finish. Evaluate continued travel while planning a replacement route.
-
-Measure tiled routing on Quest 3 with rendering active. Dense geometry can exhaust the shared column budget. Rebakes still replace the full map. Evaluate selective rebaking and route quality on complex layouts.
-
 Run the [Quest 3 spawning workload](benchmarks/spawning.md) to qualify endurance, memory, frame performance and input latency before finalizing spawn limits. Phase 5 remains open for hardware qualification.
 
-Measure humanoid playback quality and performance on Quest 3. Foot locking and inverse kinematics are deferred. Complete the outstanding [headset qualification](benchmarks/shared-position.md) and [navigation release checks](benchmarks/navigation-release.md#quest-procedure-and-release-gate) before the planned 0.4.0 release.
+Measure humanoid playback quality and performance on Quest 3. Foot locking and inverse kinematics are deferred. Complete the outstanding [headset qualification](benchmarks/shared-position.md) before the planned 0.4.0 release.

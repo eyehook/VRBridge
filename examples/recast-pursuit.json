@@ -1,0 +1,26 @@
+[
+  {"operation":"scene.applyBatch","params":{"operations":[
+    {"operation":"scene.create","as":"wall","params":{"name":"Divider","type":"box","geometry":{"width":0.5,"height":1.2,"depth":3},"position":[0,0.6,-5],"material":{"color":"#475569"},"collidable":true}},
+    {"operation":"scene.create","as":"gate","params":{"name":"Sliding gate","type":"box","geometry":{"width":0.5,"height":1.2,"depth":2},"position":[0,0.6,-2.5],"material":{"color":"#e88d44"}}},
+    {"operation":"physics.create","as":"gateBody","params":{"target":{"$ref":"gate"},"body":"kinematic","colliders":[{"shape":"box","size":[0.5,1.2,2]}]}},
+    {"operation":"scene.create","as":"beacon","params":{"type":"sphere","name":"Beacon","geometry":{"radius":0.15},"position":[4,0.3,-7],"material":{"color":"#ffd44d"}}},
+    {"operation":"animation.create","as":"sweep","params":{"targetId":{"$ref":"beacon"},"property":"position","loop":"ping-pong","keyframes":[{"time":0,"value":[0,0,0]},{"time":6,"value":[0,0,5]}]}},
+    {"operation":"timer.create","as":"start","params":{"delay":0,"autoStart":true}},
+    {"operation":"trigger.create","params":{"source":{"type":"timer","timer":{"$ref":"start"}},"actions":[{"type":"animation.play","target":{"$ref":"sweep"}}]}},
+    {"operation":"trigger.create","params":{"source":{"type":"controller","hand":"right","button":"primary","event":"press"},"actions":[{"type":"entity.setPosition","target":{"$ref":"gate"},"position":[0,0.6,-5]}]}},
+    {"operation":"trigger.create","params":{"source":{"type":"controller","hand":"right","button":"primary","event":"release"},"actions":[{"type":"entity.resetPosition","target":{"$ref":"gate"}}]}}
+  ]}},
+  {"operation":"navigation.bake","params":{"settings":{
+    "name":"Beacon court","bounds":{"min":[-6,-1,-10],"max":[6,4,0]},"resolution":0.15,
+    "profiles":[{"id":"scout","radius":0.25,"height":1,"step":0.2,"slope":30}],
+    "obstacles":[{"physics":"<gateBody>"}]
+  }}},
+  {"operation":"scene.applyBatch","params":{"operations":[
+    {"operation":"scene.create","as":"blue","params":{"type":"capsule","geometry":{"radius":0.22,"height":0.5},"position":[-4,0.47,-4],"material":{"color":"#39aef4"}}},
+    {"operation":"group.create","as":"blueRoot","params":{"label":"Blue scout","children":[{"$ref":"blue"}],"position":[-4,0,-4]}},
+    {"operation":"navigation.create","as":"first","params":{"target":{"$ref":"blueRoot"},"mapId":"<map>","profile":"scout","speed":1.8,"arrival":0.45,"autoStart":true,"pursue":true,"destination":{"ref":"entity","id":"<beacon>"}}},
+    {"operation":"scene.create","as":"pink","params":{"type":"capsule","geometry":{"radius":0.22,"height":0.5},"position":[-4,0.47,-6],"material":{"color":"#d65ea6"}}},
+    {"operation":"group.create","as":"pinkRoot","params":{"label":"Pink scout","children":[{"$ref":"pink"}],"position":[-4,0,-6]}},
+    {"operation":"navigation.create","as":"second","params":{"target":{"$ref":"pinkRoot"},"mapId":"<map>","profile":"scout","speed":2,"arrival":0.55,"autoStart":true,"pursue":true,"destination":{"ref":"entity","id":"<beacon>"}}}
+  ]}}
+]

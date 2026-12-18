@@ -15,7 +15,6 @@ export const relativePosition = offset => ({ oneOf: [
   entityPosition(offset),
   object({ ref: { enum: [...parentReferences, 'markedPosition'] }, offset }, ['ref']),
 ] });
-export const navigationDestination = { oneOf: [worldPosition, entityPosition(worldPosition)] };
 
 const planeFields = {
   plane: object({ point: worldPosition, normal: vector({ type: 'number' }) }, ['point', 'normal']),

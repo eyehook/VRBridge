@@ -359,7 +359,6 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
-    'navigation.findPath', 'navigation.debug', 'navigation.bake', 'navigation.getMap', 'navigation.listMaps', 'navigation.deleteMap',
     'sound.upload', 'sound.list', 'sound.delete',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
     'physics.create', 'physics.replace', 'physics.get', 'physics.list', 'physics.delete', 'physics.getSettings', 'physics.setSettings', 'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
@@ -368,8 +367,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'control.create', 'control.replace', 'control.get', 'control.list', 'control.delete',
     'timer.create', 'timer.replace', 'timer.get', 'timer.list', 'timer.delete',
     'motion.create', 'motion.replace', 'motion.get', 'motion.list', 'motion.delete',
+    'navigation.bake', 'navigation.rebuild', 'navigation.getMap', 'navigation.listMaps', 'navigation.deleteMap',
+    'navigation.findPath', 'navigation.nearestPoint', 'navigation.randomReachable',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
-    'spawn.stats', 'spawn.list', 'spawn.inspect', 'volume.inspect', 'animation.inspectClip', 'navigation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'physics.inspect', 'physics.stats', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
+    'navigation.inspect', 'navigation.stats', 'navigation.debug',
+    'spawn.stats', 'spawn.list', 'spawn.inspect', 'volume.inspect', 'animation.inspectClip', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'physics.inspect', 'physics.stats', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch', 'scene.importGlb',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
@@ -1090,45 +1092,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await call('environment.update', { terrain: { ...terrain, spawn: [0, 0] } })).error.code, 'INVALID_PARAMETERS');
     assert.deepEqual((await call('environment.update', { terrain })).result.terrain, terrain);
     await call('scene.clear');
-    const uploaded = (await call('mesh.list')).result[0];
-    const arch = (await call('scene.create', { type: 'mesh', meshId: uploaded.meshId,
-      position: [10.5, 3, 20.5], collidable: true })).result;
-    const baked = await call('navigation.bake', {
-      name: 'Terrain', bounds: { min: [10.25,0,20.25], max: [10.75,5,20.75] }, resolution: 0.25,
-      profile: { radius: 0.05, height: 1, maxSlopeDegrees: 70, maxStep: 0.15, maxDrop: 0.2 },
-    });
-    assert.equal(baked.success, true, JSON.stringify(baked.error));
-    assert.equal(baked.result.layerCount, 9);
-    assert.equal(baked.result.regionCount, 1);
-    const rover = (await call('group.create', { label: 'Terrain rover', position: [10.25,0.75,20.25] })).result;
-    const trip = await call('navigation.create', { groupId: rover.id, mapId: baked.result.mapId,
-      speed: 0.5, arrivalRadius: 0.01, destination: [10.75,2.25,20.75], autoStart: true });
-    assert.equal(trip.success, true, JSON.stringify(trip.error));
     await stopBridge();
     base = await startBridge(4096);
     assert.deepEqual((await call('environment.get')).result.terrain, terrain);
-    assert.deepEqual((await call('navigation.listMaps')).result, [baked.result]);
-    assert.deepEqual((await call('navigation.list')).result, [trip.result]);
-    const bindingKey = { id: trip.result.id };
-    assert.equal((await call('navigation.inspect', bindingKey)).error.code, 'DISCONNECTED');
-    assert.equal((await call('navigation.deleteMap', { mapId: baked.result.mapId })).error.code, 'NAVIGATION_CONFLICT');
-    assert.deepEqual((await call('navigation.delete', bindingKey)).result, bindingKey);
-    await call('scene.delete', { cascade: true, id: rover.id });
-    const query = { mapId: baked.result.mapId, start: [10.25,0.75,20.25], destination: [10.75,2.25,20.75] };
-    const route = await call('navigation.findPath', query);
-    assert.equal(route.result?.found, true, JSON.stringify(route));
-    assert.ok(Math.abs(route.result.length - Math.hypot(0.5,1.5,0.5)) < 1e-6);
-    assert.equal((await call('navigation.debug', { ...query, enabled: true })).error.code, 'DISCONNECTED');
-    const { navigationMaps } = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json')));
-    const assetUrl = base + '/navigation/assets/' + navigationMaps[0].checksum;
-    assert.equal((await (await fetch(assetUrl)).arrayBuffer()).byteLength, baked.result.byteLength);
-    assert.equal((await call('scene.dependencies', { id: arch.id })).result.inbound[0].from.id, baked.result.mapId);
-    await call('scene.delete', { id: arch.id });
-    const key = { mapId: baked.result.mapId };
-    assert.equal((await call('navigation.getMap', key)).result.fresh, false);
-    assert.equal((await call('navigation.findPath', query)).error.code, 'NAVIGATION_STALE');
-    assert.equal((await fetch(assetUrl)).status, 404);
-    assert.deepEqual((await call('navigation.deleteMap', key)).result, key);
     const sample = { x: 10.5, z: 20.5 };
     assert.deepEqual(await state(), { connected: false });
     const heights = await Promise.all([call('terrain.getHeight', sample), call('terrain.getHeight', sample)]);
@@ -2328,138 +2294,33 @@ test('local HTTP transport correlates requests, authenticates and never replays'
 
 });
 
-test('portable courtyard uses published schemas and continues through an offline arrival', async t => {
-  const author = await bridgeFixture(t);
-  const version = (await readFile(author.source('VERSION'), 'utf8')).trim();
-  const [bake, batch] = JSON.parse(await readFile(author.source('examples/navigation-courtyard.json')));
-  let base = await author.startBridge(16384);
-  const call = async (operation, params = {}) => (await fetch(base + '/execute', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, params }),
-  })).json();
-  const definitions = new Map();
-  async function run(operation, params = {}) {
-    if (!definitions.has(operation)) {
-      const reply = await call('api.describe', { operation });
-      assert.ok(reply.success, JSON.stringify(reply.error));
-      const [row] = reply.result.operations;
-      assert.equal(row.name, operation);
-      definitions.set(operation, row);
-    }
-    const schema = definitions.get(operation);
-    assert.equal(invalid(params, schema.parameters), null, operation);
-    const reply = await call(operation, params);
-    assert.ok(reply.success, operation + ' ' + JSON.stringify(reply.error));
-    assert.equal(invalid(reply.result, schema.response), null, operation + ' response');
-    return reply.result;
-  }
-  const map = await run(bake.operation, bake.params);
-  const bad = { ...bake.params, resolution: 0 };
-  assert.ok(invalid(bad, definitions.get(bake.operation).parameters));
-  assert.equal((await call(bake.operation, bad)).error.code, 'INVALID_PARAMETERS');
-  const binding = batch.params.operations.find(row => row.as === 'trip').params;
-  binding.mapId = map.mapId;
-  assert.ok((await run('scene.validateBatch', batch.params)).valid);
-  assert.deepEqual(await run('navigation.list'), []);
-  const { aliases } = await run(batch.operation, batch.params);
-  const key = { id: aliases.trip };
-  const trip = await run('navigation.get', key);
-  const invalidTrip = { ...trip.definition, speed: 0 };
-  const invalidSource = { ...(await run('trigger.get', { id: aliases.arrival })).definition };
-  invalidSource.source = { ...invalidSource.source, event: 'cancelled' };
-  for (const [operation, params] of [['navigation.create', invalidTrip], ['trigger.create', invalidSource]]) {
-    const [schema] = (await call('api.describe', { operation })).result.operations;
-    assert.ok(invalid(params, schema.parameters));
-    assert.equal((await call(operation, params)).error.code, 'INVALID_PARAMETERS');
-  }
-  const capacity = await run('api.capacity');
-  assert.equal(capacity.navigationMaps.used, 1);
-  assert.equal(capacity.navigationLimits.frame.planningSlices, 8);
-  assert.equal(capacity.behaviors.navigation.used, 1);
-  const query = { mapId: map.mapId, start: [-2,0,-3], destination: binding.destination };
-  const route = await run('navigation.findPath', query);
-  assert.equal(route.length, 4);
-  await author.stopBridge();
-  base = await author.startBridge(16384);
-  assert.deepEqual(await run('navigation.listMaps'), [map]);
-  assert.deepEqual(await run('navigation.get', key), trip);
-  await author.stopBridge();
-
-  const target = await bridgeFixture(t);
-  const data = join(target.checkout, 'scene-data');
-  await cp(join(author.checkout, 'scene-data'), data, { recursive: true });
-  const manifest = await readFile(join(data, 'scene.json'));
-  const saved = JSON.parse(manifest);
-  assert.deepEqual(saved.navigationMaps[0].summary, map);
-  assert.deepEqual(saved.behaviors.navigation, [trip]);
-  base = await target.startBridge(16384);
-  assert.deepEqual(await run('navigation.findPath', query), route);
-  assert.deepEqual(await run('navigation.get', key), trip);
-  assert.deepEqual((await run('scene.summary')).navigationMaps, [map]);
-  const render = createSceneRenderer(new Scene()), registry = createRegistry();
-  render.registerBehaviors(registry);
-  render.registerDiagnostics(registry);
-  const request = globalThis.fetch;
-  let loads = 0;
-  t.mock.method(globalThis, 'fetch', (url, options) => {
-    if (url.startsWith('/navigation/assets/')) {
-      loads++;
-      return request(base + url, options);
-    }
-    return request(url, options);
-  });
-  async function connect() {
-    const { token } = await (await fetch(base + '/session', {
-      headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
+test('Recast assets and discovered static routes survive a bridge restart', async t => {
+  const fixture = await bridgeFixture(t);
+  let base = await fixture.startBridge(16384);
+  async function run(operation, params) {
+    const result = await (await fetch(base + '/execute', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, params }),
     })).json();
-    const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
-    t.after(() => socket.terminate());
-    const snapshot = JSON.parse((await once(socket, 'message'))[0]);
-    assert.deepEqual(snapshot.navigationMaps, [map]);
-    await render(snapshot);
-    socket.on('message', async data => socket.send(JSON.stringify(await registry.dispatch(JSON.parse(data)))));
-    return async () => {
-      const closed = once(socket, 'close');
-      socket.close();
-      await closed;
-    };
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    return result.result;
   }
-  const disconnect = await connect();
-  render.tick(0);
-  render.tick(100);
-  const moving = await run('navigation.inspect', { ...key, includeWaypoints: true });
-  assert.equal(moving.status, 'moving');
-  assert.deepEqual(moving.waypoints, route.waypoints);
-  const body = await run('scene.inspectTransform', { id: aliases.body });
-  assert.deepEqual(body.world.position, [moving.foot[0], 0.25, -3]);
-  await disconnect();
-  assert.equal((await call('navigation.inspect', key)).error.code, 'DISCONNECTED');
-  for (let i = 2; i <= 45; i++) render.tick(i * 100);
-  const local = await registry.dispatch({ requestId: 'offline', operation: 'navigation.inspect', params: key });
-  assert.equal(local.result.status, 'arrived');
-  assert.ok(new Vector3(...local.result.foot).distanceTo(new Vector3(...query.destination)) < 0.001);
-  const finish = await connect();
-  render.tick(4600);
-  assert.deepEqual(await run('navigation.inspect', key), local.result);
-  assert.equal((await run('state.inspect', { key: 'arrivals' })).value, 1);
-  assert.deepEqual((await run('trigger.inspect', { id: aliases.arrival })).last.match, local.result.lastTerminal);
-  assert.equal(loads, 1);
-  await run('action.execute', { actions: [{ type: 'navigation.goTo', target: key.id, destination: query.start }] });
-  await finish();
-  await target.stopBridge();
-  for (let i = 47; i <= 90; i++) render.tick(i * 100);
-  const offline = await registry.dispatch({ requestId: 'return', operation: 'navigation.inspect', params: key });
-  assert.equal(offline.result.status, 'arrived');
-  assert.equal(offline.result.requestId, 2);
-  assert.equal((await registry.dispatch({ requestId: 'count', operation: 'state.inspect',
-    params: { key: 'arrivals' } })).result.value, 2);
-  // A new server session resets transient state. A retained binding must
-  // neither teleport to its authored position nor replay a completed event.
-  base = await target.startBridge(16384);
-  const close = await connect();
-  render.tick(9100);
-  assert.deepEqual(await run('navigation.inspect', key), offline.result);
-  assert.equal((await run('state.inspect', { key: 'arrivals' })).value, 0);
-  assert.equal((await run('trigger.inspect', { id: aliases.arrival })).last, null);
-  await close();
-  assert.deepEqual(await readFile(join(data, 'scene.json')), manifest);
+  const { operations } = await run('api.describe', { namespace: 'navigation' });
+  const bake = operations.find(o => o.name === 'navigation.bake');
+  const settings = { name: 'Gallery', resolution: 0.2, bounds: { min: [-5,-1,-5], max: [5,3,5] },
+    profiles: [{ id: 'walker', radius: 0.25, height: 1, step: 0.2, slope: 30 }] };
+  assert.equal(invalid({ settings }, bake.parameters), null);
+  const map = await run(bake.name, { settings });
+  assert.equal(invalid(map, bake.response), null);
+  const path = '/surfaces/' + map.definition.hash;
+  const bytes = await (await fetch(base + path)).arrayBuffer();
+  assert.equal(bytes.byteLength, map.definition.bytes);
+  await fixture.stopBridge();
+  base = await fixture.startBridge(16384);
+  assert.deepEqual(await (await fetch(base + path)).arrayBuffer(), bytes);
+  const query = { mapId: map.id, profile: 'walker', start: [-3,0,0], destination: [3,0,0] };
+  const route = await run('navigation.findPath', query);
+  assert.equal(route.found, true);
+  assert.equal(invalid(route, operations.find(o => o.name === 'navigation.findPath').response), null);
+  await run('navigation.deleteMap', { id: map.id });
+  assert.equal((await fetch(base + path)).status, 404);
 });

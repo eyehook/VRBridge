@@ -1,5 +1,4 @@
 import { animationStorage } from './animation-assets.js';
-import { loadMaps, stageMaps } from './navigation-storage.js';
 import { bindMaterial, storedObject } from './materials.js';
 import { createHeightfield } from '../client/heightfield.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
@@ -17,7 +16,7 @@ import { invalid } from '../client/operations.js';
 
 import { join } from 'node:path';
 import { generateScatter, scatterCount, scatterGenerator } from './scatter.js';
-import { instanceFilename, sceneDirectory } from './scene-paths.js';
+import { instanceFilename, sceneDirectory, surfacePayload } from './scene-paths.js';
 
 const definitions = sceneOperations({ maxDimension: 1000, maxScale: 1000 });
 const recipeSchema = definitions.createInstances.parameters.properties.recipe;
@@ -40,11 +39,12 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
   const file = join(directory, 'scene.json');
   const instanceDirectory = join(directory, 'instances');
   const binaryUrl = name => join(instanceDirectory, name);
-  const mapDirectory = join(directory, 'navigation');
-  let mapFiles = new Set();
   let assets = new Map();
   const clips = animationStorage(directory);
   const initial = await load();
+  const navDirectory = join(directory, 'surfaces');
+  const surfaceHashes = rows => new Set((rows ?? []).map(row => row.definition.hash));
+  let surfaces = surfaceHashes(initial.behaviors?.navMap);
 
   async function load() {
     let bytes;
@@ -63,7 +63,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       Object.assign(manifest, await clips.load({
         animations: manifest.animations, assemblies: manifest.assemblies, clipAssets: manifest.clipAssets,
       }));
-      const { nextId, objects, navigationMaps = [], materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], clipAssets = [], assemblies = [], spawnLimits, paths = [], behaviors = {}, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion } = manifest;
+      const { nextId, objects, materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], clipAssets = [], assemblies = [], spawnLimits, paths = [], behaviors = {}, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion } = manifest;
       if (invalid(materials, definitions.listMaterials.response) || new Set(materials.map(m => m.id)).size !== materials.length) {
         throw new Error('Invalid saved materials.');
       }
@@ -162,19 +162,17 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
           throw new Error(`Invalid saved ${kind} definitions or duplicate IDs.`);
         }
       }
-      const maps = await loadMaps(mapDirectory, navigationMaps, { objects, animations, behaviors, terrain });
-      mapFiles = new Set(maps.map(row => row.file));
       // Cross-references are validated after animation restoration in createSceneState.
       return {
         nextId, objects,
-        navigationMaps: maps, collections, materials, animations, clipAssets, assemblies, spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion,
+        collections, materials, animations, clipAssets, assemblies, spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion,
       };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
   }
 
-  async function save({ objects, navigationMaps = [], materials = [], nextId, collections, animations, clipAssets = [], assemblies = [], spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion }, signal) {
+  async function save({ objects, materials = [], nextId, collections, animations, clipAssets = [], assemblies = [], spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion }, signal) {
     const temporary = join(directory, `scene-${randomUUID()}.tmp`);
     const nextAssets = new Map();
     const staged = [];
@@ -201,19 +199,34 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
         await writeFile(url, packInstances(collection.rows), { flag: 'wx', signal });
         nextAssets.set(id, { file: name, nextId: collection.nextId, collection });
       }
-      const maps = await stageMaps(mapDirectory, navigationMaps, mapFiles, staged, signal);
       const instanceAssets = Object.fromEntries([...nextAssets].map(([id, { file, nextId }]) => [id, { file, nextId }]));
+      const nextSurfaces = surfaceHashes(behaviors?.navMap);
+      for (const row of behaviors?.navMap ?? []) {
+        const bytes = row[surfacePayload];
+        if (!bytes) continue;
+        const { hash } = row.definition;
+        const destination = join(navDirectory, hash);
+        const temp = join(navDirectory, randomUUID() + '.tmp');
+        await mkdir(navDirectory, { recursive: true });
+        try {
+          await writeFile(temp, bytes, { flag: 'wx', signal });
+          await rename(temp, destination);
+        } finally {
+          await rm(temp, { force: true }).catch(() => {});
+        }
+        if (!surfaces.has(hash)) staged.push(destination);
+      }
       const animationFiles = await clips.stage({ animations, assemblies, clipAssets }, staged, signal);
       ({ animations, assemblies, clipAssets } = animationFiles.body);
-      await writeManifest(temporary, JSON.stringify({ format: 9, ...(maps.length ? { navigationMaps: maps } : {}), objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      await writeManifest(temporary, JSON.stringify({ format: 9, objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;
       await animationFiles.committed();
-      const previousFiles = mapFiles;
-      mapFiles = new Set(maps.map(row => row.file));
-      await Promise.all([...previousFiles].filter(name => !mapFiles.has(name))
-        .map(name => rm(join(mapDirectory, name), { force: true }).catch(() => {})));
+      for (const hash of surfaces) {
+        if (!nextSurfaces.has(hash)) await rm(join(navDirectory, hash), { force: true }).catch(() => {});
+      }
+      surfaces = nextSurfaces;
       const obsolete = [...assets].filter(([id, asset]) => nextAssets.get(id) !== asset);
       assets = nextAssets;
       await Promise.all(obsolete.map(([, asset]) => rm(binaryUrl(asset.file), { force: true }).catch(() => {})));
@@ -223,12 +236,5 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
     }
   }
 
-  async function readMap(row, signal) {
-    const path = join(mapDirectory, row.file);
-    if (!mapFiles.has(row.file) || (await stat(path)).size !== row.summary.byteLength) {
-      throw new Error('Missing map or incorrect payload size.');
-    }
-    return readFile(path, { signal });
-  }
-  return { initial, save, readMap };
+  return { initial, save, navDirectory };
 }

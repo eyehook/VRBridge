@@ -9,9 +9,12 @@ export function visitBehavior(kind, d, visit) {
     if (value?.ref === 'entity') visit('entity', value, 'id', path + '.id');
   };
   if (kind === 'navigation') {
-    visit('entity', d, 'groupId', 'groupId');
-    visit('navigationMap', d, 'mapId', 'mapId');
+    visit('entity', d, 'target', 'target');
+    visit('navMap', d, 'mapId', 'mapId');
     anchor(d.destination, 'destination');
+  }
+  if (kind === 'navMap') for (const field of ['colliders','obstacles']) {
+    d.settings[field]?.forEach((o,i)=>visit('physics', o, 'physics', 'settings.' + field + '[' + i + '].physics'));
   }
   if (kind === 'volume') {
     anchor(d.anchor, 'anchor');
@@ -26,7 +29,7 @@ export function visitBehavior(kind, d, visit) {
   }
   if (kind !== 'trigger') return;
   const { source, actions } = d;
-  for (const key of ['physics', 'motion', 'volume', 'timer', 'animation', 'pressable', 'navigation']) {
+  for (const key of ['navigation', 'physics', 'motion', 'volume', 'timer', 'animation', 'pressable']) {
     if (source[key] && source.scope !== 'temporary') visit(key, source, key, 'source.' + key);
   }
   function stateLink(ref, path) {
@@ -54,14 +57,12 @@ export function visitBehavior(kind, d, visit) {
         if (action.else) walk(action.else, path + '.else');
         return;
       }
-      for (const field of ['position', 'destination']) {
-        const point = action[field];
-        anchor(point, path + '.' + field);
-        if (point?.type === 'cast') {
-          anchor(point.from, path + '.' + field + '.from');
-          anchor(point.to, path + '.' + field + '.to');
-        }
+      anchor(action.position, path + '.position');
+      if (action.position?.type === 'cast') {
+        anchor(action.position.from, path + '.position.from');
+        anchor(action.position.to, path + '.position.to');
       }
+      if (action.type === 'navigation.pursue') anchor(action.anchor, path + '.anchor');
       if (action.soundId) {
         visit('sound', action, 'soundId', `${path}.soundId`);
         anchor(action.anchor, `${path}.anchor`);

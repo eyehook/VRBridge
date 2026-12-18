@@ -1,4 +1,3 @@
-import { limits, queryLimits, frameLimits } from '../client/navigation-format.js';
 import { terrainOperations } from '../client/terrain-schema.js';
 import { listTerrain, uploadTerrain } from './terrain.js';
 import { OperationError } from '../client/operations.js';
@@ -14,13 +13,9 @@ import { exportGlb, glbExportOperation } from './glb-export.js';
 
 const number = { type: 'number' };
 const quota = object({ used: number, limit: number, remaining: number }, ['used', 'limit', 'remaining']);
-const numericFields = fields => object(Object.fromEntries(Object.keys(fields).map(k => [k, number])), Object.keys(fields));
 const quotas = {
-  navigationMaps: quota,
-  navigationLimits: object({ map: numericFields(limits), query: numericFields(queryLimits), frame: numericFields(frameLimits) },
-    ['map', 'query', 'frame']),
   objects: quota, instances: quota, lights: quota, particles: quota,
-  behaviors: object(Object.fromEntries(['physics', 'gravitySettings', 'state', 'motion', 'control', 'pressable', 'timer', 'trigger', 'volume', 'navigation'].map(k => [k, quota]))),
+  behaviors: object(Object.fromEntries(['physics', 'gravitySettings', 'navigation', 'navMap', 'state', 'motion', 'control', 'pressable', 'timer', 'trigger', 'volume'].map(k => [k, quota]))),
   maxDimension: number, maxScale: number, maxBatchOperations: number, maxBatchActions: number, maxRequestBytes: number,
 };
 const capacity = { name: 'api.capacity', description: 'Read configured limits and current saved scene usage.',

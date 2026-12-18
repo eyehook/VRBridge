@@ -38,7 +38,7 @@ async function measureViewer(message, packed) {
 
 const dir = await mkdtemp(join(tmpdir(), 'animation-bench-'));
 try {
-  for (const name of ['scene.json', 'navigation', 'instances', 'clips']) {
+  for (const name of ['scene.json', 'instances', 'clips']) {
     try { await cp(join('scene-data', name), join(dir, name), { recursive: true }); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
