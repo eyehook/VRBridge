@@ -54,6 +54,7 @@ const source = choices(
     hand: { enum: ['left', 'right'] }, direction: { enum: stickDirections }, event: { enum: ['enter', 'exit'] },
   }),
   tagged('type', 'navigation', { navigation: id, event: navigationEvent }),
+  tagged('type', 'physics', { physics: id, event: { enum: ['start', 'end'] } }),
   tagged('type', 'pressable', { pressable: id, event: { enum: ['contact', 'press', 'release', 'cancel'] } }),
   tagged('type', 'timer', { timer: id, scope: timerScope }, ['scope']),
   tagged('type', 'animation', { animation: id, event: { enum: ['complete'] } }),
@@ -102,7 +103,12 @@ function positionActions(event) {
   ];
 }
 
+const vector = tuple(3, { type: 'number', minimum: -100000, maximum: 100000 });
 const commonActions = [
+  ...['applyImpulse', 'applyForce', 'setVelocity', 'setAngularVelocity'].map(key =>
+    tagged('type', 'physics.' + key, { target: id, vector })),
+  ...['reset', 'sleep', 'wake'].map(key => tagged('type', 'physics.' + key, { target: id })),
+  tagged('type', 'physics.teleport', { target: id, position: vector, rotation: tuple(4) }, ['rotation']),
   flowSchema,
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [false] } }, ['anchor', 'volume', 'channel', 'loop']),
   tagged('type', 'sound.play', { ...soundFields, loop: { enum: [true] } }, ['anchor', 'volume']),
@@ -219,7 +225,22 @@ const control = object({
 
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 const byId = object({ id }, ['id']);
-export const behaviorCollections = Object.fromEntries(Object.entries({ volume, trigger, pressable, control, timer, motion, navigation: navigationBinding }).map(([kind, definition]) => {
+const groupBits = { type: 'integer', minimum: 0, maximum: 65535 };
+const collider = choices(...Object.entries({
+  box: { size: tuple(3, positive) }, sphere: { radius: positive },
+  capsule: { radius: positive, height: positive }, cylinder: { radius: positive, height: positive },
+  convex: { vertices: { ...list(vector, 256), minItems: 4 } },
+  trimesh: { vertices: { ...list(vector, 4096), minItems: 3 },
+    triangles: { ...list(tuple(3, groupBits), 8192), minItems: 1 } },
+}).map(([shape, fields]) => tagged('shape', shape, { ...fields, offset: vector, rotation: tuple(4),
+  sensor: boolean, friction: { ...time, maximum: 1000 }, restitution: layerWeight, membership: groupBits, filter: groupBits },
+  ['offset', 'rotation', 'sensor', 'friction', 'restitution', 'membership', 'filter'])));
+const physics = object({ target: id, name: id, body: { enum: ['dynamic', 'fixed', 'kinematic'] },
+  colliders: { ...list(collider, 16), minItems: 1 }, mass: positive, gravityScale: { type: 'number', minimum: -1000, maximum: 1000 },
+  linearDamping: { ...time, maximum: 1000 }, angularDamping: { ...time, maximum: 1000 }, velocity: vector, angularVelocity: vector,
+  ccd: boolean, canSleep: boolean, sleeping: boolean }, ['target', 'body', 'colliders']);
+const gravitySettings = object({ gravity: vector }, ['gravity']);
+export const behaviorCollections = Object.fromEntries(Object.entries({ physics, gravitySettings, volume, trigger, pressable, control, timer, motion, navigation: navigationBinding }).map(([kind, definition]) => {
   const saved = object({ id, definition, ...(kind === 'navigation' && { revision: id }) }, ['id', 'definition']);
   return [kind, {
     saved, list: list(saved),
@@ -232,6 +253,11 @@ export const behaviorCollections = Object.fromEntries(Object.entries({ volume, t
     },
   }];
 }));
+behaviorCollections.gravitySettings.list.maxItems = 1;
+behaviorCollections.gravitySettings.operations = {
+  get: operation('physics.getSettings', 'Read saved world gravity.', object(), gravitySettings),
+  set: operation('physics.setSettings', 'Save world gravity in meters per second squared.', gravitySettings, gravitySettings),
+};
 const collisionMatch = object({
   index: { type: 'integer', minimum: 0 }, anchor, event: { enum: ['collision'] },
   normalizedContact: tuple(3, { type: 'number', minimum: -1, maximum: 1 }),
@@ -366,6 +392,10 @@ export const behaviorLiveOperations = {
       indeterminate: queryResultRows, members: count, boundsUpdated: count, tested: count,
     }, ['source', 'matches', 'unavailable', 'indeterminate', 'members', 'boundsUpdated', 'tested'])),
   ...stateLiveOperations,
+  inspectPhysics: operation('physics.inspect', 'Read simulated world pose and velocities by body ID.', byId,
+    object({ id, position: tuple(3), rotation: tuple(4), velocity: tuple(3), angularVelocity: tuple(3), sleeping: boolean })),
+  physicsStats: operation('physics.stats', 'Read viewer physics counts and CPU milliseconds.', object(),
+    object({ heapBytes: nullableTime, ...Object.fromEntries('active sleeping bodies colliders stepMs eventMs spawnMs removalMs frameMs droppedSteps steps'.split(' ').map(k => [k, time])) })),
   inspectMotion: operation('motion.inspect', 'Read viewer offset, velocity, last contact and step limits.', byId, motionState),
   inspectTimer: operation('timer.inspect', 'Read a viewer timer’s countdown and expiration count. Scope defaults to saved.',
     object({ id, scope: timerScope }, ['id']),

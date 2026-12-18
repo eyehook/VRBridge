@@ -1,0 +1,223 @@
+import { Vector3, Quaternion } from 'three';
+import R from '../vendor/rapier3d-compat-0.21.0/rapier.mjs';
+import { OperationError } from './operations.js';
+
+await R.init();
+const dt = 1 / 60;
+const vector = a => new Vector3().fromArray(a);
+const zero = [0, 0, 0];
+const now = () => performance.now();
+
+function shape(c) {
+  const C = R.ColliderDesc;
+  switch (c.shape) {
+    case 'box': return C.cuboid(...c.size.map(n => n / 2));
+    case 'sphere': return C.ball(c.radius);
+    case 'capsule': return C.capsule(c.height / 2, c.radius);
+    case 'cylinder': return C.cylinder(c.height / 2, c.radius);
+    case 'convex': return C.convexHull(Float32Array.from(c.vertices.flat()));
+    case 'trimesh': return C.trimesh(Float32Array.from(c.vertices.flat()), Uint32Array.from(c.triangles.flat()));
+  }
+}
+
+export function createPhysics(managed, restore) {
+  const states = new Map(), owners = new Map(), handles = new Map();
+  const p = new Vector3(), q = new Quaternion(), parentRotation = new Quaternion();
+  let world, queue, elapsed = 0;
+  const events = [];
+  function collect(a, b, started) {
+    if (handles.has(a) && handles.has(b)) events.push(handles.get(a), handles.get(b), started ? 'start' : 'end');
+  }
+  const metrics = { stepMs: 0, eventMs: 0, spawnMs: 0, removalMs: 0, frameMs: 0, droppedSteps: 0, steps: 0 };
+
+  function spawn(id, d, mesh, key) {
+    const start = now();
+    const origin = mesh.getWorldPosition(new Vector3());
+    const rotation = mesh.getWorldQuaternion(new Quaternion());
+    const desc = d.body === 'fixed' ? R.RigidBodyDesc.fixed() :
+      d.body === 'kinematic' ? R.RigidBodyDesc.kinematicPositionBased() : R.RigidBodyDesc.dynamic();
+    desc.setTranslation(...origin.toArray()).setRotation(rotation)
+      .setGravityScale(d.gravityScale ?? 1).setLinearDamping(d.linearDamping ?? 0)
+      .setAngularDamping(d.angularDamping ?? 0).setCcdEnabled(d.ccd ?? false)
+      .setCanSleep(d.canSleep ?? true).setSleeping(d.sleeping ?? false)
+      .setLinvel(...(d.velocity ?? zero)).setAngvel(vector(d.angularVelocity ?? zero));
+    const shapes = d.colliders.map(c => {
+      const collider = shape(c);
+      if (!collider) throw new OperationError('INVALID_PARAMETERS', 'Cannot construct collider for ' + id);
+      return collider.setTranslation(...(c.offset ?? zero))
+        .setRotation(new Quaternion().fromArray(c.rotation ?? [0,0,0,1]))
+        .setSensor(c.sensor ?? false).setFriction(c.friction ?? 0.5).setRestitution(c.restitution ?? 0)
+        .setCollisionGroups((((c.membership ?? 65535) << 16) | (c.filter ?? 65535)) >>> 0)
+        .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS).setMass((d.mass ?? 1) / d.colliders.length);
+    });
+    const body = world.createRigidBody(desc);
+    for (const collider of shapes) handles.set(world.createCollider(collider, body).handle, id);
+    if (d.sleeping) body.sleep();
+    const s = { id, d, mesh, key, body, origin, rotation, previous: origin.clone(), last: rotation.clone(),
+      current: origin.clone(), orientation: rotation.clone() };
+    states.set(id, s);
+    owners.set(d.target, s);
+    metrics.spawnMs += now() - start;
+  }
+
+  function sync(rows = [], settings, reset) {
+    if (!rows.length && !world) return;
+    const gravity = vector(settings?.[0]?.definition.gravity ?? [0,-9.81,0]);
+    if (!world) {
+      world = new R.World(gravity);
+      world.timestep = dt;
+      queue = new R.EventQueue(true);
+    }
+    if (!world.gravity.equals(gravity)) {
+      world.gravity = gravity;
+      world.forEachRigidBody(b => { if (b.isDynamic()) b.wakeUp(); });
+    }
+    const pending = new Map();
+    for (const { id, definition: d } of rows) {
+      const entry = managed.get(d.target);
+      if (!entry) continue;
+      const transforms = [];
+      for (let data = entry.data; data; data = managed.get(data.parent?.id)?.data) {
+        transforms.push(data.parent, data.position, data.rotation, data.scale, data.pivot);
+      }
+      pending.set(id, { d, mesh: entry.mesh, key: JSON.stringify([d, transforms]) });
+    }
+    for (const [id, s] of states) {
+      const next = pending.get(id);
+      if (!reset && next?.key === s.key) {
+        s.mesh = next.mesh;
+        if (s.body.isDynamic()) display(s, elapsed / dt);
+        pending.delete(id);
+        continue;
+      }
+      const start = now();
+      for (let i = 0; i < s.body.numColliders(); i++) handles.delete(s.body.collider(i).handle);
+      world.removeRigidBody(s.body);
+      states.delete(id);
+      owners.delete(s.d.target);
+      if (s.d.body === 'dynamic') restore(s.d.target);
+      metrics.removalMs += now() - start;
+    }
+    for (const [id, { d, mesh, key }] of pending) spawn(id, d, mesh, key);
+    if (reset) elapsed = 0;
+    if (!states.size) {
+      queue.free();
+      world.free();
+      world = queue = undefined;
+      elapsed = 0;
+    }
+  }
+
+  function display(s, alpha) {
+    const { mesh } = s;
+    mesh.position.lerpVectors(s.previous, s.current, alpha);
+    mesh.quaternion.slerpQuaternions(s.last, s.orientation, alpha);
+    if (mesh.parent) {
+      mesh.parent.worldToLocal(mesh.position);
+      mesh.quaternion.premultiply(mesh.parent.getWorldQuaternion(parentRotation).invert());
+    }
+  }
+
+  function sample(s, snap) {
+    s.body.translation(s.current);
+    s.body.rotation(s.orientation);
+    if (snap) {
+      s.previous.copy(s.current);
+      s.last.copy(s.orientation);
+    }
+    s.resting = s.body.isSleeping();
+  }
+
+  function advance(seconds, dispatch) {
+    if (!world) return;
+    metrics.frameMs = seconds * 1000;
+    elapsed += seconds;
+    const due = Math.floor(elapsed / dt);
+    elapsed -= due * dt;
+    metrics.steps = Math.min(5, due);
+    metrics.droppedSteps += due - metrics.steps;
+    metrics.stepMs = metrics.eventMs = 0;
+    events.length = 0;
+    for (let i = 0; i < metrics.steps; i++) {
+      const start = now();
+      for (const s of states.values()) {
+        if (s.body.isKinematic()) {
+          s.body.setNextKinematicTranslation(s.mesh.getWorldPosition(p));
+          s.body.setNextKinematicRotation(s.mesh.getWorldQuaternion(q));
+        } else if (s.body.isDynamic() && !s.resting) {
+          s.previous.copy(s.current);
+          s.last.copy(s.orientation);
+        }
+      }
+      world.step(queue);
+      for (const s of states.values()) {
+        if (!s.body.isDynamic() || (s.resting && s.body.isSleeping())) continue;
+        sample(s, s.body.isSleeping());
+        if (s.force) {
+          s.body.resetForces(false);
+          s.force = false;
+        }
+        if (s.resting) display(s, 1);
+      }
+      metrics.stepMs += now() - start;
+      const drain = now();
+      queue.drainCollisionEvents(collect);
+      metrics.eventMs += now() - drain;
+    }
+    for (const s of states.values()) if (s.body.isDynamic() && !s.resting) display(s, elapsed / dt);
+    const start = now();
+    // Run user actions only after stepping and draining, since they can retire bodies.
+    for (let i = 0; i < events.length; i += 3) {
+      if (states.has(events[i]) && states.has(events[i+1])) dispatch(events[i], events[i+1], events[i+2]);
+    }
+    metrics.eventMs += now() - start;
+  }
+
+  function get(id) {
+    const s = states.get(id);
+    if (!s) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown viewer physics ID.');
+    return s;
+  }
+
+  function execute(action) {
+    const s = get(action.target), b = s.body;
+    if (!b.isDynamic()) throw new OperationError('INVALID_PARAMETERS', 'Use a dynamic body.');
+    const v = action.vector && vector(action.vector);
+    switch (action.type) {
+      case 'physics.applyImpulse': b.applyImpulse(v, true); break;
+      case 'physics.applyForce': b.addForce(v, true); s.force = true; break;
+      case 'physics.setVelocity': b.setLinvel(v, true); break;
+      case 'physics.setAngularVelocity': b.setAngvel(v, true); break;
+      case 'physics.teleport':
+        b.setTranslation(vector(action.position), true);
+        if (action.rotation) b.setRotation(q.fromArray(action.rotation), true);
+        break;
+      case 'physics.reset':
+        b.resetForces(true);
+        b.setTranslation(s.origin, true);
+        b.setRotation(s.rotation, true);
+        b.setLinvel(vector(s.d.velocity ?? zero), true);
+        b.setAngvel(vector(s.d.angularVelocity ?? zero), true);
+        if (s.d.sleeping) b.sleep();
+        break;
+      case 'physics.sleep': b.resetForces(false); s.force = false; b.sleep(); break;
+      case 'physics.wake': b.wakeUp(); break;
+    }
+    sample(s, true);
+    display(s, 1);
+  }
+
+  function inspect(id) {
+    const { body } = get(id);
+    const { x,y,z,w } = body.rotation();
+    return { id, position: p.copy(body.translation()).toArray(), rotation: [x,y,z,w],
+      velocity: p.copy(body.linvel()).toArray(), angularVelocity: p.copy(body.angvel()).toArray(), sleeping: body.isSleeping() };
+  }
+
+  function stats() {
+    let active = 0, sleeping = 0;
+    for (const { body } of states.values()) if (body.isDynamic()) body.isSleeping() ? sleeping++ : active++;
+    return { ...metrics, heapBytes: performance.memory?.usedJSHeapSize ?? null, active, sleeping, bodies: states.size, colliders: handles.size };
+  }
+  return { sync, execute, advance, inspect, stats, owns: id => owners.get(id)?.d.body === 'dynamic' };
+}

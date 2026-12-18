@@ -17,7 +17,7 @@ function capacity(used, limit, kind) {
 function copyBehaviors(original, ids, externalReferences, source, allocate) {
   const selected = [];
   // Select owners before remapping so forward trigger links and cycles survive.
-  for (const kind of ['volume', 'motion', 'pressable', 'control', 'navigation', 'timer', 'trigger']) {
+  for (const kind of ['volume', 'physics', 'motion', 'pressable', 'control', 'navigation', 'timer', 'trigger']) {
     for (const { id, definition } of (source ?? original)[kind].values()) {
       let owned = Boolean(source);
       if (!source) visitBehavior(kind, definition, (type, obj, key, field) => {

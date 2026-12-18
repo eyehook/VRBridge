@@ -36,7 +36,7 @@ export function assemblyOperations(scene) {
   const kinds = [...Object.keys(behaviorCollections), 'state'];
   const records = { type: 'array', items: { type: 'object' } };
   const captured = object({ id, name, revision, self: key, nodes: array(scene.get.response, 128, 1),
-    animations: records, behaviors: object(Object.fromEntries(kinds.map(k => [k, records])), kinds) },
+    animations: records, behaviors: object(Object.fromEntries(kinds.map(k => [k, records])), kinds.filter(k => !['physics', 'gravitySettings'].includes(k))) },
     ['id', 'name', 'revision', 'self', 'nodes', 'animations', 'behaviors']);
   const saved = object({ id, revision, ...template }, ['id', 'name', 'nodes', 'revision']);
   const response = { oneOf: [saved, captured] };

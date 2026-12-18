@@ -178,7 +178,7 @@ Use `as` on a create operation that returns an ID. Refer to that earlier success
 
 Read `result.valid` to check the entire plan and `result.results` for each operation's zero-based `index`, `operation`, and `success`. Failed rows carry an `error` with a code and message. Later steps can still be checked after a failure. A reference to an earlier failed create reports `UNRESOLVED_ALIAS`.
 
-Supported operations cover scene edits (including cloning), assembly templates and instantiation, `spawn.setLimits`, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
+Supported operations cover scene edits (including cloning), assembly templates and instantiation, `spawn.setLimits`, reusable clip assets and bindings, material, group, parent, instance, environment, path, animation, volume, trigger, motion, physics, state, pressable, control, timer and navigation binding changes. Use `as` on create operations that return an ID, including `timer.create`. Upload assets before validation. Playback controls, live actions, reads, and nested batches return `UNSUPPORTED_BATCH_OPERATION`.
 
 Change only the outer operation to `scene.applyBatch` to commit. Both accept up to 256 edits within the configured request limit (default 256 KiB). Edits must be valid in order. The server serializes edits, resolves aliases once and saves a changed draft once. Success returns `{aliases,revision}`. On failure no edit takes effect. Operation errors identify the failing zero-based index. Persistence failure leaves both the previous scene and viewer intact. A timeout can leave the outcome unknown. Inspect before retrying.
 
@@ -200,7 +200,7 @@ On a mesh, primitive or collection, pass `materialId` and optionally an inline `
 {"operation":"scene.list","params":{"subtree":"Building","recursive":true,"filter":{"walkable":true},"fields":["id","name","position"],"space":"world","limit":50}}
 ```
 
-Without parameters the result is the original array. Any query returns `{items,source,space,revision,next?}`. The subtree excludes its root. Set `recursive:false` for direct children. Filter by exact `type`, `name` (label for groups), authored `visible`, `materialId`, resolved `material` properties, `meshId`, `walkable`, `collidable` or `behavior` (animation, motion, volume, trigger, pressable or control). Conditions combine with AND. Behavior matches follow references to participating entities. No placement rows expand. Missing selected fields are omitted.
+Without parameters the result is the original array. Any query returns `{items,source,space,revision,next?}`. The subtree excludes its root. Set `recursive:false` for direct children. Filter by exact `type`, `name` (label for groups), authored `visible`, `materialId`, resolved `material` properties, `meshId`, `walkable`, `collidable` or `behavior` (animation, motion, physics, volume, trigger, pressable or control). Conditions combine with AND. Behavior matches follow references to participating entities. No placement rows expand. Missing selected fields are omitted.
 
 The default space is parent-local. World queries compose authored transforms including pivots, excluding runtime offsets and animation. Tracked ancestors have no fixed authored world pose and return `TRACKING_UNAVAILABLE`. Use `scene.inspectTransform` for live placement. Results follow saved insertion order. Limit defaults to 100 and ranges from 1 to 1000. Repeat the same query with `cursor` set to `next`. A revision change or restart invalidates the cursor.
 
@@ -1144,6 +1144,44 @@ Use a numeric state key in a `trigger.create` source. This example dismisses an 
 The viewer checks changed state after other trigger phases, including timers. It compares the previous sampled value with the final value for the frame. An intermediate crossing that reverses before sampling does not fire. Matches are collected before their actions run, then dispatched in trigger creation order. A threshold action that changes state can produce another crossing on the next frame. Enablement, `once`, and cooldown use the usual trigger rules. Ignored cooldown crossings are not replayed.
 
 The trigger works locally after the bridge disconnects. `trigger.inspect` reports the latest crossing in `last.match` with `key`, optional `owner`, `threshold`, actual `direction`, `previous`, and `value`. Saved definitions require an existing numeric key, and `state.delete` rejects removing a key used by a threshold trigger.
+
+## Rigid-body physics
+
+Use `api.describe` with namespace `physics` for saved operations and live diagnostics. Discover action variants under `action.execute` and collision sources under `trigger.create`. All physics runs locally after startup. No floor or body is implicit.
+
+The following atomic batch drops a ball onto a fixed slab. The first contact gives the ball an upward impulse.
+
+```json
+{"operation":"scene.applyBatch","params":{"operations":[
+  {"operation":"scene.create","as":"slab","params":{"type":"box","position":[0,-0.5,-3],"geometry":{"width":6,"height":1,"depth":6}}},
+  {"operation":"physics.create","params":{"target":{"$ref":"slab"},"body":"fixed","colliders":[{"shape":"box","size":[6,1,6]}]}},
+  {"operation":"scene.create","as":"ball","params":{"type":"sphere","geometry":{"radius":0.5},"position":[0,2,-3]}},
+  {"operation":"physics.create","as":"fall","params":{"target":{"$ref":"ball"},"body":"dynamic","mass":1,"ccd":true,"colliders":[{"shape":"sphere","radius":0.5}]}},
+  {"operation":"trigger.create","params":{"source":{"type":"physics","physics":{"$ref":"fall"},"event":"start"},"once":true,"actions":[{"type":"physics.applyImpulse","target":{"$ref":"fall"},"vector":[0,5,0]}]}}
+]}}
+```
+
+### Authoring and ownership
+
+- `physics.getSettings` reads world gravity. `physics.setSettings` takes `{"gravity":[0,-9.81,0]}` in m/s² (the default). Changes wake dynamic bodies. Clearing the scene restores default gravity.
+- `physics.create` takes a definition and returns `{id,definition}`. `physics.list` returns saved rows in order. Use `physics.get` or `physics.delete` with `{id}`, and `physics.replace` with `{id,definition}`. The ID identifies the behavior. Its `target` is a managed mesh or group ID. Use one body per target and an optional `name`. Use `scene.summary` for compact links and `scene.dependencies` with kind `physics` for references.
+- Set `body` to `fixed` for stationary geometry, `dynamic` for simulated motion or `kinematic` to follow evaluated transforms. Fixed and dynamic bodies require stationary parent groups. Remove transform tracks, motion, pressables, navigation and position actions on those targets and their ancestors. Use kinematic bodies on driven targets. Existing spherical motion probes retain their declared responses.
+- The initial body frame uses the target's world geometry origin and orientation after pivot placement. Distances are meters, Y up. Collider sizes and offsets are explicit meters independent of visual scale, including assembly placement scale. Use unit quaternions [x,y,z,w]. Dynamic options include `mass` (1 kg divided equally among colliders), `gravityScale` (1), `linearDamping` and `angularDamping` (0), world `velocity` in m/s and `angularVelocity` in rad/s (zero vectors), `ccd` (false), `canSleep` (true) and `sleeping` (false).
+- Supply 1–16 `colliders`. Each has a `shape`. A box takes full `size` [x,y,z], a sphere takes `radius`, a capsule or cylinder takes `radius` and Y-axis `height` (exclude capsule caps). A convex hull takes `shape:"convex"` and 4–256 noncoplanar `vertices` as triples. A fixed or kinematic `trimesh` takes 3–4096 vertices and 1–8192 `triangles` as zero-based index triples.
+- Each collider accepts local `offset` and `rotation`, `friction` (0.5), `restitution` (0–1, default 0), `sensor` (false) and unsigned 16-bit `membership` and `filter` masks (65535). Each membership must intersect the other's filter. Sensors report overlaps without contact response. Use a dynamic participant for collision events.
+- Saved batches, internal behavior clones, captures and spawned copies preserve definitions and remap references. Removing a body prunes dependent triggers or actions. A fresh load starts from authored conditions. Reconnect preserves matching bodies. Changing the body definition or authored transform chain recreates the body. Simulation never writes back to the scene.
+
+### Physics actions and events
+
+Use a dynamic physics ID as `target` in a trigger action or `action.execute`. Supply a world `vector` for `physics.applyImpulse` (N·s), `physics.applyForce` (N for the next step), `physics.setVelocity` (m/s) and `physics.setAngularVelocity` (rad/s). Use `physics.teleport` with world `position` and optional `rotation` to move while retaining velocity. `physics.reset` restores initial pose, velocities and sleep setting. `physics.wake` and `physics.sleep` take only the target and type.
+
+After motion and navigation, the viewer samples kinematic poses and advances at 60 Hz, dropping excess whole steps beyond five per frame. Dynamic visuals interpolate the last two poses. Use source `{"type":"physics","physics":"<body ID>","event":"start"}` or event `end`. Each collider pair can generate its own transition. The viewer queues transitions in step and engine delivery order, then dispatches matching triggers in saved order before the regular trigger pass. Actions run outside the solver. Retiring a body can discard pending events. No contact or matched-target substitutions are supplied.
+
+Volumes, casts, sight, walking support and navigation retain their own geometry contracts. Keep explicit volume and surface declarations where needed. Moving physics targets count as driven for navigation. Collider shapes, body type and sensor flags are available through saved reads for future baking. No collider-based routing or automatic player collision is provided.
+
+### Diagnostics
+
+`physics.inspect` with `{id}` returns the current simulated world position, rotation, velocity, angularVelocity and sleeping flag. Use `scene.inspectTransform` on the entity for its displayed pivot. `physics.stats` reports bodies, colliders, active and sleeping dynamic counts, last frame interval (frameMs), steps, stepMs including pose sampling, eventMs including dispatch, cumulative droppedSteps, spawnMs and removalMs, and viewer JS heapBytes when available (null otherwise). Pair with `diagnostics.profile` for missed frames. See [physics measurements](benchmarks/physics.md).
 
 ## Kinematic motion and collision events
 

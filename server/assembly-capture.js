@@ -68,7 +68,7 @@ export function captureGroup(state, root, { triggers = [], timers = [] }, limits
     }
   }
   const links = new Map();
-  for (const kind of ['volume', 'motion', 'pressable', 'control', 'navigation', 'trigger']) {
+  for (const kind of ['volume', 'physics', 'motion', 'pressable', 'control', 'navigation', 'trigger']) {
     for (const { id, definition } of state.behaviors[kind].values()) {
       const bound = [];
       visitBehavior(kind, definition, (type, obj, key, field) => {
@@ -132,7 +132,8 @@ export function readCapture(template, paths) {
     if (track.syncId && !/^sync[1-9][0-9]*$/.test(track.syncId)) reject('Invalid assembly synchronization key.');
   }
   for (const [kind, schema] of Object.entries(kinds)) {
-    const rows = template.behaviors[kind];
+    const rows = template.behaviors[kind] ?? [];
+    if (kind === 'gravitySettings' && rows.length) reject('Gravity belongs to the scene.');
     const error = invalid(rows, schema.list);
     if (error) reject('Invalid captured ' + kind + ': ' + error);
     for (const row of rows) {

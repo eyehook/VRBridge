@@ -1,20 +1,20 @@
 # VRBridge handoff
 
-December 17, 2026 · `main` · `0.3.39`
+December 18, 2026 · `main` · `0.3.40`
 
 ## Changes in this push
 
-Shared animation samples across tracks and assembly templates while preserving independent playback. Format 9 stores compressed, content-addressed files in `scene-data/clips/`. Viewer updates include each required sequence once. Removed older scene readers, asset migration and inline animation messages. Copy the entire scene directory when moving a scene.
+Added saved rigid bodies, colliders, gravity, collision triggers, runtime actions and diagnostics. See [the API](API.md#rigid-body-physics) and [viewer simulation](client/physics.js). Rapier 0.21.0 runs locally at 60 Hz. Dynamic bodies own their transforms. Use kinematic bodies for animated targets.
 
-Converted four bundled examples. The active scene and five archives were also converted locally and remain Git-ignored.
+In the [brick drop example](examples/brick-drop/scene-data/scene.json), press right A in Default mode to drop a 2 kg brick. Up to 31 bricks remain until viewer reload. The active scene and the previous 507-object scene in `scene-archive/zombie` remain Git-ignored.
 
 ## Verification
 
-All 231 tests passed with `node --test`. Verified server initialization for all ten scenes. The 507-object scene went from 5,290,983 bytes inline to 360,138 bytes of manifest plus 290,661 bytes of animation files. The format 9 benchmark verified a save and reload.
-
-On Quest 3, the 0.3.38 shared viewer recorded 1,347 frames and four estimated misses in 15 seconds at 90 Hz. See [animation measurements](benchmarks/animation-assets.md).
+All 236 tests passed with `node --test`. Simulated 31 A presses and verified all bricks settled and survived a compatible reconnect. Verified the archive byte for byte and reloaded it.
 
 ## Remaining work
+
+Verify A presses, stereo alignment, offline operation and sustained performance on Quest 3. See [desktop measurements and headset checks](benchmarks/physics.md).
 
 Repeat the Quest run with the format 9-only build. Measure browser memory and GPU frame times and compare against the prior viewer under matching conditions.
 

@@ -133,6 +133,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
   const anchorExists = anchor => anchor.ref !== 'entity' || objects.has(anchor.id);
   const volume = new Map([...behaviors.volume].filter(([, { definition }]) => anchorExists(definition.anchor) && (!definition.owner || anchorExists(definition.owner))));
   const trigger = new Map(behaviors.trigger);
+  const physics = new Map([...behaviors.physics].filter(([, { definition }]) => objects.has(definition.target)));
   const pressable = new Map([...behaviors.pressable].filter(([, { definition }]) => objects.has(definition.target)));
   const motion = new Map([...behaviors.motion].filter(([, { definition }]) => objects.has(definition.target)));
   const control = new Map();
@@ -154,6 +155,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
       (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
     if (type.startsWith('navigation.')) return true;
+    if (type.startsWith('physics.')) return physics.has(target);
     if (type.startsWith('motion.')) return motion.has(target);
     if (type.startsWith('animation.')) return tracks.has(target) && (!action.from || tracks.has(action.from)) &&
       (!action.targets || action.targets.every(id => objects.has(id)));
@@ -162,7 +164,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     return objects.has(target);
   }
 
-  let changed = motion.size !== behaviors.motion.size || control.size !== behaviors.control.size || volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
+  let changed = physics.size !== behaviors.physics.size || motion.size !== behaviors.motion.size || control.size !== behaviors.control.size || volume.size !== behaviors.volume.size || pressable.size !== behaviors.pressable.size;
   let removed;
   do {
     removed = false;
@@ -172,6 +174,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
       const hasSource = source.cast ? anchorExists(source.cast.from) && anchorExists(source.cast.to) && (!source.cast.volume || volume.has(source.cast.volume))
         : source.type === 'lineOfSight' ? anchorExists(source.from) && anchorExists(source.to)
         : source.type === 'collision' ? motion.has(source.motion) && targets.length > 0
+        : source.type === 'physics' ? physics.has(source.physics)
         : source.type === 'pressable' ? pressable.has(source.pressable)
         : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
           : source.type === 'animation' ? tracks.has(source.animation)
@@ -191,7 +194,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     }
     // Removing a trigger can invalidate another trigger's action.
   } while (removed);
-  return changed ? { ...behaviors, volume, trigger, pressable, control, motion } : behaviors;
+  return changed ? { ...behaviors, physics, volume, trigger, pressable, control, motion } : behaviors;
 }
 
 export function createSceneState(limits, {
@@ -639,11 +642,14 @@ export function createSceneState(limits, {
       const [link] = stateBlockers(behaviors, removed);
       if (link) throw new OperationError('INVALID_PARAMETERS', 'Remove ' + link.kind + ' ' + link.id + ' before removing its state owner.');
     }
+    for (const { id, definition } of nextBehaviors.physics.values()) {
+      validateBody(id, definition, nextTracks, nextBehaviors, nextObjects);
+    }
     validateBindings(nextObjects, nextTracks, nextBehaviors, options.navigationMaps ?? navigationMaps, { objects, behaviors });
     // Reparenting, scale edits and control bindings can invalidate existing seats.
     for (const { definition } of nextBehaviors.trigger.values()) {
       for (const action of leaves(definition.actions)) {
-        if (action.type.startsWith('entity.')) validatePosition(action, nextObjects, nextTracks, nextBehaviors);
+        if (action.type.startsWith('entity.') || action.type.startsWith('physics.')) validatePosition(action, nextObjects, nextTracks, nextBehaviors);
         if (action.type === 'player.attach') checkSeat(action, nextObjects, nextTracks, nextBehaviors);
       }
     }
@@ -968,6 +974,13 @@ export function createSceneState(limits, {
   }
 
   function validatePosition(action, entities, availableTracks, definitions) {
+    if (action.type.startsWith('physics.')) {
+      if (definitions.physics.get(action.target)?.definition.body !== 'dynamic') {
+        throw new OperationError('INVALID_PARAMETERS', 'Physics actions require a dynamic physics ID.');
+      }
+      checkRotation(action.rotation);
+      return;
+    }
     validatePoint(action.destination ?? action.position, entities);
     if (!['entity.setPosition', 'entity.resetPosition', 'entity.setSegment'].includes(action.type)) return;
     const id = action.target;
@@ -976,7 +989,14 @@ export function createSceneState(limits, {
         entity.pivot?.some(value => value !== 0) || entity.collidable || entity.walkable)) {
       throw new OperationError('INVALID_PARAMETERS', 'A segment requires a root box with a centered pivot and no collision or walkable support.');
     }
-    const owned = [...availableTracks.values()].some(t => t.targetId === id && t.property === 'position') ||
+    const owned = [...definitions.physics.values()].some(({ definition: d }) => {
+      if (d.body === 'kinematic') return false;
+      for (let node = entities.get(d.target); node; node = entities.get(node.parent?.id)) {
+        if (node.id === id) return true;
+      }
+      return false;
+    }) ||
+      [...availableTracks.values()].some(t => t.targetId === id && t.property === 'position') ||
       [...definitions.navigation.values()].some(row => row.definition.groupId === id) ||
       ['motion', 'pressable'].some(kind => [...definitions[kind].values()].some(row => row.definition.target === id));
     if (owned) throw new OperationError('POSITION_OWNED', 'Remove the position driver on ' + id + ' first.');
@@ -993,6 +1013,7 @@ export function createSceneState(limits, {
     for (const action of leaves(actions)) {
       validateRandomAction(action);
       validatePosition(action, entities, availableTracks, definitions);
+      if (action.type.startsWith('physics.')) continue;
       if (action.type === 'spawn.despawn') continue;
       if (action.type === 'assembly.spawn') {
         checkSpawn(action);
@@ -1046,7 +1067,57 @@ export function createSceneState(limits, {
     }
   }
 
+  function checkRotation(q) {
+    if (q && Math.abs(Math.hypot(...q) - 1) > 1e-5) throw new OperationError('INVALID_PARAMETERS', 'Use a unit quaternion.');
+  }
+
+  function validateBody(id, d, available, definitions, entities) {
+    const reject = message => { throw new OperationError('INVALID_PARAMETERS', message); };
+    const entity = lookup(d.target, entities);
+    if (['light', 'emitter', 'instances'].includes(entity.type)) reject('Attach physics to a mesh or group.');
+    for (const row of definitions.physics.values()) {
+      if (row.id !== id && row.definition.target === d.target) reject('Only one body per entity.');
+    }
+    if (d.body !== 'dynamic' && ['mass','gravityScale','velocity','angularVelocity','linearDamping','angularDamping','ccd','sleeping','canSleep'].some(k => k in d)) {
+      reject('Only dynamic bodies accept mass, velocities, gravity, damping, CCD and sleep settings.');
+    }
+    if (d.sleeping && d.canSleep === false) reject('Enable sleeping before starting asleep.');
+    if (d.body !== 'kinematic') {
+      for (let node = entity; node; node = node.parent && lookup(node.parent.id, entities)) {
+        if ((node.parent && node.parent.kind !== 'group') ||
+            [...available.values()].some(t => t.targetId === node.id && t.property !== 'color') ||
+            [...definitions.navigation.values()].some(r => r.definition.groupId === node.id) ||
+            ['pressable','motion'].some(k => [...definitions[k].values()].some(r => r.definition.target === node.id)) ||
+            node !== entity && [...definitions.physics.values()].some(r => r.definition.target === node.id && r.definition.body !== 'fixed')) {
+          reject('Remove the transform driver on ' + node.id + ' or use a kinematic body.');
+        }
+      }
+    }
+    for (const c of d.colliders) {
+      checkRotation(c.rotation);
+      if (c.shape === 'trimesh' && d.body === 'dynamic') reject('Use convex geometry for dynamic bodies.');
+      if (!c.vertices) continue;
+      const points = c.vertices.map(p => new Vector3(...p));
+      if (c.triangles) {
+        for (const face of c.triangles) {
+          const [a,b,e] = face.map(i => points[i]);
+          if (!a || !b || !e || !b.clone().sub(a).cross(e.clone().sub(a)).lengthSq()) reject('Invalid triangle indices or area.');
+        }
+      } else {
+        const offsets = points.map(p => p.clone().sub(points[0]));
+        const axis = offsets.find(v => v.lengthSq());
+        const normal = axis && offsets.map(v => v.clone().cross(axis)).find(n => n.lengthSq());
+        if (!normal || !offsets.some(v => Math.abs(v.dot(normal)) > 1e-10)) reject('Convex vertices must enclose volume.');
+      }
+    }
+  }
+
   function validateBehavior(kind, id, definition, availableTracks = tracks, definitions = behaviors, entities = objects) {
+    if (kind === 'gravitySettings' && id !== 'gravity') throw new OperationError('INVALID_PARAMETERS', 'Invalid gravity settings ID.');
+    if (kind === 'physics') validateBody(id, definition, availableTracks, definitions, entities);
+    if (kind === 'trigger' && definition.source.type === 'physics' && !definitions.physics.has(definition.source.physics)) {
+      throw new OperationError('OBJECT_NOT_FOUND', 'Unknown physics source.');
+    }
     if (kind === 'volume') {
       if (definition.anchor.ref === 'entity') lookup(definition.anchor.id, entities);
       checkOwner(definition.owner, entities);
@@ -1191,6 +1262,14 @@ export function createSceneState(limits, {
       const nextBehaviors = definition ? editedBehaviors : removeOrphanedBehaviors(editedBehaviors, objects, tracks);
       await commit(objects, nextId, null, signal, { behaviors: nextBehaviors, edited: { [kind]: id } });
       return definition ? row : { id };
+    }
+    if (kind === 'gravitySettings') {
+      registry.registerDefinition(definitions.get, () => behaviors.gravitySettings.values().next().value?.definition ?? { gravity: [0, -9.81, 0] });
+      mutate(definitions.set, async (definition, signal) => {
+        await write('gravity', definition, signal);
+        return definition;
+      });
+      continue;
     }
     mutate(definitions.create, (definition, signal) => {
       if (behaviors[kind].size >= behaviorCollections[kind].list.maxItems) throw new OperationError('OBJECT_LIMIT', `Too many ${kind} definitions.`);
@@ -1663,6 +1742,7 @@ export function createSceneState(limits, {
       source: 'savedScene', ...(navigationMaps.length ? { navigationMaps: summaries() } : {}), objectCount: objects.size, entities,
       ...(behaviors.navigation.size && { navigation: links('navigation', ({ groupId, mapId, destination }) =>
         ({ groupId, mapId, destination })) }),
+      ...(behaviors.physics.size && { physics: links('physics', ({ target }) => ({ target })) }),
       motions: links('motion', ({ target }) => ({ target })),
       volumes: links('volume', ({ anchor, owner, enabled, properties, querySets }) => ({ anchor, ...ownerFields(owner),
         ...(enabled !== undefined && { enabled }), ...(properties && { propertyKeys: Object.keys(properties) }), ...(querySets?.length ? { querySets } : {}) })),

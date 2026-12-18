@@ -1,3 +1,4 @@
+import { createPhysics } from './physics.js';
 import { animationDecoder } from './animation-assets.js';
 import { sampleBlockers } from './navigation-blockers.js';
 import { createNavigationMotion } from './navigation-motion.js';
@@ -115,6 +116,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const sound = createSoundRuntime(resolveBehaviorAnchor, createAudioContext);
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction, undefined,
     (...args) => spawning.observe(...args));
+  const physics = createPhysics(managed, id => {
+    const entry = managed.get(id);
+    if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
+  });
+  let physicsRows, gravitySettings;
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
   let pressableFrame;
@@ -203,6 +209,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       for (const [kind, rows] of Object.entries(copy.behaviors)) (combined[kind] ??= []).push(...rows);
     }
     blockerIds = undefined;
+    physicsRows = combined.physics;
+    gravitySettings = combined.gravitySettings;
+    physics.sync(physicsRows, gravitySettings, reset);
     pressables.sync(combined.pressable, reset);
     behavior.sync(combined, reset, edited);
     indexAnimations();
@@ -363,7 +372,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function positionOwned(id) {
-    return travel.owns(id) || behavior.motions.has(id) || pressables.get(id) ||
+    return physics.owns(id) || travel.owns(id) || behavior.motions.has(id) || pressables.get(id) ||
       byTarget.get(id)?.some(track => track.property === 'position');
   }
 
@@ -408,6 +417,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
 
   function applyAction(action, batchTime = performance.now(), spawn) {
     const { type, target, value, time } = action;
+    if (type.startsWith('physics.')) return physics.execute(action);
     if (type === 'assembly.spawn') return spawning.spawn(action, batchTime + clockOffset);
     if (type === 'spawn.despawn') return spawning.retire(target, spawn === target ? 'self' : 'explicit');
     if (type.startsWith('navigation.')) {
@@ -482,8 +492,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       evaluator.scale.z = override.segment.depthScale;
     }
     if (data.type === 'group') travel.apply(data.id, evaluator);
-    mesh.position.copy(evaluator.geometryPosition(data.pivot));
-    mesh.quaternion.copy(evaluator.rotation);
+    if (!physics.owns(data.id)) {
+      mesh.position.copy(evaluator.geometryPosition(data.pivot));
+      mesh.quaternion.copy(evaluator.rotation);
+    }
     mesh.scale.copy(evaluator.scale);
     if (data.material) mesh.material.color.copy(evaluator.color);
   }
@@ -593,6 +605,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     particleFrameTime = frameTime;
     if (behavior.motions.size && behavior.advanceMotions(interactionFrame.dt)) tickSceneOnly(frameTime);
     if (travel.advance(interactionFrame.dt)) tickSceneOnly(frameTime);
+    physics.advance(interactionFrame.dt, behavior.collision);
     const previous = lastCompletionTime ?? now;
     lastCompletionTime = Math.max(previous, now);
     // Re-evaluate if a fired action changed transforms or visibility.
@@ -1308,6 +1321,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       }
     }
     tickSceneOnly();
+    physics.sync(physicsRows, gravitySettings, false);
     if (message.type === 'scene.snapshot' && !signal?.aborted) {
       sceneLoaded = true;
       syncFailure = undefined;
@@ -1339,6 +1353,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.spawnInspect, params => spawning.inspect(params, behavior.read));
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectClip);
+      registry.registerDefinition(behaviorLiveOperations.inspectPhysics, ({ id }) => physics.inspect(id));
+      registry.registerDefinition(behaviorLiveOperations.physicsStats, physics.stats);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));
     },
     controllerEvents: events => behavior.evaluate(events, false),

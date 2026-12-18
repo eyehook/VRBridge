@@ -440,5 +440,13 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
   return { sync, evaluate, register,
     registrations: () => ({ triggers: triggers.size, volumes: volumes.size, timers: timers.size() }),
     read: state.read, beginFrame(seconds) { frameNumber++; frameSeconds = seconds; }, motions: motions.owners,
+    collision(a, b, event) {
+      const time = now();
+      for (const trigger of [...triggers.values()]) {
+        const { source } = trigger.definition;
+        if (source.type === 'physics' && source.event === event &&
+            (source.physics === a || source.physics === b)) fire(trigger, time);
+      }
+    },
     advanceMotions: dt => motions.advance(dt, now(), fire) };
 }

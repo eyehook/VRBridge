@@ -16,6 +16,9 @@ export function navigationInputs({ objects, animations = [], behaviors = {} }, e
   for (const kind of ['motion', 'pressable', 'navigation']) {
     for (const { definition } of behaviors[kind] ?? []) driven.add(definition.target ?? definition.groupId);
   }
+  for (const { definition } of behaviors.physics ?? []) {
+    if (definition.body !== 'fixed') driven.add(definition.target);
+  }
   const mutable = new Set();
   for (const { definition: { actions, source } } of behaviors.trigger ?? []) {
     for (const action of leaves(actions)) {

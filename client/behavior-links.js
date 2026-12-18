@@ -17,7 +17,7 @@ export function visitBehavior(kind, d, visit) {
     anchor(d.anchor, 'anchor');
     anchor(d.owner, 'owner');
   }
-  if (kind === 'motion' || kind === 'pressable') visit('entity', d, 'target', 'target');
+  if (kind === 'physics' || kind === 'motion' || kind === 'pressable') visit('entity', d, 'target', 'target');
   if (kind === 'control') {
     d.inputs.forEach((input, i) => {
       if (input.pressable) visit('pressable', input, 'pressable', `inputs[${i}].pressable`);
@@ -26,7 +26,7 @@ export function visitBehavior(kind, d, visit) {
   }
   if (kind !== 'trigger') return;
   const { source, actions } = d;
-  for (const key of ['motion', 'volume', 'timer', 'animation', 'pressable', 'navigation']) {
+  for (const key of ['physics', 'motion', 'volume', 'timer', 'animation', 'pressable', 'navigation']) {
     if (source[key] && source.scope !== 'temporary') visit(key, source, key, 'source.' + key);
   }
   function stateLink(ref, path) {

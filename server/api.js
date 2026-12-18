@@ -20,7 +20,7 @@ const quotas = {
   navigationLimits: object({ map: numericFields(limits), query: numericFields(queryLimits), frame: numericFields(frameLimits) },
     ['map', 'query', 'frame']),
   objects: quota, instances: quota, lights: quota, particles: quota,
-  behaviors: object(Object.fromEntries(['state', 'motion', 'control', 'pressable', 'timer', 'trigger', 'volume', 'navigation'].map(k => [k, quota]))),
+  behaviors: object(Object.fromEntries(['physics', 'gravitySettings', 'state', 'motion', 'control', 'pressable', 'timer', 'trigger', 'volume', 'navigation'].map(k => [k, quota]))),
   maxDimension: number, maxScale: number, maxBatchOperations: number, maxBatchActions: number, maxRequestBytes: number,
 };
 const capacity = { name: 'api.capacity', description: 'Read configured limits and current saved scene usage.',
