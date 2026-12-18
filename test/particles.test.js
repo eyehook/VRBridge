@@ -4,6 +4,7 @@ import { Group, Matrix4, Scene } from 'three';
 import { createParticleRenderer } from '../client/particle-renderer.js';
 import { particleDefaults } from '../client/particle-schema.js';
 import { createSceneRenderer } from '../client/scene.js';
+import { createRegistry } from '../client/operations.js';
 
 test('particle scheduling respects capacity, pause, enablement, reset, and frame gaps', () => {
   const anchor = new Group();
@@ -150,14 +151,14 @@ test('simultaneous casts at opposite edges share a burst pool in saved trigger o
   const object = (id, position) => ({ id, position, type: 'group', scale: 1, visible: true, rotation: [0, 0, 0, 1] });
   const panel = object('panel', [0, 0, -2]);
   const objects = [panel, { ...object('pool', [5, 6, 7]), scale: [2, 2, 2], type: 'particleEmitter',
-    particles: { ...particleDefaults, enabled: false, simulationSpace: 'world', capacity: 3 } }];
+    particles: { ...particleDefaults, enabled: false, simulationSpace: 'world', capacity: 3, spread: 0 } }];
   const trigger = ['left', 'right'].map((hand, i) => {
     const x = i ? 0.99 : -0.99;
     objects.push(object(hand, [x, 0, 0]), object(hand + 'End', [x, 0, -4]));
     return { id: hand, definition: {
       source: { type: 'controller', hand, button: 'primary', event: 'press',
         cast: { from: anchor(hand), to: anchor(hand + 'End'), set: 'panels', volume: 'v' } },
-      actions: [{ type: 'particles.burst', target: 'pool', count: 2, position: { ref: 'contactPosition' } }],
+      actions: [{ type: 'particles.burst', target: 'pool', count: 2, position: { ref: 'contactPosition' }, direction: { ref: 'contactNormal' } }],
     } };
   });
   await render({ type: 'scene.snapshot', objects, behaviors: { trigger, volume: [{ id: 'v', definition: {
@@ -166,11 +167,25 @@ test('simultaneous casts at opposite edges share a burst pool in saved trigger o
   render.tick(0);
   await render({ type: 'scene.upsert', object: { ...panel, position: [0, 0, -3] } });
   render.tick(500, ['right', 'left'].map(hand => ({ hand, button: 4, event: 'press' })));
-  const { position } = scene.getObjectByProperty('isPoints', true).geometry.attributes;
+  const { position, velocity } = scene.getObjectByProperty('isPoints', true).geometry.attributes;
   assert.deepEqual([0, 1, 2].map(i => position.getX(i)), [-0.99, -0.99, 0.99].map(Math.fround));
   assert.equal(position.getZ(2), Math.fround(-2.9));
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(velocity.getZ(i) - 1) < 1e-6);
+    assert.ok(Math.abs(velocity.getY(i)) < 1e-6);
+  }
   const last = render.particleStats('pool').lastBurst;
   assert.equal(last.requested, 2);
   assert.equal(last.spawned, 1);
   assert.equal(last.skipped, 1);
+  assert.deepEqual(last.direction, [0, 0, 1]);
+
+  const registry = createRegistry();
+  render.registerBehaviors(registry);
+  await render({ type: 'scene.upsert', object: { ...panel, position: [0, 0, 0] } });
+  render.tick(1000, [{ hand: 'left', button: 4, event: 'press' }]);
+  const report = await registry.dispatch({ operation: 'trigger.inspect', params: { id: 'left' } });
+  assert.equal(report.result.last.error.code, 'CONTACT_NORMAL_UNAVAILABLE');
+  assert.equal(report.result.last.match.distance, 0);
+  assert.equal(report.result.last.match.normal, undefined);
 });

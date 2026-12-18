@@ -62,6 +62,7 @@ export function particleIssue(config) {
 export const burstCount = { ...integer(256), minimum: 1 };
 export const burstResult = object({
   position: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'number' } },
+  direction: vector,
   requested: burstCount, spawned: integer(256), skipped: integer(256),
 }, ['position', 'requested', 'spawned', 'skipped']);
 

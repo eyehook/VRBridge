@@ -147,6 +147,8 @@ export function createParticleRenderer(anchor) {
   const axis = new THREE.Vector3();
   const tangent = new THREE.Vector3();
   const bitangent = new THREE.Vector3();
+  const burstAxis = new THREE.Vector3();
+  const burstRotation = new THREE.Quaternion();
   const spawn = new THREE.Vector3();
   const position = new THREE.Vector3();
   const velocity = new THREE.Vector3();
@@ -280,7 +282,7 @@ export function createParticleRenderer(anchor) {
     }
   }
 
-  function birth(time, lifetime, matrix, inverseDelta, origin) {
+  function birth(time, lifetime, matrix, inverseDelta, origin, rotation) {
     const records = buffer.array;
     let offset;
     // Bound CPU work per birth. Expired holes outside this probe window can be reused by later births.
@@ -311,6 +313,7 @@ export function createParticleRenderer(anchor) {
     const angle = random() * 2 * Math.PI;
     velocity.copy(axis).multiplyScalar(cosine).addScaledVector(tangent, sine * Math.cos(angle))
       .addScaledVector(bitangent, sine * Math.sin(angle)).multiplyScalar(sample(config.speed));
+    if (rotation) velocity.applyQuaternion(rotation);
     let size = sample(config.size);
     if (origin) position.add(origin);
     else if (uniforms.worldSpace.value) {
@@ -344,7 +347,7 @@ export function createParticleRenderer(anchor) {
 
   const burstOrigin = new THREE.Vector3();
 
-  function burst(count, point, frameTime) {
+  function burst(count, point, frameTime, direction) {
     const issue = burstIssue(config, count);
     if (issue) throw new OperationError('INVALID_PARAMETERS', issue);
     if (paused) throw new OperationError('EMITTER_PAUSED', 'Resume the particle emitter before requesting a burst.');
@@ -352,13 +355,14 @@ export function createParticleRenderer(anchor) {
     // advancing the continuous emission schedule or its transform history.
     const time = clock + elapsed(frameTime);
     burstOrigin.fromArray(point);
+    if (direction) burstRotation.setFromUnitVectors(axis, burstAxis.fromArray(direction).normalize());
     let spawned = 0;
     while (spawned < count && expiry[1] <= time) {
-      birth(time, sample(config.lifetime), null, 0, burstOrigin);
+      birth(time, sample(config.lifetime), null, 0, burstOrigin, direction && burstRotation);
       spawned++;
     }
     skipped = Math.min(Number.MAX_SAFE_INTEGER, skipped + count - spawned);
-    lastBurst = { position: [...point], requested: count, spawned, skipped: count - spawned };
+    lastBurst = { position: [...point], ...(direction && { direction: burstAxis.toArray() }), requested: count, spawned, skipped: count - spawned };
     return lastBurst;
   }
 

@@ -716,7 +716,7 @@ Use the returned volume ID in a spatial trigger.
 | `animation.setLayer`, `animation.crossfade` | Blend [transform clip layers](#layers-and-crossfades), optionally masking the affected joints. |
 | `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
 | [`sound.play`, `sound.stop`](#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
-| [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count` and a [position expression](#shared-position-expressions). |
+| [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count`, a [position expression](#shared-position-expressions) and optional contact-normal direction for cast or collision triggers. |
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
 | [`entity.setPosition`, `entity.resetPosition`](#shared-position-expressions) | Managed entity or group ID. Set takes a world `position`. |
 | `entity.setSegment` | Root box ID, `fromController` (leftController or rightController), and a world `position` for the end. |
@@ -1383,6 +1383,14 @@ In the ordered actions of a [plane-filtered controller trigger](#shared-position
 ```
 
 The reference uses the current event's `match.position` in world meters. Earlier actions can move a participant without changing that point. The viewer performs no additional cast. Other sources, `trigger.invoke`, `action.execute` cannot supply a contact. A literal world position works in any action list.
+
+For cast-filtered controller or motion collision triggers, optionally aim the burst cone along the sampled outward world-space surface normal.
+
+```json
+{"type":"particles.burst","target":"<emitter ID>","count":12,"position":{"ref":"contactPosition"},"direction":{"ref":"contactNormal"}}
+```
+
+The emitter's `spread` remains the cone half-angle. For an outward spray use a spread of 90 degrees or less. A cast samples the detection volume's surface, including rotation and nonuniform scale. A cast starting inside or on a volume reports a zero-distance hit without a normal. If a directional burst reaches such a hit it fails with `CONTACT_NORMAL_UNAVAILABLE`. Omitting `direction` uses the emitter's configured world-axis direction. The sampled normal also appears in `spatial.cast.hit` and cast trigger diagnostics when available. Burst diagnostics include the resolved `direction` for an overridden cone.
 
 - Set `count` to an integer from 1 through 256 within the target's capacity. Saved actions require a world-space emitter. The server rejects incompatible capacity and space edits until those bindings are changed. Deleting the emitter removes its dependent actions.
 - The point is the origin of the configured spawn shape. Offsets and direction use world axes and unit scale. A point shape starts every particle at the provided coordinate. Bursts ignore emitter motion and velocity inheritance. They use the same seeded sequence, lifetime, speed, size, appearance and forces as continuous births.

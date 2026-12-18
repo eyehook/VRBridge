@@ -1678,6 +1678,7 @@ export function createSceneState(limits, {
           }
           const point = action.destination ?? action.position;
           return { type, ...(point?.ref === 'entity' ? { positionTarget: point.id } : {}),
+            ...(type === 'particles.burst' && action.direction && { direction: action.direction }),
             ...(action.soundId ? { soundId: action.soundId } : {}),
             ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
             ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),

@@ -22,3 +22,16 @@ Run `node benchmarks/particle-bursts.js`. Apple M2, Node 24.22.3. Each timed cal
 | 1/90 second | 0.000958 | 0.001875 | 87,006 |
 
 The saturated case does less work because it samples only successful births. A world emitter uses an additional 16 CPU bytes per slot to index expiration times, or 1,024 bytes for this emitter. A full buffer is detected at the root. Reusing a scattered free slot takes at most 16 tree levels at the supported capacity limit. Local emitters allocate no index.
+
+## Contact-normal direction
+
+December 17, 2026 · Apple M2, Node 24.24.0. Repeated the 12-particle gallery workload using `node benchmarks/particle-bursts.js` and `node benchmarks/particle-bursts.js --contact-normal`. Each burst and renderer tick was timed on the CPU after 2,000 warmups, with 10,000 measured calls per row.
+
+| Interval | Direction | Median ms | p95 ms | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| 350 ms | Emitter | 0.0027 | 0.0066 | 0 |
+| 350 ms | Contact normal | 0.0050 | 0.0055 | 0 |
+| 1/90 second | Emitter | 0.0012 | 0.0030 | 87,006 |
+| 1/90 second | Contact normal | 0.0023 | 0.0042 | 87,006 |
+
+These timings exclude cast and rendering costs. The cast uses the existing local intersection and inverse transform to derive a normal for each new nearest hit. The directional burst adds one quaternion per burst and rotates each spawned velocity without adding particle attributes. Measure actual cast workloads, GPU rendering, frame intervals and input-to-display latency on Quest 3 when connected.

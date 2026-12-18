@@ -277,7 +277,7 @@ test('collision bursts use the original contact after reset and reject manual in
   const { id: motion } = await run('motion.create', { target: ball, velocity: [100, 0, 0], radius: .1 });
   const { id: target } = await run('scene.create', { type: 'particleEmitter',
     particles: { simulationSpace: 'world', enabled: false, spawnShape: { type: 'point' } } });
-  const burst = { type: 'particles.burst', target, count: 2, position: { ref: 'contactPosition' } };
+  const burst = { type: 'particles.burst', target, count: 2, position: { ref: 'contactPosition' }, direction: { ref: 'contactNormal' } };
   const source = { type: 'collision', motion, targets: [box(wall)] };
   const { id } = await run('trigger.create', { source, actions: [{ type: 'motion.reset', target: motion }, burst] });
   const only = await run('trigger.create', { source, actions: [burst], enabled: false });
@@ -288,6 +288,7 @@ test('collision bursts use the original contact after reset and reject manual in
   assert.equal(last.completed, 2);
   near(last.match.position[0], 1.1);
   assert.deepEqual(last.bursts[0].position, last.match.position);
+  assert.deepEqual(last.bursts[0].direction, last.match.normal);
   const points = scene.getObjectByProperty('isPoints', true);
   near(points.geometry.attributes.position.getX(0), 1.1);
 });
@@ -307,6 +308,9 @@ test('burst preview, ordered saturation, paused failure, saved validation and cl
     else await assert.rejects(result);
   }
   await assert.rejects(run('trigger.create', { source, actions: [contact] }), /contactPosition/);
+  const directional = { ...burst, direction: { ref: 'contactNormal' } };
+  await assert.rejects(run('trigger.create', { source, actions: [directional] }), /contactNormal/);
+  await assert.rejects(run('action.execute', { actions: [directional] }));
   await assert.rejects(run('action.execute', { actions: [contact] }));
   await assert.rejects(run('action.execute', { actions: [burst, contact] }));
   const local = await run('scene.create', { type: 'particleEmitter' });

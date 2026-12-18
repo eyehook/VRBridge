@@ -323,16 +323,38 @@ test('segment casts share bounds, respect exclusions and handle missing and scal
     assert.equal(reply.success, true, JSON.stringify(reply.error));
     return reply.result;
   }
-  assert.equal((await cast([])).hit.distance, 0);
+  const interior = (await cast([])).hit;
+  assert.equal(interior.distance, 0);
+  assert.equal(interior.normal, undefined);
   const result = await cast(['self']);
   assert.equal(result.hit.id, 'a');
   assert.equal(result.hit.distance, 2);
+  assert.deepEqual(result.hit.normal, [-1, 0, 0]);
   assert.deepEqual(result.unavailable.map(r => r.id), ['missing']);
   assert.equal((await cast(['self','a'], [-2,0,0])).hit.id, 'b');
   assert.equal((await cast(['self'], [-3,0,0])).hit, null);
   assert.equal((await cast(['self'])).boundsUpdated, 0);
   frames.get('a').setPosition(8,0,0);
   assert.equal((await cast(['self'])).hit.id, 'b');
+});
+
+test('casts sample outward box and ellipsoid normals in world space', async () => {
+  const frame = new Matrix4().makeRotationZ(Math.PI / 2).scale({ x: 2, y: 1, z: 1 });
+  const runtime = createBehaviorRuntime(new Scene(), () => frame, () => {});
+  const registry = createRegistry();
+  runtime.register(registry);
+  const cast = async (shape, from, to) => {
+    runtime.sync({ volume: [{ id: 'surface', definition: { anchor: { ref: 'entity', id: 'surface' }, shape, querySets: ['test'] } }] });
+    const result = await registry.dispatch({ operation: 'spatial.cast', params: { set: 'test', from, to } });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    return result.result.hit.normal;
+  };
+  const close = (actual, expected) => actual.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) < 1e-10));
+  close(await cast({ type: 'box', dimensions: [2, 2, 2] }, [0, 3, 0], [0, 0, 0]), [0, 1, 0]);
+  const diagonal = Math.SQRT1_2;
+  const normalLength = Math.hypot(diagonal, diagonal / 2);
+  close(await cast({ type: 'sphere', radius: 1 }, [-2 * diagonal, 4 * diagonal, 0], [0, 0, 0]),
+    [-diagonal / normalLength, diagonal / 2 / normalLength, 0]);
 });
 
 test('sight ignores endpoint volumes and rebaselines after tracking loss', () => {

@@ -461,7 +461,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       visibility.set(target, value);
       entry.mesh.visible = value;
     } else if (operation === 'burst') {
-      return entry.particles.burst(action.count, action.position, particleFrameTime);
+      return entry.particles.burst(action.count, action.position, particleFrameTime, action.direction);
     } else if (operation === 'setEnabled') {
       emission.set(target, value);
       entry.particles.configure({ ...entry.data.particles, enabled: value });

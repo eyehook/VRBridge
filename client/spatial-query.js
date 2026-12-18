@@ -76,6 +76,7 @@ export function createSpatialQueries(resolve, overlap) {
 
   const start = new Vector3(), end = new Vector3(), point = new Vector3();
   const inverse = new Matrix4(), ray = new Ray(), sphere = new Sphere(), box = new Box3();
+  const nearestNormal = new Vector3();
   const sameAnchor = (a, b) => a.ref === b.ref && a.id === b.id;
 
   function cast({ set, from, to, exclude }, endpoints) {
@@ -100,18 +101,34 @@ export function createSpatialQueries(resolve, overlap) {
         box.min.copy(box.max).negate();
       }
       let fraction = 0;
-      if (!(round ? sphere : box).containsPoint(ray.origin)) {
+      const startsInside = (round ? sphere : box).containsPoint(ray.origin);
+      if (!startsInside) {
         if (!localLength || !(round ? ray.intersectSphere(sphere, point) : ray.intersectBox(box, point))) return;
         fraction = point.distanceTo(ray.origin) / localLength;
       }
       if (fraction > 1 || fraction >= best) return;
       best = fraction;
       nearest = entry;
+      nearestNormal.set(0, 0, 0);
+      if (!startsInside) {
+        if (round) nearestNormal.copy(point).normalize();
+        else {
+          // The nearest local face determines the normal, with a stable axis order at edges.
+          let axis = 0;
+          for (let i = 1; i < 3; i++) {
+            if (Math.abs(box.max.getComponent(i) - Math.abs(point.getComponent(i))) <
+                Math.abs(box.max.getComponent(axis) - Math.abs(point.getComponent(axis)))) axis = i;
+          }
+          nearestNormal.setComponent(axis, point.getComponent(axis) < 0 ? -1 : 1);
+        }
+        nearestNormal.transformDirection(inverse.transpose());
+      }
     }, exclude, endpoints);
     if (nearest) {
       const { owner, properties } = nearest.definition;
       result.hit = { ...nearest.result, ...(owner && { owner }), ...(properties && { properties }),
-        distance: length * best, position: point.lerpVectors(start, end, best).toArray() };
+        distance: length * best, position: point.lerpVectors(start, end, best).toArray(),
+        ...(nearestNormal.lengthSq() > 0 && { normal: nearestNormal.toArray() }) };
     }
     return result;
   }

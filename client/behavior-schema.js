@@ -88,7 +88,8 @@ function positionActions(event) {
   return [
     tagged('type', 'assembly.spawn', { target: id, position: point, rotation: tuple(4), scale: spawnScale }, ['rotation', 'scale']),
     tagged('type', 'spawn.despawn', { target: event ? tagged('ref', 'self') : tagged('ref', 'spawn', { id }) }),
-    tagged('type', 'particles.burst', { target: id, count: burstCount, position: point }),
+    tagged('type', 'particles.burst', { target: id, count: burstCount, position: point,
+      ...(event && { direction: tagged('ref', 'contactNormal') }) }, event ? ['direction'] : []),
     tagged('type', 'entity.setPosition', { target: id, position: point }),
     tagged('type', 'entity.setSegment', {
       target: id, fromController: { enum: ['leftController', 'rightController'] }, position: point,
@@ -166,7 +167,10 @@ export const needsContact = action => ['motion.reflect', 'motion.slide'].include
   action.velocity?.ref === 'relativeVelocity' || action.type === 'motion.setDirection' ||
   action.factor?.ref === 'normalizedContact' || action.operand?.ref === 'normalizedContact';
 export const usesContactPosition = action => (action.destination ?? action.position)?.ref === 'contactPosition';
+export const usesContactNormal = action => action.type === 'particles.burst' && action.direction?.ref === 'contactNormal';
 export const matchedTargetIssue = ({ source, actions }) =>
+  actions.some(usesContactNormal) && source.type !== 'collision' && !source.cast
+    ? 'contactNormal requires a collision or a controller with a cast filter.' :
   actions.some(usesContactPosition) && source.type !== 'collision' && !source.cast && !source.intersection
     ? 'contactPosition requires a collision or a controller with a cast or intersection filter.' :
   actions.some(a => a.type === 'motion.setDirection' &&
@@ -265,7 +269,7 @@ const batchResult = object({
 }, ['completed', 'actionMs', 'remaining']);
 const queryResultRows = { type: 'array', items: object({ id, anchor }, ['id', 'anchor']) };
 const count = { type: 'integer', minimum: 0 };
-const castHit = object({ id, anchor, owner: stateOwner, properties: scalarMap(stateValue), position: tuple(3), distance: time }, ['id', 'anchor', 'position', 'distance']);
+const castHit = object({ id, anchor, owner: stateOwner, properties: scalarMap(stateValue), position: tuple(3), normal: tuple(3), distance: time }, ['id', 'anchor', 'position', 'distance']);
 const castResult = object({
   source: { enum: ['runtime'] }, members: count, tested: count, boundsUpdated: count, unavailable: queryResultRows,
   hit: choices({ type: 'null' }, castHit),

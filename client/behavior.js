@@ -5,7 +5,7 @@ import { createSpatialQueries } from './spatial-query.js';
 import { createRandomAction, validateRandomAction } from './random-expression.js';
 import { createSpatialTargets, createSpatialTest, volumeOutline } from './detection.js';
 import { createMotions } from './motion.js';
-import { actionSchema, contactValue, needsContact, behaviorLiveOperations, isTimerAction, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
+import { actionSchema, contactValue, needsContact, behaviorLiveOperations, isTimerAction, usesContactNormal, usesContactPosition, usesMatchedTarget } from './behavior-schema.js';
 import { OperationError, wasEdited } from './operations.js';
 import { createSceneStateStore, ownerFields, isStateAction } from './scene-state.js';
 import { createTimers } from './timers.js';
@@ -172,6 +172,10 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
     if (expression) {
       const point = resolvePosition(expression, resolve, { match, field, cast: queries.cast });
       if (point !== expression) action = { ...action, [field]: point };
+    }
+    if (usesContactNormal(action)) {
+      if (!match?.normal) throw new OperationError('CONTACT_NORMAL_UNAVAILABLE', 'This event has no sampled surface normal.');
+      action = { ...action, direction: match.normal };
     }
     return apply(action, batchTime, spawn);
   }
@@ -409,7 +413,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       if (trigger.definition.source.type === 'navigation' || trigger.update || usesDeltaTime(trigger.definition.actions, trigger.definition.condition)) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires a viewer frame or timer expiration.');
       }
-      if (trigger.definition.source.intersection || trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action))) {
+      if (trigger.definition.source.intersection || trigger.definition.source.cast || leaves(trigger.definition.actions).some(action => usesMatchedTarget(action) || needsContact(action) || usesContactPosition(action) || usesContactNormal(action))) {
         throw new OperationError('INVALID_PARAMETERS', 'This trigger requires an evaluated spatial, cast, or collision match.');
       }
       return fire(trigger, now());

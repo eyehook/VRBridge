@@ -1,16 +1,22 @@
 # VRBridge handoff
 
-December 17, 2026 · `main` · `0.3.32`
+December 17, 2026 · `main` · `0.3.36`
 
 ## Changes in this push
 
-The flat floor now scales with draw distance so its edge stays beyond the fog range. Texture tiles remain anchored to the world. The one-meter grid spans up to 1,024 m to bound the line count.
+Spatial casts now report the outward world-space normal of the hitbox surface when available. Cast and collision triggers can direct particle bursts along the sampled `contactNormal` while retaining the emitter’s configured spread. Includes the public API documentation and directional burst benchmark.
+
+Added `assets/sound/gunshot.wav`, a 0.85-second mono PCM clip suitable for import into any scene. The local scene uses it for the sidearm and emits zombie impact particles along the contact normal with a 60-degree cone half-angle. The saved local scene and imported asset catalog reside in the Git-ignored `scene-data/` directory.
 
 ## Verification
 
-All 228 tests passed with `node --test`. The new regression test covers resizing, texture alignment, grid spacing and automatic clipping. With a 100 m draw distance and fog from 75 to 95 m, desktop WebGL showed floor color at 70 m, blended color at 85 m, full fog at 97 m and clipping at 105 m.
+All 229 tests passed with `node --test`. Regression coverage includes normals from rotated and nonuniformly scaled hitboxes, directional cast and collision bursts, missing normals and validation. Measured CPU scheduling for the existing gallery workload with and without directional bursts. Results are recorded in [particle burst measurements](benchmarks/particle-bursts.md).
+
+Verified the gunshot WAV format and the saved sidearm and zombie-impact trigger bindings through the bridge API. The bridge was then stopped. Live Quest audio and impact rendering remain unverified.
 
 ## Remaining work
+
+Verify directional zombie impacts and gunshot playback on Quest 3. Measure cast cost, rendering performance and input-to-display latency with contact-normal bursts.
 
 Verify the floor in both eyes on Quest 3 after a browser refresh and measure [rendering performance](benchmarks/view.md).
 
