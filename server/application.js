@@ -25,7 +25,7 @@ export const diagnostics = new Map([
 
 export const applicationLimits = integer => ({
   maxInstances: integer('VRBRIDGE_MAX_INSTANCES', 100000, 1, 1000000),
-  maxObjects: integer('VRBRIDGE_MAX_OBJECTS', 128, 1, 1024),
+  maxObjects: integer('VRBRIDGE_MAX_OBJECTS', 1024, 1, 1024),
   maxDimension: integer('VRBRIDGE_MAX_DIMENSION', 10, 1, 1000),
   maxScale: integer('VRBRIDGE_MAX_SCALE', 20, 1, 1000),
 });
