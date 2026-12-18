@@ -1,5 +1,6 @@
 import { Vector3, Quaternion } from 'three';
 import R from '../vendor/rapier3d-compat-0.21.0/rapier.mjs';
+import { resolvePosition } from './position.js';
 import { OperationError } from './operations.js';
 
 await R.init();
@@ -20,7 +21,7 @@ function shape(c) {
   }
 }
 
-export function createPhysics(managed, restore) {
+export function createPhysics(managed, restore, resolve) {
   const states = new Map(), owners = new Map(), handles = new Map();
   const p = new Vector3(), q = new Quaternion(), parentRotation = new Quaternion();
   let world, queue, elapsed = 0;
@@ -203,6 +204,8 @@ export function createPhysics(managed, restore) {
       case 'physics.sleep': b.resetForces(false); s.force = false; b.sleep(); break;
       case 'physics.wake': b.wakeUp(); break;
     }
+    if (action.type === 'physics.teleport' || action.type === 'physics.reset')
+      world.propagateModifiedBodyPositionsToColliders();
     sample(s, true);
     display(s, 1);
   }
@@ -219,5 +222,64 @@ export function createPhysics(managed, restore) {
     for (const { body } of states.values()) if (body.isDynamic()) body.isSleeping() ? sleeping++ : active++;
     return { ...metrics, heapBytes: performance.memory?.usedJSHeapSize ?? null, active, sleeping, bodies: states.size, colliders: handles.size };
   }
-  return { sync, execute, advance, inspect, stats, owns: id => owners.get(id)?.d.body === 'dynamic' };
+
+  function compareHits(a, b) {
+    return (
+      a.distance - b.distance || (a.physics < b.physics ? -1 : a.physics > b.physics ? 1 : a.collider - b.collider)
+    );
+  }
+
+  // Direct collider tests also work before the first broad-phase update.
+  function cast(params, all = false, visibility = false) {
+    const { from, to, mask = 65535, sensors, exclude = [], maxHits = 64, rotation = [0, 0, 0, 1] } = params;
+    const start = vector(resolvePosition(from, resolve, { field: 'from' }));
+    const direction = vector(resolvePosition(to, resolve, { field: 'to' })).sub(start);
+    const length = direction.length();
+    if (!length || Math.abs(Math.hypot(...rotation) - 1) > 1e-5)
+      throw new OperationError('INVALID_PARAMETERS', 'Use distinct endpoints and a unit quaternion.');
+    direction.normalize();
+    const ray = new R.Ray(start, direction);
+    const spec = params.shape;
+    const sweep = spec && shape({ ...spec, shape: spec.type, size: spec.dimensions }).shape;
+    const orientation = sweep && new Quaternion().fromArray(rotation);
+    const stationary = sweep && vector(zero);
+    const hits = [];
+    let nearest = null;
+    for (const { id, d, body } of states.values()) {
+      if (exclude.includes(id) || (visibility && (from.id === d.target || to.id === d.target))) continue;
+      for (const [collider, def] of d.colliders.entries()) {
+        if ((!sensors && def.sensor) || !(mask & (def.membership ?? 65535))) continue;
+        const c = body.collider(collider);
+        const contact = sweep
+          ? c.castShape(stationary, sweep, start, orientation, direction, 0, length, true)
+          : c.castRayAndGetNormal(ray, length, true);
+        if (!contact) continue;
+        if (visibility) return false;
+        const distance = sweep ? contact.time_of_impact : contact.timeOfImpact;
+        const hit = { physics: id, target: d.target, collider, distance };
+        if (!all && nearest && compareHits(hit, nearest) >= 0) continue;
+        const normal = new Vector3().copy(sweep ? contact.normal1 : contact.normal);
+        if (sweep) normal.applyQuaternion(c.rotation());
+        hit.position = start.clone().addScaledVector(direction, distance).toArray();
+        if (distance > 0 && normal.lengthSq()) hit.normal = normal.normalize().toArray();
+        if (all) hits.push(hit);
+        else nearest = hit;
+      }
+    }
+    if (visibility) return true;
+    if (!all) return { source: 'runtime', hit: nearest };
+    hits.sort(compareHits);
+    return { source: 'runtime', hits: hits.slice(0, maxHits), truncated: hits.length > maxHits };
+  }
+
+  function sight(source) {
+    try {
+      return cast(source, false, true);
+    } catch (error) {
+      if (!(error instanceof OperationError)) throw error;
+      return null;
+    }
+  }
+
+  return { sync, execute, advance, inspect, stats, cast, sight, owns: id => owners.get(id)?.d.body === 'dynamic' };
 }

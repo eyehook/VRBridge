@@ -65,11 +65,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const ridePaths = new Map();
   const sound = createSoundRuntime(resolveBehaviorAnchor, createAudioContext);
   const behavior = createBehaviorRuntime(scene, resolveBehaviorAnchor, applyAction, undefined,
-    (...args) => spawning.observe(...args));
+    (...args) => spawning.observe(...args), source => physics.sight(source));
   const physics = createPhysics(managed, id => {
     const entry = managed.get(id);
     if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
-  });
+  }, resolveBehaviorAnchor);
   const navigation = createNavigation(scene, managed, resolveBehaviorAnchor, physics);
   let physicsRows, gravitySettings;
   const pressables = createPressableRuntime(scene, referenceFrames);
@@ -1271,6 +1271,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectClip);
       navigation.register(registry);
+      registry.registerDefinition(behaviorLiveOperations.raycast, params => physics.cast(params));
+      registry.registerDefinition(behaviorLiveOperations.raycastAll, params => physics.cast(params, true));
+      registry.registerDefinition(behaviorLiveOperations.shapeCast, params => physics.cast(params));
       registry.registerDefinition(behaviorLiveOperations.inspectPhysics, ({ id }) => physics.inspect(id));
       registry.registerDefinition(behaviorLiveOperations.physicsStats, physics.stats);
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));

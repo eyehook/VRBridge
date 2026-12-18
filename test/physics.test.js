@@ -156,3 +156,105 @@ test('published physics example validates and applies', async () => {
   await run(batch.operation, batch.params);
   assert.equal((await run('scene.summary')).physics.length, 2);
 });
+
+test('live ray and sweep filters, compound hits, limits and initial overlap', async () => {
+  const { run, make } = await fixture();
+  const target = await make(2);
+  const { id } = await run('physics.create', {
+    target,
+    body: 'fixed',
+    colliders: [
+      { shape: 'box', size: [1, 1, 1], membership: 1 },
+      { shape: 'sphere', radius: 0.5, sensor: true, membership: 2, offset: [-1, 0, 0] },
+    ],
+  });
+  const segment = { from: [0, 0, 0], to: [5, 0, 0] };
+  const { hit } = await run('physics.raycast', segment);
+  assert.equal(hit.distance, 1.5);
+  assert.equal(hit.physics, id);
+  assert.equal(hit.normal[0], -1);
+  assert.equal((await run('physics.raycast', { ...segment, exclude: [id] })).hit, null);
+  assert.equal((await run('physics.raycast', { ...segment, mask: 2 })).hit, null);
+  assert.equal((await run('physics.raycast', { ...segment, from: [2, 0, 0] })).hit.distance, 0);
+  const all = await run('physics.raycastAll', { ...segment, sensors: true });
+  assert.deepEqual(
+    all.hits.map(h => h.collider),
+    [1, 0],
+  );
+  assert.equal((await run('physics.raycastAll', { ...segment, sensors: true, maxHits: 1 })).truncated, true);
+  for (const shape of [
+    { type: 'sphere', radius: 0.25 },
+    { type: 'capsule', radius: 0.25, height: 1 },
+    { type: 'box', dimensions: [0.5, 1, 1] },
+  ]) {
+    const { hit } = await run('physics.shapeCast', { ...segment, shape });
+    assert.ok(Math.abs(hit.distance - 1.25) < 0.001 && hit.normal[0] < -0.99);
+  }
+  await assert.rejects(run('physics.raycast', { ...segment, to: segment.from }), /distinct/);
+  await assert.rejects(run('physics.raycast', { ...segment, exclude: ['unknown'] }), /excluded/);
+  const { id: second } = await run('physics.create', {
+    target: await make(2),
+    body: 'fixed',
+    colliders: [{ shape: 'box', size: [1, 1, 1] }],
+  });
+  const tied = await run('physics.raycastAll', segment);
+  assert.deepEqual(
+    tied.hits.map(h => h.physics),
+    [id, second].sort(),
+  );
+  assert.deepEqual((await run('physics.raycast', segment)).hit, tied.hits[0]);
+});
+
+test('collider visibility survives reload and fires on a clear to blocked transition', async () => {
+  const { run, make, tick, reconnect } = await fixture();
+  const box = { shape: 'box', size: [1, 1, 1] };
+  const create = async x =>
+    (await run('physics.create', { target: await make(x), body: 'dynamic', gravityScale: 0, colliders: [box] }))
+      .id;
+  const obstacle = await create(8),
+    other = await create(2);
+  const source = {
+    type: 'lineOfSight',
+    geometry: 'physics',
+    from: [0, 0, 0],
+    to: [5, 0, 0],
+    exclude: [other],
+    event: 'blocked',
+  };
+  const teleport = (target, x) => ({ type: 'physics.teleport', target, position: [x, 0, 0] });
+  const actions = [teleport(other, -5)];
+  await assert.rejects(run('trigger.create', { source: { ...source, set: 'walls' }, actions }));
+  await assert.rejects(
+    run('trigger.create', { source: { ...source, exclude: ['unknown'] }, actions }),
+    /excluded/,
+  );
+  await run('trigger.create', { source, actions });
+  assert.equal((await run('scene.summary')).triggers[0].source.geometry, 'physics');
+  const links = await run('scene.dependencies', { kind: 'physics', id: other });
+  assert.ok(JSON.stringify(links.inbound).includes('source.exclude[0]'));
+  await reconnect();
+  tick(0);
+  tick(1 / 60);
+  assert.equal((await run('physics.inspect', { id: other })).position[0], 2);
+  await run('action.execute', { actions: [teleport(obstacle, 4)] });
+  assert.equal(
+    (await run('physics.raycast', { from: source.from, to: source.to, exclude: [other] })).hit.physics,
+    obstacle,
+  );
+  tick(1 / 60);
+  assert.equal((await run('physics.inspect', { id: other })).position[0], -5);
+});
+
+test('rotated collider and sweep return world normal and center at contact', async () => {
+  const { run, make } = await fixture();
+  const rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
+  await run('physics.create', {
+    target: await make(3),
+    body: 'fixed',
+    colliders: [{ shape: 'box', size: [1, 2, 2], rotation }],
+  });
+  const params = { from: [0, 0, 0], to: [5, 0, 0], rotation, shape: { type: 'box', dimensions: [0.2, 0.2, 1] } };
+  const { hit } = await run('physics.shapeCast', params);
+  assert.ok(Math.abs(hit.position[0] - 1.5) < 0.001 && hit.normal[0] < -0.99, JSON.stringify(hit));
+  await assert.rejects(run('physics.shapeCast', { ...params, rotation: [0, 0, 0, 0] }), /unit quaternion/);
+});

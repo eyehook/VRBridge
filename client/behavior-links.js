@@ -45,7 +45,7 @@ export function visitBehavior(kind, d, visit) {
     anchor(source.cast.to, 'source.cast.to');
     if (source.cast.volume) visit('volume', source.cast, 'volume', 'source.cast.volume');
   }
-  source.exclude?.forEach((_, i) => visit('volume', source.exclude, i, `source.exclude[${i}]`));
+  source.exclude?.forEach((_, i) => visit(source.geometry === 'physics' ? 'physics' : 'volume', source.exclude, i, `source.exclude[${i}]`));
   source.targets?.forEach((target, i) => anchor(target.anchor, `source.targets[${i}].anchor`));
   for (const ref of conditionRefs(d.condition)) stateLink(ref, 'condition');
   function walk(list, base) {

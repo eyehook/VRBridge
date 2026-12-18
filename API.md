@@ -455,12 +455,21 @@ Use `api.capacity` for `behaviors.navMap` and `behaviors.navigation`. Limits are
 {"operation":"navigation.findPath","params":{"mapId":"<map>","profile":"walker","start":[-5,0,0],"destination":[5,0,0],"costs":[{"area":"mud","cost":8}]}}
 ```
 
-All three queries require `mapId` and `profile`. Optional `snap` limits the 3D projection distance in meters, default 1. `exclude:["mud"]` forbids an area. `costs` gives area multipliers from 1 to 1,000. Omitted costs are 1. Queries use saved surfaces and omit viewer obstacles.
+All six queries require `mapId` and `profile`. Optional `snap` limits the 3D projection distance in meters, default 1. `exclude:["mud"]` forbids an area. `costs` gives area multipliers from 1 to 1,000. Omitted costs are 1. Queries use saved surfaces and omit viewer obstacles.
 
 - `navigation.findPath` takes foot-level `start` and `destination`. Success returns `found:true`, world `points`, geometric `length` and `links` with ID, zero-based takeoff index and exit. Length includes link chords. Funnel smoothing is on by default. Set `smooth:false` to include polygon crossings. Partial corridors never count as success.
 - `navigation.nearestPoint` takes `position` and returns the projected `position` on success. Connectivity is independent.
 - `navigation.randomReachable` takes `start`, positive `radius` and uint32 `seed`. It samples up to 32 times within the directed neighborhood and checks 3D radius. Reusing a seed on the same surface repeats the sample.
-- `found:false` reports `noStart`, `noDestination`, `disconnected`, `sampleLimit` or `budget`. Sampling and search limits leave reachability unresolved. Query capacity is 4,096 nodes, 1,024 corridor polygons and 512 output points.
+- `navigation.raycast` takes `start` and `destination`. On success read `blocked`, horizontal `distance`, `fraction` (0–1), and `xz` at the first boundary or endpoint. A positive-distance hit also returns the boundary `normal`.
+- `navigation.distanceToWall` takes `start` and positive `radius`. It returns the nearest boundary `position`, inward `normal` and horizontal `distance`. An empty disk returns `found:false, reason:"noWall"`. The search examines up to 2,048 connected ground polygons and respects partial tile portals.
+- `navigation.moveAlongSurface` takes `start` and `destination` up to 10 horizontal meters apart after snapping. It returns a surface-height `position` and `reached` for XZ agreement within 1 mm. A constrained result may stop short or slide along a boundary. This read-only operation leaves agents in place.
+- `found:false` reports `noStart`, `noDestination`, `disconnected`, `sampleLimit`, `noHeight`, `noWall` or `budget`. Sampling and search limits leave reachability unresolved. Query capacity is 4,096 nodes, 1,024 corridor polygons and 512 output points.
+
+These three local tests start on the profile's projected surface. They respect excluded areas and baked clearance, ignore area prices, and skip jumps and other off-mesh links. Destination Y does not select another floor. Use `navigation.findPath` for a route between floors and `physics.raycast` for a 3D visibility check.
+
+```json
+{"operation":"navigation.raycast","params":{"mapId":"<map>","profile":"walker","start":[-4,0,0],"destination":[4,0,0]}}
+```
 
 ### Group agents
 
@@ -867,7 +876,7 @@ The viewer checks registered volumes at their current evaluated world transforms
 {"operation":"spatial.cast","params":{"set":"occluders","from":[0,1,0],"to":[0,1,-8],"exclude":["volume-self"]}}
 ```
 
-Direct casts, cast expressions, controller cast filters and line-of-sight triggers share `set`, `from` and `to`. Endpoints accept literal points, references with optional offsets and ray–plane intersections. Nested casts and event contacts are excluded from endpoints. `spatial.query.position` also accepts a cast expression. Only event actions can read a captured contact.
+Volume casts, cast expressions, controller cast filters and volume line-of-sight triggers share `set`, `from` and `to`. Endpoints accept literal points, references with optional offsets and ray–plane intersections. Nested casts and event contacts are excluded from endpoints. `spatial.query.position` also accepts a cast expression. Only event actions can read a captured contact.
 
 The closed segment uses world meters and the same box and sphere membership, cached bounds and counters as `spatial.query`. Only declared volumes participate. Optional `exclude` lists volume IDs. Unknown exclusions have no effect on a live cast. The first available hit reports `id`, `anchor`, world `position` and `distance` from the start, plus its authored `owner` and `properties` when present. Starting inside counts at zero, including a zero-length segment. Saved volume order breaks equal-distance ties. A miss returns `hit:null`. Check `unavailable` for missing or singular transforms before treating a miss as clear or a hit as nearest overall.
 
@@ -1050,6 +1059,30 @@ The following atomic batch drops a ball onto a fixed slab. The first contact giv
 - Supply 1–16 `colliders`. Each has a `shape`. A box takes full `size` [x,y,z], a sphere takes `radius`, a capsule or cylinder takes `radius` and Y-axis `height` (exclude capsule caps). A convex hull takes `shape:"convex"` and 4–256 noncoplanar `vertices` as triples. A fixed or kinematic `trimesh` takes 3–4096 vertices and 1–8192 `triangles` as zero-based index triples.
 - Each collider accepts local `offset` and `rotation`, `friction` (0.5), `restitution` (0–1, default 0), `sensor` (false) and unsigned 16-bit `membership` and `filter` masks (65535). Each membership must intersect the other's filter. Sensors report overlaps without contact response. Use a dynamic participant for collision events.
 - Saved batches, internal behavior clones, captures and spawned copies preserve definitions and remap references. Removing a body prunes dependent triggers or actions. A fresh load starts from authored conditions. Reconnect preserves matching bodies. Changing the body definition or authored transform chain recreates the body. Simulation never writes back to the scene.
+
+### Live collider queries
+
+```json
+{"operation":"physics.raycast","params":{"from":{"ref":"headset"},"to":[0,1,-6],"mask":1}}
+```
+
+```json
+{"operation":"physics.shapeCast","params":{"from":[0,1,0],"to":[0,1,-6],"shape":{"type":"capsule","radius":0.3,"height":1.1}}}
+```
+
+The viewer tests a finite segment against current Rapier collider poses, including fixed, kinematic and dynamic bodies. It does not advance time. Supply distinct `from` and `to` points using the same literals, references or ray–plane intersections as `spatial.cast`. Unavailable references fail the operation. Render meshes and volume sets have no effect.
+
+- `physics.raycast` returns `{source:"runtime",hit}` with the closest hit or null.
+- `physics.raycastAll` returns `{source:"runtime",hits,truncated}`. Each collider contributes at most one hit. Results sort by distance, then lexicographic physics ID and zero-based collider index. The same tie rule selects the closest hit. `maxHits` defaults to 64 and accepts 1–256. Truncation limits the response size. Each call can test every eligible collider.
+- `physics.shapeCast` returns the closest hit for a translating sphere (`type:"sphere",radius`), Y-axis capsule (`type:"capsule",radius,height`, excluding caps) or box (`type:"box",dimensions:[x,y,z]` in full meters). Optional top-level `rotation` is a fixed unit quaternion, default identity.
+
+Hits contain `physics` (body ID), `target`, `collider` (index), `distance` in meters and world `position`. For sweeps this is the moving shape's center at impact. A world-space surface `normal` is included when defined. Starting inside a solid can return zero distance without a normal. Filter by `exclude` (saved physics IDs), `sensors:true` to include sensors, and `mask` (0–65535, default 65535). A collider qualifies when at least one membership bit matches. Its pairwise collision filter applies to simulation only.
+
+For local visibility transitions use a `lineOfSight` trigger with `geometry:"physics"`. Omit `set`. The same three filters apply, and bodies directly owned by the two endpoint entities are automatically excluded. Unavailable or coincident endpoints reset the baseline. The first conclusive sample establishes visibility. Subsequent changes fire `clear` or `blocked` locally, including while disconnected.
+
+```json
+{"operation":"trigger.create","params":{"source":{"type":"lineOfSight","geometry":"physics","from":{"ref":"headset"},"to":{"ref":"entity","id":"beacon"},"event":"blocked"},"actions":[{"type":"entity.setVisible","target":"indicator","value":false}]}}
+```
 
 ### Physics actions and events
 

@@ -127,6 +127,14 @@ test('solid geometry changes only affected tiles and excluded areas block querie
   });
   const q = { mapId, profile: 'walker', start: [-5, 0, 0], destination: [5, 0, 0] };
   assert.equal((await run('navigation.findPath', { ...q, exclude: ['mud'] })).found, false);
+  const excluded = { ...q, exclude: ['mud'] };
+  const hit = await run('navigation.raycast', excluded);
+  assert.ok(hit.blocked && hit.distance < 5);
+  assert.equal((await run('navigation.moveAlongSurface', excluded)).reached, false);
+  const { destination, ...selection } = excluded;
+  const wall = await run('navigation.distanceToWall', { ...selection, radius: 5 });
+  assert.ok(Math.abs(wall.distance - hit.distance) < 0.01);
+  assert.equal((await run('navigation.raycast', q)).blocked, false);
   const { id } = await run('scene.create', {
     type: 'box',
     position: [-4, 1, -4],
@@ -325,4 +333,56 @@ test('the standalone brick assembly loads without agent or surface tables', asyn
   const state = createSceneState({ maxObjects: 1024, maxDimension: 10, maxScale: 20 }, { initial });
   assert.equal(state.capacity().behaviors.navigation.used, 0);
   assert.equal((await state.execute('assembly.list', {})).result.length, 1);
+});
+
+test('surface queries traverse seams and stop at boundaries', async t => {
+  const { run } = await fixture(t);
+  const { id: mapId } = await run('navigation.bake', { settings });
+  const sel = { mapId, profile: 'walker', start: [-2, 0, 0] };
+  const ray = destination => run('navigation.raycast', { ...sel, destination });
+  assert.equal((await ray([3, 0, 0])).blocked, false);
+  const hit = await ray([15, 0, 0]);
+  assert.ok(hit.blocked && hit.normal[0] === -1 && Math.abs(hit.distance - 11.4) < 0.01);
+  const wall = await run('navigation.distanceToWall', { ...sel, radius: 12 });
+  assert.ok(Math.abs(wall.distance - 7.4) < 0.01);
+  assert.equal((await run('navigation.distanceToWall', { ...sel, radius: 1 })).reason, 'noWall');
+  const move = await run('navigation.moveAlongSurface', { ...sel, start: [6, 0, 0], destination: [12, 0, 0] });
+  assert.equal(move.reached, false);
+  assert.ok(Math.abs(move.position[0] - hit.xz[0]) < 0.001);
+  assert.equal((await run('navigation.moveAlongSurface', { ...sel, destination: [1, 20, 0] })).reached, true);
+  await assert.rejects(run('navigation.moveAlongSurface', { ...sel, destination: [16, 0, 0] }), /10 metres/);
+  assert.equal(
+    (await run('navigation.distanceToWall', { ...sel, start: [20, 0, 0], radius: 5 })).reason,
+    'noStart',
+  );
+});
+
+test('volume, live collider and profile clearance describe the same wall', async t => {
+  const { run } = await fixture(t);
+  const { id: target } = await run('scene.create', { type: 'box', position: [0, 1, 0] });
+  const size = [1, 2, 4];
+  const { id: physics } = await run('physics.create', {
+    target,
+    body: 'fixed',
+    colliders: [{ shape: 'box', size }],
+  });
+  await run('volume.create', {
+    anchor: { ref: 'entity', id: target },
+    shape: { type: 'box', dimensions: size },
+    querySets: ['walls'],
+  });
+  const { id: mapId } = await run('navigation.bake', {
+    settings: { ...settings, colliders: [{ physics, walkable: false }] },
+  });
+  const segment = { from: [-4, 1, 0], to: [4, 1, 0] };
+  const volume = await run('spatial.cast', { ...segment, set: 'walls' });
+  const live = await run('physics.raycast', segment);
+  assert.equal(live.hit.distance, volume.hit.distance);
+  const nav = await run('navigation.raycast', {
+    mapId,
+    profile: 'walker',
+    start: [-4, 0, 0],
+    destination: [4, 0, 0],
+  });
+  assert.ok(nav.blocked && nav.distance < live.hit.distance);
 });

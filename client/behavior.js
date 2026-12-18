@@ -30,7 +30,7 @@ function inspectRandom(streams, root, prefix = '') {
   });
 }
 
-export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000, observe) {
+export function createBehaviorRuntime(scene, resolve, apply, now = () => performance.now() / 1000, observe, colliderSight) {
   const motions = createMotions(resolve);
   const overlap = createSpatialTest();
   const queries = createSpatialQueries(resolve, overlap);
@@ -344,7 +344,7 @@ export function createBehaviorRuntime(scene, resolve, apply, now = () => perform
       }
       if (source.type === 'animation' && animationCompleted?.(source.animation)) pending.push({ trigger });
       if (spatial && source.type === 'lineOfSight') {
-        const clear = queries.sight(source);
+        const clear = source.geometry === 'physics' ? colliderSight(source) : queries.sight(source);
         if (clear !== null && trigger.overlap !== null && clear !== trigger.overlap &&
             source.event === (clear ? 'clear' : 'blocked')) pending.push({ trigger });
         trigger.overlap = clear;

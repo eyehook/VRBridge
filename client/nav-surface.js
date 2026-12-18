@@ -184,14 +184,79 @@ export function openSurface(settings, profile, tiles) {
       check(!R.statusFailed(cache.buildNavMeshTilesAt(x, z, mesh)), 'Tile construction failed.');
     }
     q = new R.NavMeshQuery(mesh, { maxNodes: 4096 });
-    return { mesh, cache, settings, profile, destroy, query: options => route(mesh, q, settings, options) };
+    return {
+      mesh,
+      cache,
+      settings,
+      profile,
+      destroy,
+      query: (options, operation) => route(mesh, q, settings, options, operation),
+    };
   } catch (e) {
     destroy();
     throw e;
   }
 }
 
-function route(mesh, q, settings, options) {
+// Detour JS lacks findDistanceToWall. Split tile edges at passable portals
+// and search only connected ground polygons intersecting the search disk.
+function wallDistance(mesh, filter, start, radius) {
+  const p = array(start.nearestPoint);
+  const queue = new Set([start.nearestRef]);
+  let best = radius,
+    hit;
+  for (const ref of queue) {
+    if (queue.size > 2048) return { found: false, reason: 'budget' };
+    const { tile, poly } = mesh.getTileAndPolyByRefUnsafe(ref);
+    const portals = Array.from({ length: poly.vertCount() }, () => []);
+    for (let i = poly.firstLink(); i !== R.Detour.DT_NULL_LINK; ) {
+      const link = tile.links(i);
+      i = link.next();
+      const next = mesh.getTileAndPolyByRefUnsafe(link.ref()).poly;
+      if (next.getType() || !(next.flags() & filter.includeFlags) || next.flags() & filter.excludeFlags) continue;
+      portals[link.edge()].push(link);
+    }
+    const vertex = i => [0, 1, 2].map(k => tile.verts(poly.verts(i) * 3 + k));
+    for (const [edge, links] of portals.entries()) {
+      const a = vertex(edge),
+        b = vertex((edge + 1) % portals.length);
+      const dx = b[0] - a[0],
+        dz = b[2] - a[2],
+        len = Math.hypot(dx, dz);
+      if (!len) continue;
+      const t = ((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / (len * len);
+      function visit(lo, hi, neighbor) {
+        if (hi <= lo) return;
+        const u = Math.max(lo, Math.min(hi, t));
+        const x = p[0] - a[0] - u * dx,
+          z = p[2] - a[2] - u * dz,
+          distance = Math.hypot(x, z);
+        if (distance > best) return;
+        if (neighbor) return queue.add(neighbor);
+        best = distance;
+        hit = {
+          found: true,
+          distance,
+          position: a.map((v, k) => v + u * (b[k] - v)),
+          normal: distance ? [x / distance, 0, z / distance] : [dz / len, 0, -dx / len],
+        };
+      }
+      let cursor = 0;
+      for (const link of links.sort((a, b) => a.bmin() - b.bmin())) {
+        const local = link.side() === 255;
+        const lo = local ? 0 : link.bmin() / 255,
+          hi = local ? 1 : link.bmax() / 255;
+        visit(cursor, lo);
+        visit(lo, hi, link.ref());
+        cursor = Math.max(cursor, hi);
+      }
+      visit(cursor, 1);
+    }
+  }
+  return hit ?? { found: false, reason: 'noWall' };
+}
+
+function route(mesh, q, settings, options, operation) {
   const { position, start, destination, snap = 1, seed, radius, smooth = true } = options;
   filterFor(settings, options, q.defaultFilter);
   function project(p) {
@@ -209,6 +274,38 @@ function route(mesh, q, settings, options) {
         return { found: true, position: array(hit.randomPoint) };
     }
     return { found: false, reason: 'sampleLimit' };
+  }
+  if (operation === 'navigation.distanceToWall') return wallDistance(mesh, q.defaultFilter, a, radius);
+  if (operation === 'navigation.raycast' || operation === 'navigation.moveAlongSurface') {
+    const origin = array(a.nearestPoint),
+      end = xyz(destination);
+    end.y = origin[1];
+    const length = Math.hypot(end.x - origin[0], end.z - origin[2]);
+    const ray = operation === 'navigation.raycast';
+    if (!ray) check(length <= 10, 'Local moves are limited to 10 metres.');
+    const r = ray
+      ? q.raycast(a.nearestRef, a.nearestPoint, end)
+      : q.moveAlongSurface(a.nearestRef, a.nearestPoint, end);
+    // The JS binding supplies no ray path buffer. DT_BUFFER_TOO_SMALL
+    // applies to the optional corridor only, not the fraction or normal.
+    if (!r.success || r.status & R.Detour.DT_OUT_OF_NODES || (!ray && r.status & R.Detour.DT_BUFFER_TOO_SMALL))
+      return { found: false, reason: 'budget' };
+    if (ray) {
+      const fraction = Math.min(1, r.t);
+      return {
+        found: true,
+        blocked: r.t <= 1,
+        fraction,
+        distance: length * fraction,
+        xz: [0, 2].map(i => origin[i] + (destination[i] - origin[i]) * fraction),
+        ...(r.t <= 1 && r.t > 0 && { normal: array(r.hitNormal) }),
+      };
+    }
+    const result = array(r.resultPosition);
+    const h = q.closestPointOnPoly(r.visited.at(-1) ?? a.nearestRef, r.resultPosition);
+    if (!h.success) return { found: false, reason: 'noHeight' };
+    result[1] = h.closestPoint.y;
+    return { found: true, position: result, reached: Math.hypot(result[0] - end.x, result[2] - end.z) < 0.001 };
   }
   const b = project(destination);
   if (!b) return { found: false, reason: 'noDestination' };

@@ -166,6 +166,13 @@ async function browser() {
       const frames=await (await fetch('/snapshot')).json();
       for(const frame of frames) await render(frame);
       globalThis.fetch=()=>{throw Error('Disconnected');};
+      const segment={from:[-2,.6,-2.5],to:[2,.6,-2.5]};
+      for (const operation of ['physics.raycast','physics.raycastAll','physics.shapeCast']) {
+        const params=operation==='physics.shapeCast' ? {...segment,shape:{type:'sphere',radius:.25}} : segment;
+        const reply=await registry.dispatch({operation,params});
+        const hit=reply.result?.hit ?? reply.result?.hits?.[0];
+        if (hit?.physics!==${JSON.stringify(aliases.gateBody)}) throw Error(operation+' missed the gate');
+      }
       let time=performance.now();
       for(let i=0;i<720;i++) render.tick(time+=1000/72,[]);
       const results=[];

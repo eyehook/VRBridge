@@ -40,7 +40,11 @@ const motion = object({ name: id, target: id, radius: positive, velocity }, ['ta
 const exclusions = list(id, 256);
 const position = positionExpression();
 const contactPosition = tagged('ref', 'contactPosition');
+const groupBits = { type: 'integer', minimum: 0, maximum: 65535 };
+const physicsSegment = { from: segment.from, to: segment.to, exclude: exclusions, mask: groupBits, sensors: boolean };
 const source = choices(
+  tagged('type', 'lineOfSight', { ...physicsSegment, geometry: { enum: ['physics'] },
+    event: { enum: ['clear', 'blocked'] } }, ['exclude', 'mask', 'sensors']),
   tagged('type', 'lineOfSight', { ...segment, exclude: exclusions,
     event: { enum: ['clear', 'blocked'] } }, ['exclude']),
   tagged('type', 'collision', { motion: id, targets: { ...list(collisionTarget, 1024), minItems: 1 } }),
@@ -224,7 +228,7 @@ const control = object({
 
 const operation = (name, description, parameters, response) => ({ name, description, parameters, response });
 const byId = object({ id }, ['id']);
-const groupBits = { type: 'integer', minimum: 0, maximum: 65535 };
+
 const collider = choices(...Object.entries({
   box: { size: tuple(3, positive) }, sphere: { radius: positive },
   capsule: { radius: positive, height: positive }, cylinder: { radius: positive, height: positive },
@@ -336,6 +340,10 @@ const registrations = { nodes: count, animations: count, volumes: count, trigger
 const stats = { source: { enum: ['runtime'] }, active: count, peak: count, created: count, retired: count,
   failed: count, ...metrics, createMs: list(time, 64), retireMs: list(time, 64),
   history: list(historyEntry, 64), registrations: object(registrations, Object.keys(registrations)) };
+const physicsHit = object({ physics: id, target: id, collider: count, position: tuple(3), normal: tuple(3), distance: time },
+  ['physics', 'target', 'collider', 'position', 'distance']);
+const castResponse = object({ source: { enum: ['runtime'] }, hit: choices(physicsHit, { type: 'null' }) }, ['source', 'hit']);
+const sweepShape = choices(...queryShape.oneOf, tagged('type', 'capsule', { radius: positive, height: positive }));
 export const behaviorLiveOperations = {
   ...navLive,
   spawnStats: operation('spawn.stats', 'Read viewer lifecycle totals, registration counts and up to 64 recent events.',
@@ -394,6 +402,13 @@ export const behaviorLiveOperations = {
       indeterminate: queryResultRows, members: count, boundsUpdated: count, tested: count,
     }, ['source', 'matches', 'unavailable', 'indeterminate', 'members', 'boundsUpdated', 'tested'])),
   ...stateLiveOperations,
+  raycast: operation('physics.raycast', 'Closest live collider on a world segment.',
+    object(physicsSegment, ['from', 'to']), castResponse),
+  raycastAll: operation('physics.raycastAll', 'Ordered live collider hits on a world segment.',
+    object({ ...physicsSegment, maxHits: { type: 'integer', minimum: 1, maximum: 256 } }, ['from', 'to']),
+    object({ source: { enum: ['runtime'] }, hits: list(physicsHit), truncated: boolean }, ['source', 'hits', 'truncated'])),
+  shapeCast: operation('physics.shapeCast', 'Sweep a fixed-orientation sphere, box or capsule against live colliders.',
+    object({ ...physicsSegment, shape: sweepShape, rotation: tuple(4) }, ['from', 'to', 'shape']), castResponse),
   inspectPhysics: operation('physics.inspect', 'Read simulated world pose and velocities by body ID.', byId,
     object({ id, position: tuple(3), rotation: tuple(4), velocity: tuple(3), angularVelocity: tuple(3), sleeping: boolean })),
   physicsStats: operation('physics.stats', 'Read viewer physics counts and CPU milliseconds.', object(),

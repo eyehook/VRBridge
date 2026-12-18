@@ -100,6 +100,35 @@ export const mapOperations = {
     query({ position: point }),
     position,
   ),
+  ray: op(
+    'raycast',
+    'Test a straight XZ segment on the saved surface.',
+    query({ start: point, destination: point }),
+    object(
+      {
+        found: flag,
+        reason: id,
+        blocked: flag,
+        fraction: time,
+        distance: time,
+        normal: point,
+        xz: list({ type: 'number' }, 2, 2),
+      },
+      ['found'],
+    ),
+  ),
+  wall: op(
+    'distanceToWall',
+    'Find the closest connected boundary within radius.',
+    query({ start: point, radius: positive }),
+    object({ found: flag, reason: id, distance: time, normal: point, position: point }, ['found']),
+  ),
+  move: op(
+    'moveAlongSurface',
+    'Constrain a local displacement to the saved surface.',
+    query({ start: point, destination: point }),
+    object({ found: flag, reason: id, reached: flag, position: point }, ['found']),
+  ),
   random: op(
     'randomReachable',
     'Sample a reachable point within radius using a seed.',

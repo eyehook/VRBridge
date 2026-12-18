@@ -282,7 +282,7 @@ export function sceneOperations(limits) {
   const triggerSource = object({
     type: string, event: string, hand: string, button: string, direction: { enum: [...stickDirections, 'rising', 'falling', 'either'] },
     owner: stateOwner, key: string, threshold: { type: 'number' }, volume: id, physics: id, navigation: id, motion: id, animation: id, targetCount: nonnegativeInteger, pressable: id,
-    ...segment, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
+    ...segment, geometry: { enum: ['physics'] }, sensors: boolean, mask: nonnegativeInteger, exclude: array(id), timer: string, scope: { enum: ['temporary', 'saved'] },
     intersection, cast: castFilter,
   }, ['type']);
   return {

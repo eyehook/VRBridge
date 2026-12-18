@@ -195,7 +195,7 @@ export function registerNavigation(registry, mutate, current, commit, directory)
     await commit(objects, nextId, null, signal, { behaviors: { ...behaviors, navMap: next } });
     return params;
   });
-  for (const op of [ops.find, ops.nearest, ops.random])
+  for (const op of [ops.find, ops.nearest, ops.ray, ops.wall, ops.move, ops.random])
     mutate(op, async options => {
       const d = get({ id: options.mapId }).definition;
       const index = d.settings.profiles.findIndex(p => p.id === options.profile);
@@ -207,7 +207,7 @@ export function registerNavigation(registry, mutate, current, commit, directory)
         last = undefined;
         last = { definition: d, index, surface: openSurface(d.settings, d.settings.profiles[index], tiles) };
       }
-      return last.surface.query(options);
+      return last.surface.query(options, op.name);
     });
   function retire() {
     const rows = [...maps().values()];

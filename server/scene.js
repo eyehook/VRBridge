@@ -175,7 +175,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
         : source.type === 'timer' ? source.scope === 'temporary' || timer.has(source.timer)
           : source.type === 'animation' ? tracks.has(source.animation)
             : source.type !== 'spatial' || (volume.has(source.volume) && targets.length > 0);
-      const exclude = source.exclude?.filter(key => volume.has(key));
+      const exclude = source.exclude?.filter(key => (source.geometry === 'physics' ? physics : volume).has(key));
       const remaining = actions.filter(hasTarget);
       if (!hasSource || !remaining.length) {
         trigger.delete(id);
@@ -1039,8 +1039,8 @@ export function createSceneState(limits, {
       const { source, actions } = definition;
       if (source.type === 'lineOfSight') {
         for (const point of [source.from, source.to]) validatePoint(point, entities);
-        for (const key of source.exclude ?? []) if (!definitions.volume.has(key)) {
-          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded volume.');
+        for (const key of source.exclude ?? []) if (!(source.geometry === 'physics' ? definitions.physics : definitions.volume).has(key)) {
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded body or volume.');
         }
       }
       validatePlane(source.intersection);
@@ -1145,6 +1145,12 @@ export function createSceneState(limits, {
     registry.registerDefinition(definition, async (params, signal) => {
       if (!queryViewer && definition.name.startsWith('navigation.')) throw new OperationError('DISCONNECTED', 'Connect a viewer.');
       if (!queryViewer && definition.name.startsWith('spawn.')) throw new OperationError('DISCONNECTED', 'Connect a viewer to inspect live copies.');
+      if (definition.name.startsWith('physics.') && params.from) {
+        if (!queryViewer) throw new OperationError('DISCONNECTED', 'Connect a viewer.');
+        for (const point of [params.from, params.to]) validatePoint(point, objects);
+        for (const id of params.exclude ?? []) if (!behaviors.physics.has(id))
+          throw new OperationError('OBJECT_NOT_FOUND', 'Unknown excluded body.');
+      }
       if (definition === behaviorLiveOperations.cast || definition === behaviorLiveOperations.spatialQuery) {
         for (const point of [params.from, params.to, params.position]) validatePoint(point, objects);
       }
