@@ -8,7 +8,9 @@ export function createGround(scene, textures) {
   const material = new MeshBasicMaterial({ color: defaultColor });
   const floor = new Mesh(new PlaneGeometry(floorExtent, floorExtent), material);
   floor.rotation.x = -Math.PI / 2;
-  const grid = new GridHelper(floorExtent, floorExtent, '#b5b8b8', '#b5b8b8');
+  const makeGrid = size => new GridHelper(size, size, '#b5b8b8', '#b5b8b8');
+  let gridSize = floorExtent;
+  let grid = makeGrid(gridSize);
   grid.position.y = 0.002;
   ground.add(floor, grid);
   scene.add(ground);
@@ -29,6 +31,33 @@ export function createGround(scene, textures) {
 
   return {
     material,
+    setViewDistance(distance) {
+      // Leave room for off-axis rays at the far plane and meter-rounded recentering.
+      const size = Math.max(floorExtent, 4 * Math.ceil(distance ?? 50));
+      const scale = size / floorExtent;
+      if (floor.scale.x === scale) return;
+      floor.scale.set(scale, scale, 1);
+
+      // Expand UVs around the original center. Terrain shares the texture sampler.
+      const uv = floor.geometry.attributes.uv;
+      const position = floor.geometry.attributes.position;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, 0.5 + position.getX(i) * scale / floorExtent, 0.5 + position.getY(i) * scale / floorExtent);
+      }
+      uv.needsUpdate = true;
+
+      // Bound line count even for kilometer-scale scenes. The surface keeps extending.
+      const nextSize = Math.min(size, 1024);
+      if (gridSize === nextSize) return;
+      gridSize = nextSize;
+      const previous = grid;
+      grid = makeGrid(gridSize);
+      grid.position.copy(previous.position);
+      grid.visible = previous.visible;
+      ground.remove(previous);
+      previous.dispose();
+      ground.add(grid);
+    },
     setVisible(value) {
       visible = value;
       updateVisibility();

@@ -1,18 +1,18 @@
 # VRBridge handoff
 
-December 17, 2026 · `main` · `0.3.31`
+December 17, 2026 · `main` · `0.3.32`
 
 ## Changes in this push
 
-The [environment API](API.md) saves view distance and radial fog together or independently. Null defaults preserve automatic clipping and disable fog. Desktop and XR share the fog shader for geometry, terrain, instances and particles. The sky stays clear.
+The flat floor now scales with draw distance so its edge stays beyond the fog range. Texture tiles remain anchored to the world. The one-meter grid spans up to 1,024 m to bound the line count.
 
 ## Verification
 
-All 227 tests passed with `node --test`. Transport tests cover invalid combinations, clear, restart, snapshot and selective reset. The [Apple M2 WebGL check](benchmarks/view.md) confirmed radial fading. API readback confirmed a 50 m viewing distance and fog from 30 to 45 m in the ignored local scene.
+All 228 tests passed with `node --test`. The new regression test covers resizing, texture alignment, grid spacing and automatic clipping. With a 100 m draw distance and fog from 75 to 95 m, desktop WebGL showed floor color at 70 m, blended color at 85 m, full fog at 97 m and clipping at 105 m.
 
 ## Remaining work
 
-Verify visibility in both eyes and measure [Quest 3 performance](benchmarks/view.md) with the new settings. The earlier 150–200 m range had little visible geometry from spawn.
+Verify the floor in both eyes on Quest 3 after a browser refresh and measure [rendering performance](benchmarks/view.md).
 
 Measure simultaneous relocation on Quest 3. Frequent retargeting can cancel long routes before planning completes. The local scene refreshes pursuit within 24 m and lets distant routes finish. Evaluate continued travel while planning a replacement route.
 

@@ -81,3 +81,35 @@ test('flat ground visibility composes with terrain and preserves its appearance'
   await render({ type: 'scene.snapshot', objects: [] });
   assert.equal(planeGroup.visible, true);
 });
+
+test('flat floor spans the fog range and preserves world tiling through distance changes', async () => {
+  const scene = new Scene();
+  const ground = createGround(scene, { acquire: () => ({ ready: Promise.resolve(new Texture()), release() {} }) });
+  const group = scene.children[0];
+  const floor = group.children[0];
+  await ground.setAppearance({ textureId: 'stone', tileSize: 7 });
+  const map = floor.material.map;
+  function sample() {
+    const uv = floor.geometry.attributes.uv;
+    const span = floor.geometry.parameters.width * floor.scale.x;
+    const point = new Vector2(uv.getX(0), uv.getY(0));
+    point.x += (0.5 + (2 - group.position.x) / span) * (uv.getX(1) - uv.getX(0));
+    point.y += (0.5 + (3 - group.position.z) / span) * (uv.getY(2) - uv.getY(0));
+    map.updateMatrix();
+    return map.transformUv(point);
+  }
+  const original = sample();
+  ground.setViewDistance(100);
+  ground.recenter(17, -5);
+  assert.ok(floor.geometry.parameters.width * floor.scale.x / 2 > 100);
+  assert.ok(sample().distanceTo(original) < 1e-5);
+  assert.equal(group.children[1].visible, false);
+  await ground.setAppearance(null);
+  const lines = group.children[1].geometry.attributes.position;
+  assert.equal(lines.getZ(4) - lines.getZ(0), 1);
+  ground.setViewDistance(2000000);
+  assert.ok(group.children[1].geometry.attributes.position.count < 5000);
+  ground.setViewDistance(null);
+  assert.equal(floor.scale.x, 200 / 120);
+  assert.equal(group.children.length, 2);
+});
