@@ -8,7 +8,7 @@ Install Node.js 22 or newer and run `npm ci` once. The launcher can also use the
 
 Enable Quest Developer Mode, install Meta Quest Developer Hub or Android Platform Tools on the Mac, and connect the headset with a USB data cable. Unlock the Quest and approve USB debugging. Run `./start.sh` or double-click `Start-VR.command`. Open the printed localhost URL in Quest Browser and choose **Enter VR**. ADB reverse forwards the port over USB, and browsers recognize localhost as a secure context for WebXR.
 
-Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The default floor grid marks one-meter squares. You can hide it, use a solid color, or add a repeating texture with the [floor appearance API](API.md#flat-floor-appearance). The [sky appearance API](API.md#sky-appearance) sets the horizon and overhead colors or an uploaded 360° panorama.
+Use the left thumbstick for headset-relative walking at up to 5 m/s. Use the right thumbstick horizontally for smooth turning at up to 90°/s. The default floor grid marks one-meter squares. You can hide it, use a solid color, or add a repeating texture with the [floor appearance API](api/environment.md#flat-floor-appearance). The [sky appearance API](api/environment.md#sky-appearance) sets the horizon and overhead colors or an uploaded 360° panorama.
 
 Each VR session starts in **Default**, with right **A** and **B** available for scene bindings. Ask Codex “Switch to Admin mode” to use the built-in controller tools or “Switch to Default mode” to return. Returning to Default closes settings and cancels any unfinished mark, preserving the last confirmed mark.
 
@@ -38,15 +38,15 @@ Reload the page to pick up browser file changes. Restart the bridge after changi
 
 ## Heightmap terrain
 
-Upload and select a [heightmap](API.md#heightmap-terrain) to replace the flat floor. The viewer uses the saved floor color or texture, and thumbstick movement follows the terrain. The seated offset adds height above the local surface.
+Upload and select a [heightmap](api/environment.md#heightmap-terrain) to replace the flat floor. The viewer uses the saved floor color or texture, and thumbstick movement follows the terrain. The seated offset adds height above the local surface.
 
 ## Interactive scenes
 
-In Default mode, push a pressable with either tracked hand pill. Ask Codex to attach a pressable to a cap or group and bind actions to contact, press, release, or cancellation. See the [physical pressables guide](API.md#physical-pressables) and [three-button panel](examples/pressable-panel.json).
+In Default mode, push a pressable with either tracked hand pill. Ask Codex to attach a pressable to a cap or group and bind actions to contact, press, release, or cancellation. See the [physical pressables guide](api/controls.md#physical-pressables) and [three-button panel](examples/pressable-panel.json).
 
-Ask Codex to teleport the player or bind a 3D ride to a scene trigger. Rides can change elevation and use speed profiles or timed stops while preserving the headset’s tracked orientation. See [moving the player](API.md#moving-the-player).
+Ask Codex to teleport the player or bind a 3D ride to a scene trigger. Rides can change elevation and use speed profiles or timed stops while preserving the headset’s tracked orientation. See [moving the player](api/player-spatial.md#moving-the-player).
 
-Ask Codex to add a scene trigger, such as opening a door when the player enters a volume or turning an emitter on while a controller button is held. Trigger definitions are saved automatically. Effects run in the viewer and reset when the scene reloads. See [scene triggers and actions](API.md#scene-triggers-and-actions).
+Ask Codex to add a scene trigger, such as opening a door when the player enters a volume or turning an emitter on while a controller button is held. Trigger definitions are saved automatically. Effects run in the viewer and reset when the scene reloads. See [scene triggers and actions](api/triggers.md#scene-triggers-and-actions).
 
 ## Discover and run operations
 
@@ -66,27 +66,27 @@ curl --silent --show-error --fail-with-body http://localhost:8080/execute \
 
 Use an absolute position such as `[0,1.5,-2]` for the desktop preview. Use `scene.list` to find object IDs, then pass an ID to `scene.get`, `scene.update`, or `scene.delete`. The bridge saves the scene in the Git-ignored `scene-data/` directory. Reloading the viewer or restarting the bridge restores saved objects. Run `scene.clear` to empty the saved scene. For details, see the [API reference](API.md).
 
-Ask Codex to take a screenshot to capture a PNG from the centered headset view or desktop camera. The browser uploads the PNG to the Mac, and Codex can retrieve its local path through `diagnostics.captureStatus`. Captures are saved in the Git-ignored `screenshots/` directory. See the [screenshot API](API.md#screenshots).
+Ask Codex to take a screenshot to capture a PNG from the centered headset view or desktop camera. The browser uploads the PNG to the Mac, and Codex can retrieve its local path through `diagnostics.captureStatus`. Captures are saved in the Git-ignored `screenshots/` directory. See the [screenshot API](api/diagnostics.md#screenshots).
 
-Give Codex a PNG or JPEG and ask it to upload the image as a named texture, apply the texture to a scene object, or list the available textures. VRBridge saves its own copy and the catalog under `scene-data/textures/`. See the [texture API](API.md#textures).
+Give Codex a PNG or JPEG and ask it to upload the image as a named texture, apply the texture to a scene object, or list the available textures. VRBridge saves its own copy and the catalog under `scene-data/textures/`. See the [texture API](api/assets.md#textures).
 
-Upload WAV or MP3 effects with [the sound API](API.md#sound-effects). Play them from a controller or physical button, attach a looping sound to an animated group, or test a clip with `action.execute`. Click the viewer or enter VR to enable audio.
+Upload WAV or MP3 effects with [the sound API](api/sound.md#sound-effects). Play them from a controller or physical button, attach a looping sound to an animated group, or test a clip with `action.execute`. Click the viewer or enter VR to enable audio.
 
 To back up the scene, stop VRBridge and copy the entire `scene-data/` directory. To restore it, put that directory back before starting the bridge. Move or delete the directory while the bridge is stopped to start with an empty scene and asset library. Screenshots stay in `screenshots/`. Include the `clips/` directory when copying animated scenes.
 
 ## Repeated meshes
 
-Use `instances.create` to make a collection from an uploaded mesh and `instances.add` to append explicit local transforms. Move the collection with `scene.update` or edit individual instances by stable ID. See the [instancing API](API.md#explicit-mesh-instancing) for bulk binary uploads and scene inspection.
+Use `instances.create` to make a collection from an uploaded mesh and `instances.add` to append explicit local transforms. Move the collection with `scene.update` or edit individual instances by stable ID. See the [instancing API](api/assets.md#explicit-mesh-instancing) for bulk binary uploads and scene inspection.
 
-Use `instances.create` with a `recipe` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](API.md#procedural-scatter) for density, rotation, and scale controls.
+Use `instances.create` with a `recipe` for deterministic procedural placement of an uploaded mesh across a rectangular area. See the [scatter API](api/assets.md#procedural-scatter) for density, rotation, and scale controls.
 
-Use [atomic batches](API.md#validate-a-planned-scene-update) to build a complete assembly in one save. See [assembly authoring](API.md#assembly-authoring) for shared materials, subtree queries, dependency previews and cloning.
+Use [atomic batches](api/scene.md#validate-a-planned-scene-update) to build a complete assembly in one save. See [assembly authoring](api/scene.md#assembly-authoring) for shared materials, subtree queries, dependency previews and cloning.
 
 ## Parenting
 
-Meshes, groups, instance collections, and particle emitters can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](API.md#parenting).
+Meshes, groups, instance collections, and particle emitters can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](api/scene.md#parenting).
 
-The bridge reads and writes only manifest format 9 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](API.md#lighting) to edit them or attach a point light to a moving group.
+The bridge reads and writes only manifest format 9 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](api/scene.md#lighting) to edit them or attach a point light to a moving group.
 
 At startup the bridge checks referenced meshes, textures, and terrain. Warnings identify unavailable assets and their affected scene components. Missing meshes are omitted from rendering, object textures fall back to the base material, and unavailable floor and sky textures use their default appearances. Unavailable active terrain falls back to the flat floor. Scatter collections that depend on unavailable terrain keep their recipes, but their placements are unavailable until the terrain is restored and the bridge restarted, or the recipe is replaced. These fallbacks preserve the saved asset references.
 
@@ -94,15 +94,15 @@ At startup the bridge checks referenced meshes, textures, and terrain. Warnings 
 
 Use `scene.create` with `type: "particleEmitter"` to make snowfall, fountains, smoke, or attached auras. The emitter follows the same parenting and animation rules as meshes. Choose local space to carry existing particles with the emitter or world space to leave them behind as it moves.
 
-Use `scene.update` to tune emission and appearance or set `particles.enabled` to false so the effect dissipates. `particles.pause`, `particles.resume`, and `particles.reset` control the simulation independently of the emitter’s transform animation. See the [particle emitter API and examples](API.md#particle-emitters).
+Use `scene.update` to tune emission and appearance or set `particles.enabled` to false so the effect dissipates. `particles.pause`, `particles.resume`, and `particles.reset` control the simulation independently of the emitter’s transform animation. See the [particle emitter API and examples](api/particles.md#particle-emitters).
 
 ## Transform animation
 
 Ask Codex to spin an object once every five seconds, move it to a spatial mark, or make an entire instance collection sway. Position, rotation, and scale tracks can play together. Set a custom pivot for a hinge, a clock hand, or growth from the base of an object. Pause or seek to inspect a pose. Delete a track to remove it from the scene and reveal the authored value.
 
-Use a linear or Catmull–Rom path to move a mesh, group, or instance collection at a fixed speed, slow down for a stop and dwell, or reach points at exact times. Follow the path in 3D or keep the target upright. Routes can stay in world coordinates or move with a parent frame. See the [path animation examples](API.md#path-animation).
+Use a linear or Catmull–Rom path to move a mesh, group, or instance collection at a fixed speed, slow down for a stop and dwell, or reach points at exact times. Follow the path in 3D or keep the target upright. Routes can stay in world coordinates or move with a parent frame. See the [path animation examples](api/animation.md#path-animation).
 
-VRBridge saves track definitions automatically. Restarting the bridge starts saved repeat and ping-pong tracks from time zero. One-shot tracks load paused at zero. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](API.md#transform-animation).
+VRBridge saves track definitions automatically. Restarting the bridge starts saved repeat and ping-pong tracks from time zero. One-shot tracks load paused at zero. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](api/animation.md#transform-animation).
 
 ## Architecture
 

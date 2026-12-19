@@ -1,6 +1,6 @@
 # Entity interfaces
 
-An interface defines an action that different kinds of entities can perform with the same inputs and observable result. A provider is the part of the viewer responsible for carrying it out. The first interface is `Teleportable`. See the [public API](API.md#teleporting-entities) for requests and provider behavior.
+An interface defines an action that different kinds of entities can perform with the same inputs and observable result. A provider is the part of the viewer responsible for carrying it out. The first interface is `Teleportable`. See the [public API](api/triggers.md#teleporting-entities) for requests and provider behavior.
 
 ## Contract and registration
 

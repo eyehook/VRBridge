@@ -4,7 +4,7 @@ Run `node benchmarks/shared-position.mjs`. On Apple M2 with Node v24.24.0, 10,00
 
 ## Remaining Quest checks
 
-1. Set up the [shared position trigger](../API.md#shared-position-expressions) with a marker and particle emitter. Record headset model and refresh rate.
+1. Set up the [shared position trigger](../api/triggers.md#shared-position-expressions) with a marker and particle emitter. Record headset model and refresh rate.
 2. In Default mode press X while aiming at several floor positions. Verify that the marker and burst coincide. Aim above the horizon and check that a miss leaves the marker in place.
 3. Disconnect the bridge and repeat. Check tracking loss and reacquisition, then reconnect and inspect the marker and trigger.
 4. Compare idle and repeated placement under the same rendering workload. Record median and p95 frame time, missed frames, and press-to-visible latency. Repeat with 32 placements per press. These measurements remain open because no USB headset was attached during desktop verification.

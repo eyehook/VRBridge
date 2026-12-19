@@ -149,7 +149,7 @@ test('kinematic support, filtered sensors, sleeping and action units', async () 
 });
 
 test('published physics example validates and applies', async () => {
-  const doc = await readFile(new URL('../API.md', import.meta.url), 'utf8');
+  const doc = await readFile(new URL('../api/physics.md', import.meta.url), 'utf8');
   const batch = JSON.parse(doc.split('## Rigid-body physics')[1].split('```json')[1].split('```')[0]);
   const { run } = await fixture();
   assert.equal((await run('scene.validateBatch', batch.params)).valid, true);

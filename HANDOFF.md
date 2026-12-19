@@ -1,16 +1,20 @@
 # VRBridge handoff
 
-December 18, 2026 · `main` · `0.3.47`
+December 19, 2026 · `main` · `0.3.48`
 
 ## Changes
 
-Added the [Teleportable interface](INTERFACES.md), saved `entity.capabilities` discovery and the [entity.teleport action](API.md#teleporting-entities). Ordinary entities use a temporary pivot override. Dynamic bodies clear velocity. Navigation agents keep their heading and replan active requests. Stopped agents stay idle. Retained `navigation.reset` for restoring authored position, yaw and pursuit.
+Reorganized [API.md](API.md) into an agent entry point and 14 capability guides. Updated repository links and relocated the physics documentation test to its guide. The operation schemas remain discoverable through `api.describe`.
+
+The preceding 0.3.47 batch added the [Teleportable interface](INTERFACES.md), saved `entity.capabilities` discovery and the [entity.teleport action](api/triggers.md#teleporting-entities). Ordinary entities use a temporary pivot override. Dynamic bodies clear velocity. Navigation agents keep their heading and replan active requests. Stopped agents stay idle. Retained `navigation.reset` for restoring authored position, yaw and pursuit.
 
 The Git-ignored local zombie district now uses `entity.teleport` followed by `navigation.start` for all ten respawns. Spawn coordinates are literal and must be updated separately if the starting positions change. Scene data and archives remain local.
 
 ## Verification
 
-All 213 tests passed with `node --test`, including offline pursuit, stopped agents, invalid destinations, dynamic pivot placement, saved trigger validation, HTTP discovery and restart. The [mixed teleport measurement](INTERFACES.md#cost-and-verification) recorded 0.320 ms median and 0.612 ms p95 for 12 actions on Apple M2. Validated all ten local spawn points against the navigation surface and verified all ten saved triggers after the atomic update. No viewer was connected during that edit.
+For the documentation batch, all 213 tests passed with `node --test`. Checked 221 local Markdown links and confirmed that all 107 original fenced examples are present in the guides.
+
+For the preceding batch, all 213 tests passed with `node --test`, including offline pursuit, stopped agents, invalid destinations, dynamic pivot placement, saved trigger validation, HTTP discovery and restart. The [mixed teleport measurement](INTERFACES.md#cost-and-verification) recorded 0.320 ms median and 0.612 ms p95 for 12 actions on Apple M2. Validated all ten local spawn points against the navigation surface and verified all ten saved triggers after the atomic update. No viewer was connected during that edit.
 
 ## Remaining work
 
