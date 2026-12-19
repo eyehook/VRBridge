@@ -63,6 +63,7 @@ Use the returned volume ID in a spatial trigger.
 | `entity.setVisible` | Managed object ID and boolean `value`. |
 | `volume.enable`, `volume.disable` | Volume ID. Change live detection and query participation. |
 | `trigger.setEnabled` | Trigger ID and boolean `value`. |
+| [`physics.release`, `physics.restore`](physics.md#releasable-bodies) | Array of distinct releasable physics IDs in `targets`. |
 | [Motion actions](physics.md#motion-actions) | Set, scale, stop or reset motion. Collision triggers can also reflect or slide. |
 | `player.teleport` | Absolute world `position` of the player rig origin. Ends an active ride. |
 | `player.followPath` | Inline 3D world `path` or saved world `pathId`, plus `motion`. Starts a new ride. |

@@ -12,6 +12,10 @@ export function teleportable(id, entity, tracks, behaviors) {
   let provider;
   for (const { definition: d } of behaviors.physics?.values() ?? []) {
     if (d.body === 'kinematic') continue;
+    if (d.body === 'releasable') {
+      if (d.target === id) return blocked('releasable body');
+      continue;
+    }
     if (d.target === id) {
       if (d.body === 'fixed') return blocked('fixed body');
       provider = 'physics';

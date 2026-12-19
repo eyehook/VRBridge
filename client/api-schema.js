@@ -317,7 +317,7 @@ export function sceneOperations(limits) {
         physics: behaviorLink({ target: id }),
         pressables: behaviorLink({ target: id }),
         triggers: behaviorLink({ source: triggerSource, actions: array(object({
-          type: string, positionTarget: id, direction: object({ ref: { enum: ['contactNormal'] } }, ['ref']), conditionalCount: nonnegativeInteger, pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: { oneOf: [string, object({ ref: { enum: ['self', 'matchedTarget'] } }, ['ref'])] }, scope: { enum: ['temporary', 'saved'] }, owner: actionOwner, stateKeys: array(string), stateRefs: array(object({ owner: actionOwner, key: string }, ['key'])), resetOwners: array(actionOwner),
+          type: string, positionTarget: id, direction: object({ ref: { enum: ['contactNormal'] } }, ['ref']), conditionalCount: nonnegativeInteger, targets: array(id), pathId: id, soundId: id, channel: id, anchor: summaryAnchor, target: { oneOf: [string, object({ ref: { enum: ['self', 'matchedTarget'] } }, ['ref'])] }, scope: { enum: ['temporary', 'saved'] }, owner: actionOwner, stateKeys: array(string), stateRefs: array(object({ owner: actionOwner, key: string }, ['key'])), resetOwners: array(actionOwner),
         }, ['type'])) }, { conditionKeys: array(string), conditionRefs: array(object({ owner: actionOwner, key: string }, ['key'])) }),
         state: array(object({ owner: stateOwner, key: string, type: { enum: ['number', 'boolean', 'string'] } }, ['key', 'type'])),
         timers: behaviorLink({ autoStart: boolean, repeating: boolean }),

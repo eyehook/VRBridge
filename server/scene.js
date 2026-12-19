@@ -18,7 +18,7 @@ import { terrainBounds, terrainOperations } from '../client/terrain-schema.js';
 import { checkTerrainAsset, readTerrainGrid, terrainMetadata } from './terrain.js';
 import { join } from 'node:path';
 import { createHeightfield } from '../client/heightfield.js';
-import { actionSchema, triggerAction, uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
+import { isPhysicsTransition, actionSchema, triggerAction, uniqueControlInputs, behaviorCollections, behaviorLiveOperations, isPlayerAction, isTimerAction, matchedTargetIssue, targetsSavedTimer, usesMatchedTarget } from '../client/behavior-schema.js';
 import { burstIssue, maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
@@ -151,6 +151,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
       (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
     if (type.startsWith('navigation.')) return behaviors.navigation.has(target) && (!action.anchor || anchorExists(action.anchor));
+    if (isPhysicsTransition(type)) return action.targets.every(id => physics.has(id));
     if (type.startsWith('physics.')) return physics.has(target);
     if (type.startsWith('motion.')) return motion.has(target);
     if (type.startsWith('animation.')) return tracks.has(target) && (!action.from || tracks.has(action.from)) &&
@@ -842,8 +843,15 @@ export function createSceneState(limits, {
       if (!definitions.navigation.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND','Unknown navigation agent.');
       if (action.anchor?.ref === 'entity') lookup(action.anchor.id, entities);
     }
+    if (isPhysicsTransition(action.type)) {
+      if (new Set(action.targets).size !== action.targets.length ||
+          action.targets.some(id => definitions.physics.get(id)?.definition.body !== 'releasable')) {
+        throw new OperationError('INVALID_PARAMETERS', 'Use distinct releasable physics IDs.');
+      }
+      return;
+    }
     if (action.type.startsWith('physics.')) {
-      if (definitions.physics.get(action.target)?.definition.body !== 'dynamic') {
+      if (!['dynamic', 'releasable'].includes(definitions.physics.get(action.target)?.definition.body)) {
         throw new OperationError('INVALID_PARAMETERS', 'Physics actions require a dynamic physics ID.');
       }
       checkRotation(action.rotation);
@@ -865,6 +873,7 @@ export function createSceneState(limits, {
     }
     const owned = [...definitions.physics.values()].some(({ definition: d }) => {
       if (d.body === 'kinematic') return false;
+      if (d.body === 'releasable') return d.target === id;
       for (let node = entities.get(d.target); node; node = entities.get(node.parent?.id)) {
         if (node.id === id) return true;
       }
@@ -947,11 +956,28 @@ export function createSceneState(limits, {
     for (const row of definitions.physics.values()) {
       if (row.id !== id && row.definition.target === d.target) reject('Only one body per entity.');
     }
-    if (d.body !== 'dynamic' && ['mass','gravityScale','velocity','angularVelocity','linearDamping','angularDamping','ccd','sleeping','canSleep'].some(k => k in d)) {
+    const dynamic = d.body === 'dynamic' || d.body === 'releasable';
+    if (!dynamic && ['mass','gravityScale','velocity','angularVelocity','linearDamping','angularDamping','ccd','sleeping','canSleep'].some(k => k in d)) {
       reject('Only dynamic bodies accept mass, velocities, gravity, damping, CCD and sleep settings.');
     }
     if (d.sleeping && d.canSleep === false) reject('Enable sleeping before starting asleep.');
-    if (d.body !== 'kinematic') {
+    if (d.body === 'releasable') {
+      if (['motion', 'pressable', 'navigation'].some(k => [...definitions[k].values()].some(r => r.definition.target === d.target))) {
+        reject('Releasable bodies cannot have a direct motion, pressable or navigation driver.');
+      }
+      for (let node = entity; node; node = entities.get(node.parent?.id)) {
+        if (node.parent?.kind === 'reference') reject('Releasable bodies require an untracked hierarchy.');
+        if (node !== entity && [...definitions.physics.values()].some(r => r.definition.target === node.id && r.definition.body !== 'fixed')) {
+          reject('Releasable bodies cannot have an independently driven physics ancestor.');
+        }
+      }
+      for (const row of definitions.physics.values()) {
+        if (row.id === id) continue;
+        for (let node = entities.get(row.definition.target); node; node = entities.get(node.parent?.id)) {
+          if (node.id === d.target && row.definition.target !== d.target) reject('Releasable bodies cannot contain another physics body.');
+        }
+      }
+    } else if (d.body !== 'kinematic') {
       for (let node = entity; node; node = node.parent && lookup(node.parent.id, entities)) {
         if ((node.parent && node.parent.kind !== 'group') ||
             [...available.values()].some(t => t.targetId === node.id && t.property !== 'color') ||
@@ -963,7 +989,7 @@ export function createSceneState(limits, {
     }
     for (const c of d.colliders) {
       checkRotation(c.rotation);
-      if (c.shape === 'trimesh' && d.body === 'dynamic') reject('Use convex geometry for dynamic bodies.');
+      if (c.shape === 'trimesh' && dynamic) reject('Use convex geometry for dynamic bodies.');
       if (!c.vertices) continue;
       const points = c.vertices.map(p => new Vector3(...p));
       if (c.triangles) {
@@ -1623,7 +1649,7 @@ export function createSceneState(limits, {
             ...(type === 'particles.burst' && action.direction && { direction: action.direction }),
             ...(action.soundId ? { soundId: action.soundId } : {}),
             ...(action.anchor ? { anchor: action.anchor } : {}), ...(action.channel ? { channel: action.channel } : {}),
-            ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(scope ? { scope } : {}),
+            ...(action.pathId ? { pathId: action.pathId } : {}), ...(target ? { target } : {}), ...(isPhysicsTransition(type) && { targets: action.targets }), ...(scope ? { scope } : {}),
             ...(isStateAction(type) ? { ...ownerFields(action.owner), ...summaryRefs(stateActionRefs(action), 'state') } : {}) };
         }),
       })),

@@ -69,7 +69,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     (...args) => spawning.observe(...args), source => physics.sight(source));
   const physics = createPhysics(managed, id => {
     const entry = managed.get(id);
-    if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
+    if (entry) {
+      applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime, entry.mesh.parent?.matrixWorld);
+      evaluated.delete(id);
+    }
   }, resolveBehaviorAnchor);
   const navigation = createNavigation(scene, managed, resolveBehaviorAnchor, physics);
   let liveBehaviors = {};
@@ -365,7 +368,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   function applyAction(action, batchTime = performance.now(), spawn) {
     const { type, target, value, time } = action;
     if (type.startsWith('navigation.')) return navigation.execute(action);
-    if (type.startsWith('physics.')) return physics.execute(action);
+    if (type.startsWith('physics.')) {
+      const result = physics.execute(action);
+      evaluated.clear();
+      return result;
+    }
     if (type === 'assembly.spawn') return spawning.spawn(action, batchTime + clockOffset);
     if (type === 'spawn.despawn') return spawning.retire(target, spawn === target ? 'self' : 'explicit');
     if (type.startsWith('sound.')) return sound.execute(action, spawn);
@@ -499,6 +506,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       mesh.position.add(localOffset);
     }
     if (pressable) pressables.apply(pressable, mesh, data.pivot, entry.trackingStatus === 'current', pressableFrame);
+    physics.refresh(id);
   }
 
   function tickSceneOnly(frameTime = performance.now()) {

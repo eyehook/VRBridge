@@ -2,11 +2,14 @@ import { Vector3, Quaternion } from 'three';
 import R from '../vendor/rapier3d-compat-0.21.0/rapier.mjs';
 import { resolvePosition } from './position.js';
 import { OperationError } from './operations.js';
+import { isPhysicsTransition } from './behavior-schema.js';
 
 await R.init();
 const dt = 1 / 60;
 const vector = a => new Vector3().fromArray(a);
 const zero = [0, 0, 0];
+const attached = s => s.d.body === 'releasable' && !s.released;
+const simulated = s => s.d.body === 'dynamic' || s.released;
 const now = () => performance.now();
 
 function shape(c) {
@@ -27,7 +30,10 @@ export function createPhysics(managed, restore, resolve) {
   let world, queue, elapsed = 0;
   const events = [];
   function collect(a, b, started) {
-    if (handles.has(a) && handles.has(b)) events.push(handles.get(a), handles.get(b), started ? 'start' : 'end');
+    const first = states.get(handles.get(a)), second = states.get(handles.get(b));
+    if (first && second && !attached(first) && !attached(second)) {
+      events.push({ first, second, event: started ? 'start' : 'end', generations: [first.generation, second.generation] });
+    }
   }
   const metrics = { stepMs: 0, eventMs: 0, spawnMs: 0, removalMs: 0, frameMs: 0, droppedSteps: 0, steps: 0 };
 
@@ -53,8 +59,9 @@ export function createPhysics(managed, restore, resolve) {
     });
     const body = world.createRigidBody(desc);
     for (const collider of shapes) handles.set(world.createCollider(collider, body).handle, id);
+    if (d.body === 'releasable') body.setEnabled(false);
     if (d.sleeping) body.sleep();
-    const s = { id, d, mesh, key, body, origin, rotation, previous: origin.clone(), last: rotation.clone(),
+    const s = { id, d, mesh, key, body, origin, rotation, released: false, generation: 0, previous: origin.clone(), last: rotation.clone(),
       current: origin.clone(), orientation: rotation.clone() };
     states.set(id, s);
     owners.set(d.target, s);
@@ -87,7 +94,7 @@ export function createPhysics(managed, restore, resolve) {
       const next = pending.get(id);
       if (!reset && next?.key === s.key) {
         s.mesh = next.mesh;
-        if (s.body.isDynamic()) display(s, elapsed / dt);
+        if (simulated(s)) display(s, elapsed / dt);
         pending.delete(id);
         continue;
       }
@@ -96,7 +103,7 @@ export function createPhysics(managed, restore, resolve) {
       world.removeRigidBody(s.body);
       states.delete(id);
       owners.delete(s.d.target);
-      if (s.d.body === 'dynamic') restore(s.d.target);
+      if (simulated(s)) restore(s.d.target);
       metrics.removalMs += now() - start;
     }
     for (const [id, { d, mesh, key }] of pending) spawn(id, d, mesh, key);
@@ -116,6 +123,10 @@ export function createPhysics(managed, restore, resolve) {
     if (mesh.parent) {
       mesh.parent.worldToLocal(mesh.position);
       mesh.quaternion.premultiply(mesh.parent.getWorldQuaternion(parentRotation).invert());
+    }
+    if (s.released) {
+      mesh.scale.copy(s.releaseScale);
+      if (mesh.parent) mesh.scale.divide(mesh.parent.getWorldScale(p));
     }
   }
 
@@ -142,17 +153,17 @@ export function createPhysics(managed, restore, resolve) {
     for (let i = 0; i < metrics.steps; i++) {
       const start = now();
       for (const s of states.values()) {
-        if (s.body.isKinematic()) {
+        if (s.d.body === 'kinematic') {
           s.body.setNextKinematicTranslation(s.mesh.getWorldPosition(p));
           s.body.setNextKinematicRotation(s.mesh.getWorldQuaternion(q));
-        } else if (s.body.isDynamic() && !s.resting) {
+        } else if (simulated(s) && !s.resting) {
           s.previous.copy(s.current);
           s.last.copy(s.orientation);
         }
       }
       world.step(queue);
       for (const s of states.values()) {
-        if (!s.body.isDynamic() || (s.resting && s.body.isSleeping())) continue;
+        if (!simulated(s) || (s.resting && s.body.isSleeping())) continue;
         sample(s, s.body.isSleeping());
         if (s.force) {
           s.body.resetForces(false);
@@ -165,11 +176,12 @@ export function createPhysics(managed, restore, resolve) {
       queue.drainCollisionEvents(collect);
       metrics.eventMs += now() - drain;
     }
-    for (const s of states.values()) if (s.body.isDynamic() && !s.resting) display(s, elapsed / dt);
+    for (const s of states.values()) if (simulated(s) && (!s.resting || s.released)) display(s, elapsed / dt);
     const start = now();
     // Run user actions only after stepping and draining, since they can retire bodies.
-    for (let i = 0; i < events.length; i += 3) {
-      if (states.has(events[i]) && states.has(events[i+1])) dispatch(events[i], events[i+1], events[i+2]);
+    for (const { first, second, event, generations } of events) {
+      if (states.get(first.id) === first && states.get(second.id) === second &&
+          first.generation === generations[0] && second.generation === generations[1]) dispatch(first.id, second.id, event);
     }
     metrics.eventMs += now() - start;
   }
@@ -180,9 +192,56 @@ export function createPhysics(managed, restore, resolve) {
     return s;
   }
 
+  function transition(action) {
+    const selected = action.targets.map(get);
+    if (new Set(selected).size !== selected.length || selected.some(s => s.d.body !== 'releasable')) {
+      throw new OperationError('INVALID_PARAMETERS', 'Use distinct releasable physics IDs.');
+    }
+    if (action.type === 'physics.release') {
+      // Resolve every current pose before enabling any body. Repeated releases are harmless.
+      const poses = selected.filter(attached).map(s => {
+        if (!resolve({ ref: 'entity', id: s.d.target })) {
+          throw new OperationError('TRACKING_UNAVAILABLE', 'Cannot resolve the pose of ' + s.d.target + '.');
+        }
+        return { s, position: s.mesh.getWorldPosition(new Vector3()), rotation: s.mesh.getWorldQuaternion(new Quaternion()),
+          scale: s.mesh.getWorldScale(new Vector3()) };
+      });
+      for (const { s, position, rotation, scale } of poses) {
+        const { body, d } = s;
+        body.setTranslation(position, false);
+        body.setRotation(rotation, false);
+        body.resetForces(false);
+        body.resetTorques(false);
+        body.setLinvel(vector(d.velocity ?? zero), false);
+        body.setAngvel(vector(d.angularVelocity ?? zero), false);
+        s.force = false;
+        s.origin.copy(position);
+        s.rotation.copy(rotation);
+        s.releaseScale = scale;
+        body.setEnabled(true);
+        if (d.sleeping) body.sleep();
+        else body.wakeUp();
+        s.released = true;
+        s.generation++;
+        sample(s, true);
+        display(s, 1);
+      }
+      if (poses.length) world.propagateModifiedBodyPositionsToColliders();
+    } else {
+      for (const s of selected) {
+        if (!s.released) continue;
+        s.body.setEnabled(false);
+        s.released = false;
+        s.generation++;
+        restore(s.d.target);
+      }
+    }
+  }
+
   function execute(action) {
+    if (isPhysicsTransition(action.type)) return transition(action);
     const s = get(action.target), b = s.body;
-    if (!b.isDynamic()) throw new OperationError('INVALID_PARAMETERS', 'Use a dynamic body.');
+    if (!simulated(s)) throw new OperationError('INVALID_PARAMETERS', 'Use a dynamic body.');
     const v = action.vector && vector(action.vector);
     switch (action.type) {
       case 'physics.applyImpulse': b.applyImpulse(v, true); break;
@@ -212,7 +271,7 @@ export function createPhysics(managed, restore, resolve) {
 
   function teleport(id, position) {
     const s = owners.get(id);
-    if (!s?.body.isDynamic()) throw new OperationError('OBJECT_NOT_FOUND', 'Dynamic body unavailable.');
+    if (!s || !simulated(s)) throw new OperationError('OBJECT_NOT_FOUND', 'Dynamic body unavailable.');
     // Rapier places the geometry origin. The entity contract places its pivot.
     const pivot = managed.get(id).data.pivot ?? zero;
     const offset = vector(pivot).multiply(s.mesh.getWorldScale(new Vector3())).applyQuaternion(s.body.rotation());
@@ -225,15 +284,21 @@ export function createPhysics(managed, restore, resolve) {
   }
 
   function inspect(id) {
-    const { body } = get(id);
+    const s = get(id), { body } = s;
+    if (attached(s)) {
+      resolve({ ref: 'entity', id: s.d.target });
+      return { id, mode: 'attached', position: s.mesh.getWorldPosition(p).toArray(), rotation: s.mesh.getWorldQuaternion(q).toArray(),
+        velocity: [...zero], angularVelocity: [...zero], sleeping: false };
+    }
     const { x,y,z,w } = body.rotation();
     return { id, position: p.copy(body.translation()).toArray(), rotation: [x,y,z,w],
-      velocity: p.copy(body.linvel()).toArray(), angularVelocity: p.copy(body.angvel()).toArray(), sleeping: body.isSleeping() };
+      velocity: p.copy(body.linvel()).toArray(), angularVelocity: p.copy(body.angvel()).toArray(), sleeping: body.isSleeping(),
+      ...(s.released && { mode: 'released' }) };
   }
 
   function stats() {
     let active = 0, sleeping = 0;
-    for (const { body } of states.values()) if (body.isDynamic()) body.isSleeping() ? sleeping++ : active++;
+    for (const s of states.values()) if (simulated(s)) s.body.isSleeping() ? sleeping++ : active++;
     return { ...metrics, heapBytes: performance.memory?.usedJSHeapSize ?? null, active, sleeping, bodies: states.size, colliders: handles.size };
   }
 
@@ -259,8 +324,9 @@ export function createPhysics(managed, restore, resolve) {
     const stationary = sweep && vector(zero);
     const hits = [];
     let nearest = null;
-    for (const { id, d, body } of states.values()) {
-      if (exclude.includes(id) || (visibility && (from.id === d.target || to.id === d.target))) continue;
+    for (const s of states.values()) {
+      const { id, d, body } = s;
+      if (attached(s) || exclude.includes(id) || (visibility && (from.id === d.target || to.id === d.target))) continue;
       for (const [collider, def] of d.colliders.entries()) {
         if ((!sensors && def.sensor) || !(mask & (def.membership ?? 65535))) continue;
         const c = body.collider(collider);
@@ -295,5 +361,11 @@ export function createPhysics(managed, restore, resolve) {
     }
   }
 
-  return { sync, execute, teleport, advance, inspect, stats, cast, sight, owns: id => owners.get(id)?.d.body === 'dynamic' };
+  return { sync, execute, teleport, advance, inspect, stats, cast, sight,
+    owns: id => owners.has(id) && simulated(owners.get(id)),
+    refresh(id) {
+      const s = owners.get(id);
+      if (s?.released) display(s, elapsed / dt);
+    },
+  };
 }

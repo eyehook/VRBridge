@@ -1,6 +1,6 @@
 # Physics and reactive motion
 
-[API overview](../API.md) · [Rigid-body physics](#rigid-body-physics) · [Authoring and ownership](#authoring-and-ownership) · [Live collider queries](#live-collider-queries) · [Physics actions and events](#physics-actions-and-events) · [Diagnostics](#diagnostics) · [Kinematic motion and collision events](#kinematic-motion-and-collision-events) · [Motion actions](#motion-actions) · [Mapping contact position to actions](#mapping-contact-position-to-actions) · [Sweep rules and limits](#sweep-rules-and-limits)
+[API overview](../API.md) · [Rigid-body physics](#rigid-body-physics) · [Authoring and ownership](#authoring-and-ownership) · [Releasable bodies](#releasable-bodies) · [Live collider queries](#live-collider-queries) · [Physics actions and events](#physics-actions-and-events) · [Diagnostics](#diagnostics) · [Kinematic motion and collision events](#kinematic-motion-and-collision-events) · [Motion actions](#motion-actions) · [Mapping contact position to actions](#mapping-contact-position-to-actions) · [Sweep rules and limits](#sweep-rules-and-limits)
 
 ## Rigid-body physics
 
@@ -22,11 +22,33 @@ The following atomic batch drops a ball onto a fixed slab. The first contact giv
 
 - `physics.getSettings` reads world gravity. `physics.setSettings` takes `{"gravity":[0,-9.81,0]}` in m/s² (the default). Changes wake dynamic bodies. Clearing the scene restores default gravity.
 - `physics.create` takes a definition and returns `{id,definition}`. `physics.list` returns saved rows in order. Use `physics.get` or `physics.delete` with `{id}`, and `physics.replace` with `{id,definition}`. The ID identifies the behavior. Its `target` is a managed mesh or group ID. Use one body per target and an optional `name`. Use `scene.summary` for compact links and `scene.dependencies` with kind `physics` for references.
-- Set `body` to `fixed` for stationary geometry, `dynamic` for simulated motion or `kinematic` to follow evaluated transforms. Fixed and dynamic bodies require stationary parent groups. Remove transform tracks, motion, pressables, navigation agents and position actions on those targets and their ancestors. Use kinematic bodies on driven targets. Existing spherical motion probes retain their declared responses.
-- The initial body frame uses the target's world geometry origin and orientation after pivot placement. Distances are meters, Y up. Collider sizes and offsets are explicit meters independent of visual scale, including assembly placement scale. Use unit quaternions [x,y,z,w]. Dynamic options include `mass` (1 kg divided equally among colliders), `gravityScale` (1), `linearDamping` and `angularDamping` (0), world `velocity` in m/s and `angularVelocity` in rad/s (zero vectors), `ccd` (false), `canSleep` (true) and `sleeping` (false).
+- Set `body` to `fixed` for stationary geometry, `dynamic` for simulated motion, `kinematic` to follow evaluated transforms or `releasable` for a body that can transfer from its animated hierarchy into simulation. Fixed and dynamic bodies require stationary parent groups. Remove transform tracks, motion, pressables, navigation agents and position actions on those targets and their ancestors. Use kinematic bodies on driven targets. Existing spherical motion probes retain their declared responses.
+- The initial body frame uses the target's world geometry origin and orientation after pivot placement. Distances are meters, Y up. Collider sizes and offsets are explicit meters independent of visual scale, including assembly placement scale. Use unit quaternions [x,y,z,w]. Dynamic and releasable options include `mass` (1 kg divided equally among colliders), `gravityScale` (1), `linearDamping` and `angularDamping` (0), world `velocity` in m/s and `angularVelocity` in rad/s (zero vectors), `ccd` (false), `canSleep` (true) and `sleeping` (false).
 - Supply 1–16 `colliders`. Each has a `shape`. A box takes full `size` [x,y,z], a sphere takes `radius`, a capsule or cylinder takes `radius` and Y-axis `height` (exclude capsule caps). A convex hull takes `shape:"convex"` and 4–256 noncoplanar `vertices` as triples. A fixed or kinematic `trimesh` takes 3–4096 vertices and 1–8192 `triangles` as zero-based index triples.
 - Each collider accepts local `offset` and `rotation`, `friction` (0.5), `restitution` (0–1, default 0), `sensor` (false) and unsigned 16-bit `membership` and `filter` masks (65535). Each membership must intersect the other's filter. Sensors report overlaps without contact response. Use a dynamic participant for collision events.
 - Saved batches, internal behavior clones, captures and spawned copies preserve definitions and remap references. Removing a body prunes dependent triggers or actions. A fresh load starts from authored conditions. Reconnect preserves matching bodies. Changing the body definition or authored transform chain recreates the body. Simulation never writes back to the scene.
+
+### Releasable bodies
+
+Create a releasable body for each independently moving part. It follows the authored hierarchy and evaluated animation until release. Its colliders are disabled while attached, including for casts and collision events. Supply convex colliders in explicit world meters, as for a dynamic body. The target can have transform animation, and its ancestors can animate or navigate. Direct motion, pressable and navigation drivers, tracked ancestry and nested independent physics bodies are incompatible.
+
+```json
+{"operation":"physics.create","params":{"target":"object-8","body":"releasable","mass":1,"colliders":[{"shape":"sphere","radius":0.12}]}}
+```
+
+Use the returned physics IDs in either a saved trigger or `action.execute`.
+
+```json
+{"operation":"action.execute","params":{"actions":[{"type":"physics.release","targets":["<head physics ID>","<torso physics ID>"]}]}}
+```
+
+`physics.release` accepts 1–128 distinct releasable physics IDs. It samples every attached part's evaluated world geometry origin, rotation and scale before enabling any bodies. All listed bodies transition together. Already released bodies retain their state. Authored velocity and angular velocity initialize each release (default zero). Once released, parent movement and animation no longer drive the part's world transform. The saved hierarchy remains intact, including visibility inheritance and authored scale for subsequent restoration. Existing dynamic physics actions can manipulate released bodies. `physics.reset` returns a released body to its release pose. Use `physics.restore` to return it to the hierarchy.
+
+```json
+{"operation":"action.execute","params":{"actions":[{"type":"physics.restore","targets":["<head physics ID>","<torso physics ID>"]}]}}
+```
+
+Restore disables the colliders and returns each part to its authored hierarchy at the currently evaluated animation pose. It is safe to restore an already attached body. Use ordinary animation and navigation actions to reset an assembly's playback and root position. The parts reuse their allocated bodies, so repeated cycles do not accumulate remains. Explicit fixed ground colliders are needed for simulated parts to land. `physics.inspect` reports `mode` as `attached` or `released` for these bodies. Attached poses report the evaluated geometry origin and rotation and zero simulated velocities. Compatible reconnects preserve released state, while fresh sessions start attached. Changes to the body definition or authored transform chain reset its state.
 
 ### Live collider queries
 
@@ -54,7 +76,7 @@ For local visibility transitions use a `lineOfSight` trigger with `geometry:"phy
 
 ### Physics actions and events
 
-Use a dynamic physics ID as `target` in a trigger action or `action.execute`. Supply a world `vector` for `physics.applyImpulse` (N·s), `physics.applyForce` (N for the next step), `physics.setVelocity` (m/s) and `physics.setAngularVelocity` (rad/s). Use `physics.teleport` with world `position` and optional `rotation` to move while retaining velocity. `physics.reset` restores initial pose, velocities and sleep setting. `physics.wake` and `physics.sleep` take only the target and type.
+Use a dynamic or currently released physics ID as `target` in a trigger action or `action.execute`. Supply a world `vector` for `physics.applyImpulse` (N·s), `physics.applyForce` (N for the next step), `physics.setVelocity` (m/s) and `physics.setAngularVelocity` (rad/s). Use `physics.teleport` with world `position` and optional `rotation` to move while retaining velocity. `physics.reset` restores initial pose, velocities and sleep setting. `physics.wake` and `physics.sleep` take only the target and type.
 
 After motion and navigation, the viewer samples kinematic poses and advances at 60 Hz, dropping excess whole steps beyond five per frame. Dynamic visuals interpolate the last two poses. Use source `{"type":"physics","physics":"<body ID>","event":"start"}` or event `end`. Each collider pair can generate its own transition. The viewer queues transitions in step and engine delivery order, then dispatches matching triggers in saved order before the regular trigger pass. Actions run outside the solver. Retiring a body can discard pending events. No contact or matched-target substitutions are supplied.
 

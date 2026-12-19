@@ -1,5 +1,5 @@
 import { conditionRefs } from './conditions.js';
-import { isTimerAction, targetsSavedTimer } from './behavior-schema.js';
+import { isPhysicsTransition, isTimerAction, targetsSavedTimer } from './behavior-schema.js';
 import { isStateAction, stateActionRefs } from './scene-state.js';
 
 // Only visit typed reference fields. Names, state literals and temporary
@@ -78,6 +78,9 @@ export function visitBehavior(kind, d, visit) {
         action.targets?.forEach((_, index) => visit('entity', action.targets, index, `${path}.targets[${index}]`));
       }
 
+      if (isPhysicsTransition(action.type)) {
+        action.targets.forEach((_, index) => visit('physics', action.targets, index, `${path}.targets[${index}]`));
+      }
       if (isStateAction(action.type)) {
         if (action.type === 'state.resetAll') anchor(action.owner, path + '.owner');
         for (const ref of stateActionRefs(action)) stateLink(ref, path);

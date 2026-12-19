@@ -1,24 +1,20 @@
 # VRBridge handoff
 
-December 19, 2026 · `main` · `0.3.48`
+December 19, 2026 · `main` · `0.3.49`
 
 ## Changes
 
-Reorganized [API.md](API.md) into an agent entry point and 14 capability guides. Updated repository links and relocated the physics documentation test to its guide. The operation schemas remain discoverable through `api.describe`.
+Added [releasable physics bodies](api/physics.md#releasable-bodies) and atomic `physics.release` / `physics.restore` actions. Attached bodies follow evaluated animation with disabled collision participation. Release preserves the current world pose and enables simulation. Restore reuses the existing body and returns the part to its hierarchy. Added mode diagnostics and typed relationships for release targets.
 
-The preceding 0.3.47 batch added the [Teleportable interface](INTERFACES.md), saved `entity.capabilities` discovery and the [entity.teleport action](api/triggers.md#teleporting-entities). Ordinary entities use a temporary pivot override. Dynamic bodies clear velocity. Navigation agents keep their heading and replan active requests. Stopped agents stay idle. Retained `navigation.reset` for restoring authored position, yaw and pursuit.
-
-The Git-ignored local zombie district now uses `entity.teleport` followed by `navigation.start` for all ten respawns. Spawn coordinates are literal and must be updated separately if the starting positions change. Scene data and archives remain local.
+The Git-ignored local Outbreak district now has 150 fitted body colliders across its ten zombies and a fixed ground collider. Every defeat releases all 15 parts after walking stops. The existing three-second respawn timer teleports the zombie, restores its parts and health, re-enables hitboxes and resumes navigation. Scene data remains local.
 
 ## Verification
 
-For the documentation batch, all 213 tests passed with `node --test`. Checked 221 local Markdown links and confirmed that all 107 original fenced examples are present in the guides.
-
-For the preceding batch, all 213 tests passed with `node --test`, including offline pursuit, stopped agents, invalid destinations, dynamic pivot placement, saved trigger validation, HTTP discovery and restart. The [mixed teleport measurement](INTERFACES.md#cost-and-verification) recorded 0.320 ms median and 0.612 ms p95 for 12 actions on Apple M2. Validated all ten local spawn points against the navigation surface and verified all ten saved triggers after the atomic update. No viewer was connected during that edit.
+All 214 tests passed with `node --test`, including the releasable-body regression covering current pose, casts, gravity, repeated restore, reconnect, fresh startup, and dependency cleanup. Validated and applied one 172-operation scene batch, then read back all 151 physics definitions and all ten pairs of saved triggers. The [headless district workload](benchmarks/physics.md#releasable-body-workload) ran three offline defeat/respawn cycles for all ten zombies, including navigation and real saved timers. Physics step time was 0.543 ms median and 0.895 ms p95 across 360 frames on Apple M2.
 
 ## Remaining work
 
-Verify zombie defeat, respawn and renewed pursuit in the updated scene. Measure Quest 3 frame times, missed frames and input latency during simultaneous teleports and replanning.
+Verify detached-part motion, contacts, respawn and renewed pursuit in Quest 3. Measure frame times, missed frames, input latency and native memory during simultaneous collapses, teleports and replanning.
 
 Measure the A-button reset and sustained pursuit on Quest 3. Holding agents leave the crowd and can overlap after settling near the same destination. Measure gameplay frame times in the converted zombie district.
 

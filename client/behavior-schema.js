@@ -108,7 +108,9 @@ function positionActions(event) {
 }
 
 const vector = tuple(3, { type: 'number', minimum: -100000, maximum: 100000 });
+export const isPhysicsTransition = type => type === 'physics.release' || type === 'physics.restore';
 const commonActions = [
+  ...['release', 'restore'].map(key => tagged('type', 'physics.' + key, { targets: layerTargets })),
   ...['applyImpulse', 'applyForce', 'setVelocity', 'setAngularVelocity'].map(key =>
     tagged('type', 'physics.' + key, { target: id, vector })),
   ...['reset', 'sleep', 'wake'].map(key => tagged('type', 'physics.' + key, { target: id })),
@@ -239,7 +241,7 @@ const collider = choices(...Object.entries({
 }).map(([shape, fields]) => tagged('shape', shape, { ...fields, offset: vector, rotation: tuple(4),
   sensor: boolean, friction: { ...time, maximum: 1000 }, restitution: layerWeight, membership: groupBits, filter: groupBits },
   ['offset', 'rotation', 'sensor', 'friction', 'restitution', 'membership', 'filter'])));
-const physics = object({ target: id, name: id, body: { enum: ['dynamic', 'fixed', 'kinematic'] },
+const physics = object({ target: id, name: id, body: { enum: ['dynamic', 'fixed', 'kinematic', 'releasable'] },
   colliders: { ...list(collider, 16), minItems: 1 }, mass: positive, gravityScale: { type: 'number', minimum: -1000, maximum: 1000 },
   linearDamping: { ...time, maximum: 1000 }, angularDamping: { ...time, maximum: 1000 }, velocity: vector, angularVelocity: vector,
   ccd: boolean, canSleep: boolean, sleeping: boolean }, ['target', 'body', 'colliders']);
@@ -411,7 +413,7 @@ export const behaviorLiveOperations = {
   shapeCast: operation('physics.shapeCast', 'Sweep a fixed-orientation sphere, box or capsule against live colliders.',
     object({ ...physicsSegment, shape: sweepShape, rotation: tuple(4) }, ['from', 'to', 'shape']), castResponse),
   inspectPhysics: operation('physics.inspect', 'Read simulated world pose and velocities by body ID.', byId,
-    object({ id, position: tuple(3), rotation: tuple(4), velocity: tuple(3), angularVelocity: tuple(3), sleeping: boolean })),
+    object({ id, position: tuple(3), rotation: tuple(4), velocity: tuple(3), angularVelocity: tuple(3), sleeping: boolean, mode: { enum: ['attached', 'released'] } })),
   physicsStats: operation('physics.stats', 'Read viewer physics counts and CPU milliseconds.', object(),
     object({ heapBytes: nullableTime, ...Object.fromEntries('active sleeping bodies colliders stepMs eventMs spawnMs removalMs frameMs droppedSteps steps'.split(' ').map(k => [k, time])) })),
   inspectMotion: operation('motion.inspect', 'Read viewer offset, velocity, last contact and step limits.', byId, motionState),

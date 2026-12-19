@@ -34,7 +34,7 @@ function validateSettings(s, defs) {
     const d = defs.physics.get(o.physics)?.definition;
     check(
       d &&
-        d.body !== 'fixed' &&
+        ['dynamic', 'kinematic'].includes(d.body) &&
         d.colliders.length === 1 &&
         !d.colliders[0].sensor &&
         ['box', 'sphere', 'cylinder', 'capsule'].includes(d.colliders[0].shape),

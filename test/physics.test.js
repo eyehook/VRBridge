@@ -299,3 +299,67 @@ test('teleport actions use world points in order and block incompatible saved ed
   await assert.rejects(run('physics.create', { target, body: 'fixed', colliders: [{ shape: 'sphere', radius: 1 }] }), /fixed body/);
   assert.equal((await run('entity.capabilities', { id: target })).capabilities.teleportable.provider, 'entity');
 });
+
+test('releasable parts transfer their evaluated pose, fall offline and restore repeatedly', async () => {
+  const { run, tick, reconnect, saved } = await fixture();
+  const floor = (await run('scene.create', { type: 'box', position: [0,-.5,0] })).id;
+  await run('physics.create', { target: floor, body: 'fixed', colliders: [{ shape: 'box', size: [20,1,20] }] });
+  const { id: group } = await run('group.create', { label: 'Moving assembly', position: [0,2,0] });
+  const parts = [];
+  for (const x of [-.6,.6]) {
+    const { id: target } = await run('scene.create', { type: 'box', parent: { kind: 'group', id: group }, position: [x,0,0],
+      rotation: [0,Math.sin(.25),0,Math.cos(.25)] });
+    const { id } = await run('physics.create', { target, body: 'releasable', colliders: [{ shape: 'box', size: [.3,.3,.3] }] });
+    parts.push({ target, id });
+  }
+  const ids = parts.map(p => p.id);
+  const pose = id => run('physics.inspect', { id });
+  const actions = async (...actions) => {
+    const result = await run('action.execute', { actions });
+    assert.equal(result.error, undefined);
+  };
+  const release = { type: 'physics.release', targets: ids };
+  const restore = { type: 'physics.restore', targets: ids };
+  const trigger = await run('trigger.create', { source: { type: 'manual' }, actions: [release] });
+  assert.deepEqual((await run('scene.summary')).triggers[0].actions[0].targets, ids);
+  assert.ok((await run('scene.dependencies', { kind: 'physics', id: ids[0] })).inbound.some(edge => edge.from.id === trigger.id));
+  await assert.rejects(run('action.execute', { actions: [{ ...release, targets: [ids[0], 'missing'] }] }), /distinct releasable/);
+  await assert.rejects(run('action.execute', { actions: [{ ...release, targets: [ids[0], ids[0]] }] }), /distinct releasable/);
+  await actions({ type: 'entity.teleport', target: group, position: [1,3,0] });
+  tick(0);
+  const start = await pose(ids[0]);
+  assert.equal(start.mode, 'attached');
+  assert.ok(Math.abs(start.position[0] - .4) < 1e-5);
+  const ray = { from: [start.position[0],4,0], to: [start.position[0],2,0] };
+  assert.equal((await run('physics.raycast', ray)).hit, null);
+  assert.equal((await run('trigger.invoke', { id: trigger.id })).error, undefined);
+  const released = await pose(ids[0]);
+  assert.equal(released.mode, 'released');
+  assert.ok(Math.abs(released.position[1] - 3) < 1e-5);
+  assert.ok(released.rotation.every((value, index) => Math.abs(value - start.rotation[index]) < 1e-5));
+  assert.equal((await run('physics.raycast', ray)).hit.physics, ids[0]);
+  await actions(release, { type: 'entity.teleport', target: group, position: [4,3,0] });
+  for (let i = 0; i < 120; i++) tick(1/60);
+  const fallen = await pose(ids[0]);
+  assert.ok(fallen.position[1] > .12 && fallen.position[1] < .25);
+  assert.ok(Math.abs(fallen.position[0] - start.position[0]) < .03);
+  await reconnect();
+  assert.deepEqual(await pose(ids[0]), fallen);
+  const fresh = await fixture(saved());
+  assert.equal((await fresh.run('physics.inspect', { id: ids[0] })).mode, 'attached');
+  for (let i = 0; i < 3; i++) {
+    await actions(restore, restore);
+    tick(0);
+    const attached = await pose(ids[0]);
+    assert.equal(attached.mode, 'attached');
+    assert.equal((await run('physics.stats')).active, 0);
+    assert.equal((await run('physics.stats')).bodies, 3);
+    assert.ok(Math.abs(attached.position[1] - 3) < 1e-5);
+    assert.ok(Math.abs(attached.position[0] - 3.4) < 1e-5);
+    await actions(release);
+    tick(.1);
+    assert.ok((await pose(ids[0])).position[1] < 3);
+  }
+  await run('physics.delete', { id: ids[0] });
+  assert.equal((await run('trigger.list')).length, 0);
+});
