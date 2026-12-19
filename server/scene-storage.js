@@ -4,7 +4,7 @@ import { createHeightfield } from '../client/heightfield.js';
 import { checkTerrainAsset, readTerrainGrid } from './terrain.js';
 import { terrainSelection } from '../client/terrain-schema.js';
 import { maxSceneParticleCapacity, particleIssue } from '../client/particle-schema.js';
-import { lightNeedsDirection, maxLights } from '../client/lighting-schema.js';
+import { lightNeedsDirection, maxLights, defaultShadows, shadowSettings } from '../client/lighting-schema.js';
 import { stateDefinitions, stateId } from '../client/scene-state.js';
 import { behaviorCollections } from '../client/behavior-schema.js';
 import { hierarchyIssue } from './hierarchy.js';
@@ -63,7 +63,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       Object.assign(manifest, await clips.load({
         animations: manifest.animations, assemblies: manifest.assemblies, clipAssets: manifest.clipAssets,
       }));
-      const { nextId, objects, materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], clipAssets = [], assemblies = [], spawnLimits, paths = [], behaviors = {}, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion } = manifest;
+      const { nextId, objects, materials = [], instanceAssets = {}, scatterRecipes = {}, scatterTerrainFrames = {}, animations = [], clipAssets = [], assemblies = [], spawnLimits, paths = [], behaviors = {}, floor = null, shadows = defaultShadows, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion } = manifest;
       if (invalid(materials, definitions.listMaterials.response) || new Set(materials.map(m => m.id)).size !== materials.length) {
         throw new Error('Invalid saved materials.');
       }
@@ -77,7 +77,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
         } else if (o.overrides !== undefined) throw new Error('Orphaned material overrides.');
       }
       if (!Number.isSafeInteger(nextId) || nextId < 0 ||
-          invalid(objects, { type: 'array', items: definitions.get.response }) || invalid(floor, floorSchema) || typeof floorVisible !== 'boolean' || invalid(viewDistance, viewDistanceSchema) || invalid(fog, fogSchema) ||
+          invalid(objects, { type: 'array', items: definitions.get.response }) || invalid(shadows, shadowSettings) || invalid(floor, floorSchema) || typeof floorVisible !== 'boolean' || invalid(viewDistance, viewDistanceSchema) || invalid(fog, fogSchema) ||
           invalid(sky, skySchema) || invalid(terrain, terrainSelection) ||
           hierarchyIssue(new Map(objects.map(object => [object.id, object]))) ||
           objects.some(({ type, geometry }) => geometry && geometryIssue(type, geometry)) ||
@@ -165,14 +165,14 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       // Cross-references are validated after animation restoration in createSceneState.
       return {
         nextId, objects,
-        collections, materials, animations, clipAssets, assemblies, spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion,
+        collections, materials, animations, clipAssets, assemblies, spawnLimits, paths, behaviors, floor, shadows, floorVisible, viewDistance, fog, sky, terrain, locomotion,
       };
     } catch (error) {
       throw new Error('Could not load scene-data/scene.json. The saved scene was left intact.', { cause: error });
     }
   }
 
-  async function save({ objects, materials = [], nextId, collections, animations, clipAssets = [], assemblies = [], spawnLimits, paths, behaviors, floor, floorVisible, viewDistance, fog, sky, terrain, locomotion }, signal) {
+  async function save({ objects, materials = [], nextId, collections, animations, clipAssets = [], assemblies = [], spawnLimits, paths, behaviors, floor, shadows, floorVisible, viewDistance, fog, sky, terrain, locomotion }, signal) {
     const temporary = join(directory, `scene-${randomUUID()}.tmp`);
     const nextAssets = new Map();
     const staged = [];
@@ -218,7 +218,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       }
       const animationFiles = await clips.stage({ animations, assemblies, clipAssets }, staged, signal);
       ({ animations, assemblies, clipAssets } = animationFiles.body);
-      await writeManifest(temporary, JSON.stringify({ format: 9, objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      await writeManifest(temporary, JSON.stringify({ format: 9, shadows, objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

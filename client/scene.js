@@ -1,3 +1,5 @@
+import { defaultShadows } from './lighting-schema.js';
+import { configureShadow } from './shadows.js';
 import { teleportable } from './capabilities.js';
 import { createNavigation } from './nav-runtime.js';
 import { createPhysics } from './physics.js';
@@ -36,6 +38,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const unavailableScatter = new Map();
   const emitters = new Map();
   const lights = new Map();
+  let shadows = defaultShadows;
+  function setShadows(settings = defaultShadows) {
+    shadows = settings;
+    ground?.setReceiveShadow?.(settings.enabled && settings.floorReceives);
+    terrain?.setReceiveShadow?.(settings.enabled && settings.terrainReceives);
+    for (const { light, data } of lights.values()) {
+      configureShadow(light, shadows.enabled ? data.light.shadow : null);
+    }
+  }
   const lightOrientation = new THREE.Quaternion();
   const environment = new Map();
   let sceneLoaded = false;
@@ -544,6 +555,10 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       if (light.isDirectionalLight) {
         light.position.fromArray(data.light.direction)
           .applyQuaternion(mesh.getWorldQuaternion(lightOrientation)).negate();
+        mesh.getWorldPosition(light.target.position);
+        light.target.updateMatrixWorld();
+        const distance = light.castShadow ? data.light.shadow.maxDistance + light.shadow.camera.near : 1;
+        light.position.multiplyScalar(distance).add(light.target.position);
       }
     }
     return now;
@@ -664,6 +679,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function apply(mesh, data) {
+    mesh.castShadow = data.castShadow ?? false;
+    mesh.receiveShadow = data.receiveShadow ?? false;
     mesh.name = data.name ?? '';
     applyTransform(mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
     mesh.visible = data.visible;
@@ -740,6 +757,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       entry.data = data;
       entry.mesh.name = data.name ?? '';
       entry.mesh.visible = data.visible;
+      configureShadow(entry.light, shadows.enabled ? data.light.shadow : null);
       entry.light.color.set(color ?? skyColor);
       entry.light.intensity = intensity;
       if (kind === 'hemisphere') entry.light.groundColor.set(groundColor);
@@ -1101,6 +1119,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         }
         syncBehaviors(message.behaviors, freshSession);
         setView?.(message);
+        setShadows(message.shadows);
         floorVisible = message.floorVisible ?? true;
         ground?.setVisible(floorVisible);
         await updateAppearance(updateSky, message.sky ?? null, signal, 'sky');
@@ -1111,6 +1130,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       }
       case 'scene.locomotion':
         setLocomotion?.(message.locomotion);
+        break;
+      case 'scene.shadows':
+        setShadows(message.shadows);
         break;
       case 'scene.view':
         setView?.(message);
@@ -1301,6 +1323,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.inspectPressable, ({ id }) => pressables.inspect(id));
     },
     controllerEvents: events => behavior.evaluate(events, false),
+    shadowsEnabled() { return shadows.enabled; },
     instanceCount() {
       let count = 0;
       for (const { mesh } of managed.values()) if (mesh.isInstancedMesh) count += mesh.count;

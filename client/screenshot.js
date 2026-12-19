@@ -1,3 +1,4 @@
+import { renderCapture } from './shadows.js';
 import { captureOperation } from './api-schema.js';
 import { PerspectiveCamera, WebGLRenderer } from 'three';
 import { OperationError } from './operations.js';
@@ -29,7 +30,7 @@ export function registerScreenshot(registry, { renderer, rig, xrCamera, desktopC
         captureRenderer = new WebGLRenderer({ antialias: true });
         captureRenderer.setSize(1280, 720, false);
       }
-      captureRenderer.render(getScene(), camera);
+      renderCapture(captureRenderer, getScene(), camera);
       const png = await new Promise(resolve => captureRenderer.domElement.toBlob(resolve, 'image/png'));
       if (!png) throw new Error('PNG encoding failed.');
       const response = await fetch(url, {

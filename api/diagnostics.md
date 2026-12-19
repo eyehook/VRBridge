@@ -20,6 +20,9 @@ Send `{"operation":"diagnostics.profile"}` to read the active viewer’s profili
 | `cpuFrameMs` | Median, 95th percentile, and worst CPU-side elapsed time in the scene callback through render submission. |
 | `refreshRateHz`, `estimatedMissedFrames` | XR session refresh rate when available and an estimate from gaps between scene frames. |
 | `drawCalls`, `triangles`, `instances` | Last scene frame’s renderer draw and triangle counts and the number of managed mesh instances, including those outside the view. XR renderer counts can include work for both eyes. |
+| `shadowDrawCalls` | Total shadow pass draws across the sampled window, separate from last-frame draw calls. |
+| `shadowUpdatesHz` | Sum of light map updates per sampled second. One six-view point refresh counts once. Zero without elapsed time. |
+| `shadowCpuMs` | Median, p95 and worst CPU elapsed time for shadow checks and submission on frames refreshing maps. Null when no map refreshed. Excludes GPU completion and screenshots. |
 
 Unavailable measurements are `null`. For a comparison, reset, close settings, and render the same view for 15 seconds. Open Debug to freeze the result, then repeat from the same viewpoint.
 

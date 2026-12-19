@@ -5,7 +5,7 @@ import { terrainSelection, terrainPlacementSchema } from './terrain-schema.js';
 import { particleDefinition, particlePatch } from './particle-schema.js';
 import { inheritanceModes, parentReferences } from './parenting.js';
 import { object } from './operations.js';
-import { lightDefinition } from './lighting-schema.js';
+import { lightDefinition, shadowSettings } from './lighting-schema.js';
 
 export const textureIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 export const meshIdSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -182,6 +182,7 @@ export function sceneOperations(limits) {
   const uniformScale = { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale };
   const scale = tuple(3, uniformScale);
   const transforms = {
+    castShadow: boolean, receiveShadow: boolean,
     name: { type: 'string', maxLength: 120 },
     position: { oneOf: [position, relativePosition(position)] },
     pivot: tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 }),
@@ -257,7 +258,7 @@ export function sceneOperations(limits) {
   ] };
   const members = batch(reference);
   const groupRef = object({ id: reference }, ['id']);
-  const environment = { floor: floorSchema, floorVisible: boolean, terrain: terrainSelection, sky: skySchema, viewDistance: viewDistanceSchema, fog: fogSchema };
+  const environment = { shadows: shadowSettings, floor: floorSchema, floorVisible: boolean, terrain: terrainSelection, sky: skySchema, viewDistance: viewDistanceSchema, fog: fogSchema };
   const overview = object(environment, Object.keys(environment));
   const hierarchyResult = object({ id, children: { type: 'array', items: id } }, ['id', 'children']);
   const shared = object({ id, name, material: object(materialProperties, Object.keys(material)) }, ['id', 'material']);
@@ -266,7 +267,7 @@ export function sceneOperations(limits) {
   const query = object({
     subtree: reference, recursive: boolean, space: { enum: ['local', 'world'] },
     filter: object({ type: { enum: descriptor.oneOf.map(schema => schema.properties.type.enum[0]) },
-      name, visible, material: object(materialProperties), materialId: id, meshId: meshIdSchema, ...surfaces,
+      name, visible, material: object(materialProperties), materialId: id, meshId: meshIdSchema, castShadow: boolean, receiveShadow: boolean, ...surfaces,
       behavior: { enum: ['navigation', 'physics', 'motion', 'pressable', 'volume', 'trigger', 'animation', 'control'] } }),
     fields: batch({ enum: fields }, fields.length), limit: { type: 'integer', minimum: 1, maximum: 1000 },
     cursor: { type: 'string', maxLength: 180 },
@@ -372,7 +373,7 @@ export function sceneOperations(limits) {
     delete: operation('scene.delete', 'Preview a cascade with preview:true. Supply revision to guard against stale previews. Groups require cascade:true for deletion.',
     object({ id: reference, preview: boolean, cascade: boolean, revision: id }, ['id']),
     { oneOf: [object({ id, deleted: boolean, deletedIds: array(id) }, ['id', 'deleted', 'deletedIds']), object({ id, revision: id, report }, ['id', 'revision', 'report'])] }),
-    environment: operation('environment.get', 'Read saved floor, visibility, sky, terrain, view distance and fog.', object(), overview),
+    environment: operation('environment.get', 'Read saved floor, visibility, sky, terrain, view distance, fog and shadows.', object(), overview),
     environmentUpdate: operation('environment.update', 'Replace supplied environment sections together. Distances in meters. Null restores automatic clipping or disables fog. Fog start must precede end, within the viewing distance.', object(environment), overview),
     environmentReset: operation('environment.reset', 'Reset all settings or selected sections.', object({ sections: batch({ enum: Object.keys(environment) }, Object.keys(environment).length) }), overview),
     getLocomotion: operation('scene.getLocomotion', 'Read saved walking, smooth turning and optional immersive spawn settings.',

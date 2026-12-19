@@ -88,7 +88,31 @@ Supply `type:"light"` and a `light` object to `scene.create`.
 
 Add the returned ID to a group through `group.create` or `parent.set`, or supply `parent` at creation. The evaluated transform moves the bulb with its group. Group scale changes its placement and leaves its intensity and range unchanged. A hidden light or hidden ancestor disables its illumination. Position on create is parent-local when parented. `scene.update` uses world coordinates by default and accepts `positionSpace:"local"`.
 
-The scene supports up to eight lights. All three kinds are shadow-free.
+The scene supports up to eight lights. Shadows default to off.
+
+### Dynamic shadows
+
+Enable [environment shadows](environment.md#shadows), configure at least one point or directional light, and select casters and receivers. This example adds a shadow to the application floor. Preview with `scene.validateBatch` before applying.
+
+```json
+{"operation":"scene.applyBatch","params":{"operations":[
+  {"operation":"environment.update","params":{"shadows":{"enabled":true,"floorReceives":true,"terrainReceives":true}}},
+  {"operation":"scene.create","params":{"type":"light","position":[1,3,-2],"light":{"kind":"point","color":"#fff2dc","intensity":18,"range":8,"shadow":{"quality":"medium","maxDistance":8,"updateHz":15}}}},
+  {"operation":"scene.create","params":{"type":"box","position":[0,0.8,-2],"castShadow":true,"receiveShadow":true}}
+]}}
+```
+
+Use `scene.update` with `{"id":"<light ID>","light":{"shadow":null}}` to stop one light casting. Omission preserves its setting on update. A non-null `shadow` replaces the entire setting and requires all three fields. Hemisphere lights reject the field.
+
+| Field | Semantics |
+| --- | --- |
+| `quality` | `low`, `medium`, `high` currently use 256, 512, 1024 pixels per side per view. A point light renders six views, a directional light one. |
+| `maxDistance` | 0.1–1000 world meters. For points this is the shadow radius, independent of illumination range. Directional coverage is a cube centered at the evaluated light position with this half-width along each shadow camera axis. Depth follows the evaluated ray direction. Place the light at the center of the area of interest. Group scale does not resize coverage. |
+| `updateHz` | 1–120. Maximum map refresh rate during playback. The first eligible frame after each interval may refresh the map. Frame pacing can reduce the achieved rate. New settings start with a fresh map. |
+
+Set independent `castShadow` and `receiveShadow` booleans on primitives, uploaded meshes and `instances.create` collections. Both default to false. Update them with `scene.update`, inspect with `scene.get` or filter and project with `scene.list`. Flags apply to every placement in a collection, including scatter. Captured assemblies retain each geometry node’s flags. Groups, emitters and lights do not take geometry flags. Hidden descendants do not cast. Casters use solid silhouettes even with translucent materials.
+
+Only the casting light’s direct contribution is shadowed. Emission remains visible. Avoid placing a point light inside a closed caster. Start with one low-resolution light and check [frame profiling](diagnostics.md#frame-profiling). Stationary maps are reused until a light moves or the visible caster set, transforms, geometry, side or instance data change. A moving caster can invalidate all lights. Screenshots render fresh maps at the sampled pose.
 
 ### Validate a planned scene update
 

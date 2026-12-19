@@ -1,22 +1,22 @@
 # VRBridge handoff
 
-December 19, 2026 · `main` · `0.3.50`
+December 19, 2026 · `main` · `0.3.51`
 
 ## Changes
 
-Added [emissive materials](api/scene.md#emissive-surfaces), including optional reuse of the base-color texture for emission. The material API, shared bindings, scene renderer, and GLB import/export support emissive color and intensity. Existing materials default to no emission.
+This push includes [emissive materials](api/scene.md#emissive-surfaces), textured emission and GLB import/export support from 0.3.50.
 
-The local Outbreak district was archived and replaced with an Earth-centered clockwork orrery in a medieval chamber. The Sun uses textured emission and a moving point light. The eight orbit arms are stacked longest at the bottom, 18 moons have animated satellite drives, and a raised perimeter gallery provides a planet-height view and spawn. Corrected coincident balcony trim surfaces live. Converted 396 decorative parts into 37 instanced collections, preserving the 27 animations and walkable/collidable surfaces. Scene definitions and assets remain Git-ignored and local.
+Added [dynamic shadows](api/scene.md#dynamic-shadows) for point and directional lights, instanced and individual geometry, captured assemblies, floor and terrain. Viewer-local maps use capped refresh and stationary reuse. Screenshots allocate independent maps. Frame profiles report shadow draws, frequency and CPU submission time.
+
+The Git-ignored local orrery now has 216 objects, 228 placements, 27 animations, 87 casters and 25 receivers. Local edits merged architectural surfaces, simplified celestial and mechanical meshes, removed shadows from small fittings, reversed the gear size progression and removed teeth and railings. Its moving Sun uses medium quality, 20 m coverage and a 15 Hz cap. The luminous globe does not cast. All edits used validated API batches.
 
 ## Verification
 
-All 215 tests passed with `node --test`, including emissive material persistence, shared overrides, live renderer changes, and GLB round-tripping. The [desktop shader check](benchmarks/view.md#emissive-materials--0350) confirmed textured emission in complete darkness and measured a 0.4 ms median render-and-pixel-read time with emission on and off on Apple M2.
-
-The live Quest orrery instancing batches both validated and applied successfully. All viewer assets loaded, and the saved scene contains 354 managed objects and 396 instances. In 15-second samples before and after conversion, the frame count increased from 1,039 to 1,273 against a 90 Hz target, CPU median frame time fell from 8.5 to 6.0 ms, and the last-frame draw count fell from 1,102 to 210. Viewpoints were uncontrolled, so these are observed session samples. The user confirmed that the balcony flicker was resolved and performance improved.
+All 218 tests passed. Reopened the saved orrery and checked the environment, Sun and geometry counts. Verified a desktop PNG capture and [measured the two refresh caps](benchmarks/shadows.md) on Apple M2. Before simplification, Quest 3 recorded about 82–83 FPS at a 90 Hz target with the 15 Hz shadow cap. After merging, 66 deck ray tests passed.
 
 ## Remaining work
 
-Repeat the orrery performance comparison from a fixed viewpoint and measure Quest GPU frame time and first-use emissive shader compilation. Managed lights currently do not cast shadows.
+Measure the simplified orrery from a fixed Quest 3 viewpoint at 90 Hz with shadows off and at 15 and 30 Hz. The viewer stopped responding after exiting VR. Check first-use shader cost, stereo shadows, GPU timings and memory.
 
 Verify detached-part motion, contacts, respawn and renewed pursuit in Quest 3. Measure frame times, missed frames, input latency and native memory during simultaneous collapses, teleports and replanning.
 

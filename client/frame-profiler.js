@@ -19,6 +19,9 @@ const fields = {
   drawCalls: nullable(count),
   triangles: nullable(count),
   instances: nullable(count),
+  shadowDrawCalls: count,
+  shadowUpdatesHz: number,
+  shadowCpuMs: nullable(summary),
 };
 
 export const profileOperation = {
@@ -40,6 +43,9 @@ function summarize(values) {
 }
 
 export function createFrameProfiler() {
+  const shadowTimes = new Float64Array(capacity);
+  const shadowUpdates = new Uint8Array(capacity);
+  const shadowCalls = new Uint32Array(capacity);
   const times = new Float64Array(capacity);
   const intervals = new Float64Array(capacity);
   const cpuTimes = new Float64Array(capacity);
@@ -66,7 +72,7 @@ export function createFrameProfiler() {
       if (paused !== value) previous = undefined;
       paused = value;
     },
-    record(time, cpuMs, xrSession, render, instanceCount) {
+    record(time, cpuMs, xrSession, render, instanceCount, shadows) {
       if (paused) return;
       const rate = xrSession?.frameRate;
       const hz = Number.isFinite(rate) && rate > 0 ? rate : null;
@@ -82,6 +88,9 @@ export function createFrameProfiler() {
         length--;
       }
       const slot = (start + length++) % capacity;
+      shadowTimes[slot] = shadows?.cpuMs ?? 0;
+      shadowUpdates[slot] = shadows?.updates ?? 0;
+      shadowCalls[slot] = shadows?.calls ?? 0;
       times[slot] = sceneTime;
       intervals[slot] = interval;
       cpuTimes[slot] = cpuMs;
@@ -91,7 +100,8 @@ export function createFrameProfiler() {
     },
     snapshot() {
       const frameIntervals = [];
-      const cpu = [];
+      const cpu = [], shadowCpu = [];
+      let updates = 0, calls = 0, elapsed = 0;
       let missed = 0;
       for (let i = 0; i < length; i++) {
         const slot = (start + i) % capacity;
@@ -101,6 +111,10 @@ export function createFrameProfiler() {
           if (refreshRateHz) missed += Math.max(0, Math.round(interval * refreshRateHz / 1000) - 1);
         }
         cpu.push(cpuTimes[slot]);
+        elapsed += interval;
+        updates += shadowUpdates[slot];
+        calls += shadowCalls[slot];
+        if (shadowUpdates[slot]) shadowCpu.push(shadowTimes[slot]);
       }
       return {
         status: paused ? 'paused' : 'collecting',
@@ -109,6 +123,8 @@ export function createFrameProfiler() {
         frameIntervalMs: summarize(frameIntervals), cpuFrameMs: summarize(cpu),
         estimatedMissedFrames: refreshRateHz && frameIntervals.length ? missed : null,
         drawCalls, triangles, instances,
+        shadowDrawCalls: calls, shadowUpdatesHz: elapsed ? updates * 1000 / elapsed : 0,
+        shadowCpuMs: summarize(shadowCpu),
       };
     },
   };

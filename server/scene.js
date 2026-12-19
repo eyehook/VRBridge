@@ -38,7 +38,7 @@ import { readMeshBounds, readMeshMetadata } from './meshes.js';
 import { loadSounds, soundOperations, uploadSound, deleteSound } from './sounds.js';
 import { readTextureMetadata } from './textures.js';
 import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.js';
-import { lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
+import { defaultShadows, lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
 
 export async function openScene(limits, transport) {
   const { initial, save, navDirectory } = await openSceneStorage();
@@ -93,6 +93,7 @@ export async function openScene(limits, transport) {
   return scene;
 }
 
+const shadowDefaults = { castShadow: false, receiveShadow: false };
 const surfaceDefaults = { walkable: false, collidable: false };
 const individual = type => type === 'mesh' || Object.hasOwn(geometryDefaults, type);
 
@@ -199,7 +200,7 @@ export function createSceneState(limits, {
 }) {
   // Draft changes are combined before packing the whole transaction.
   const publish = validationTracks ? send : (message, binary) => send(packAnimations(message), binary);
-  let { nextId, floor = null, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
+  let { nextId, floor = null, shadows = defaultShadows, floorVisible = true, viewDistance = null, fog = null, sky = null, terrain = null, locomotion = defaultLocomotion } = initial;
   function validateView(settings, asset) {
     const { fog, viewDistance, terrain } = settings;
     if (!fog) return;
@@ -222,7 +223,7 @@ export function createSceneState(limits, {
     revision = randomUUID();
   }
   let terrainSampler;
-  let objects = new Map(initial.objects.map(object => [object.id, individual(object.type) ? { ...surfaceDefaults, ...object } : object]));
+  let objects = new Map(initial.objects.map(object => [object.id, object.material ? { ...shadowDefaults, ...(individual(object.type) ? surfaceDefaults : {}), ...object } : object]));
   let collections = initial.collections ?? new Map();
   let clipAssets = restoreClipAssets(initial.clipAssets ?? []);
   let paths = restorePaths(initial.paths ?? []);
@@ -313,7 +314,7 @@ export function createSceneState(limits, {
       const nodes = template.nodes.map(({ key, parent, type, geometry, ...fields }) => prepare(fields, {
         id: key, type, visible: true, position: [0, 0, 0], rotation: [0, 0, 0, 1],
         ...(parent && { parent: { kind: 'group', id: parent, orientationInheritance: 'full' } }),
-        ...(type === 'group' ? { scale: 1, label: key } : { ...surfaceDefaults, scale: [1, 1, 1],
+        ...(type === 'group' ? { scale: 1, label: key } : { ...surfaceDefaults, ...shadowDefaults, scale: [1, 1, 1],
           geometry: { ...geometryDefaults[type], ...geometry }, material: defaults }),
       }));
       return { id: template.id, revision: template.revision, nodes, animations: [], behaviors: {} };
@@ -656,7 +657,7 @@ export function createSceneState(limits, {
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
     await save({ materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
-      animations: saveAnimations(nextTracks), clipAssets: [...nextClipAssets.values()], assemblies: [...nextTemplates.values()], spawnLimits: nextLimits, paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, sky: nextSky, terrain: nextTerrain, viewDistance: settings.viewDistance, fog: settings.fog, locomotion: nextLocomotion }, signal);
+      animations: saveAnimations(nextTracks), clipAssets: [...nextClipAssets.values()], assemblies: [...nextTemplates.values()], spawnLimits: nextLimits, paths: savePaths(nextPaths), behaviors: savedBehaviors, floor: nextFloor, floorVisible: nextFloorVisible, shadows: settings.shadows, sky: nextSky, terrain: nextTerrain, viewDistance: settings.viewDistance, fog: settings.fog, locomotion: nextLocomotion }, signal);
     if (cleared) change.clearEpoch = ++clearEpoch;
     materials = nextMaterials;
     const libraryChanged = templates !== nextTemplates || spawnLimits !== nextLimits;
@@ -673,6 +674,7 @@ export function createSceneState(limits, {
     viewDistance = settings.viewDistance;
     fog = settings.fog;
     floorVisible = nextFloorVisible;
+    shadows = settings.shadows;
     sky = nextSky;
     const behaviorsChanged = nextBehaviors !== behaviors;
     behaviors = nextBehaviors;
@@ -1378,7 +1380,7 @@ export function createSceneState(limits, {
       id: `object-${counter}`, type, ...(individual(type) ? surfaceDefaults : {}),
       ...(type === 'light' ? { light: normalizeLight(light) } :
         type === 'particleEmitter' ? { particles: { ...particleDefaults, ...particles } } :
-        { ...(meshId ? { meshId } : { geometry: size }), material: { ...defaults } }),
+        { ...shadowDefaults, ...(meshId ? { meshId } : { geometry: size }), material: { ...defaults } }),
       position: type === 'instanced' || type === 'light' ? [0, 0, 0] : [0, 1.5, -2], rotation: [0, 0, 0, 1], scale: [1, 1, 1],
       visible: true,
     });
@@ -1504,6 +1506,9 @@ export function createSceneState(limits, {
   async function update({ id: value, geometry, particles, light, positionSpace = 'world', ...changes }, signal) {
     const previous = reference(value);
     const { id } = previous;
+    if (!previous.material && ('castShadow' in changes || 'receiveShadow' in changes)) {
+      throw new OperationError('INVALID_PARAMETERS', 'Shadow flags require geometry.');
+    }
     if (!individual(previous.type) && ('walkable' in changes || 'collidable' in changes)) {
       throw new OperationError('INVALID_PARAMETERS', 'Only individual primitives and uploaded meshes support walkable and collidable.');
     }
@@ -1697,7 +1702,7 @@ export function createSceneState(limits, {
     return { id, deleted: true, deletedIds: deleted };
   }
   mutate(definitions.delete, deleteEntity);
-  const environment = () => ({ floor, floorVisible, viewDistance, fog, sky, terrain });
+  const environment = () => ({ floor, shadows, floorVisible, viewDistance, fog, sky, terrain });
   registry.registerDefinition(definitions.environment, environment);
   async function configure(patch, signal) {
     const next = { ...environment(), ...patch };
@@ -1720,6 +1725,7 @@ export function createSceneState(limits, {
     const changes = [
       ...('viewDistance' in patch || 'fog' in patch ? [{ type: 'scene.view', viewDistance: next.viewDistance, fog: next.fog }] : []),
       ...('floor' in patch ? [{ type: 'scene.floor', floor: next.floor }] : []),
+      ...('shadows' in patch ? [{ type: 'scene.shadows', shadows: next.shadows }] : []),
       ...('floorVisible' in patch ? [{ type: 'scene.floorVisibility', visible: next.floorVisible }] : []),
       ...('sky' in patch ? [{ type: 'scene.sky', sky: next.sky }] : []),
       ...('terrain' in patch ? [{ type: 'scene.terrain', terrain: next.terrain, terrainAsset: asset }] : []),
@@ -1730,7 +1736,7 @@ export function createSceneState(limits, {
   }
   mutate(definitions.environmentUpdate, configure);
   mutate(definitions.environmentReset, ({ sections }, signal) => {
-    const defaults = { floor: null, floorVisible: true, viewDistance: null, fog: null, sky: null, terrain: null };
+    const defaults = { floor: null, shadows: defaultShadows, floorVisible: true, viewDistance: null, fog: null, sky: null, terrain: null };
     return configure(sections ? Object.fromEntries(sections.map(key => [key, defaults[key]])) : defaults, signal);
   });
   function terrainSamplerKey(selection) {
@@ -1877,7 +1883,7 @@ export function createSceneState(limits, {
   }
 
   function current() {
-    return { objects, nextId, collections, templates, spawnLimits, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion };
+    return { objects, nextId, collections, templates, spawnLimits, clipAssets, paths, tracks, behaviors, materials, floor, shadows, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion };
   }
 
   async function transaction(operations, signal, apply, assets) {
@@ -1910,7 +1916,7 @@ export function createSceneState(limits, {
       if (assets) await assets.save(() => save(saved, signal));
       else await save(saved, signal);
       if (cleared) changes.find(item => item.type === 'scene.clear').clearEpoch = ++clearEpoch;
-      ({ objects, nextId, collections, templates, spawnLimits, clipAssets, paths, tracks, behaviors, materials, floor, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion } = next);
+      ({ objects, nextId, collections, templates, spawnLimits, clipAssets, paths, tracks, behaviors, materials, floor, shadows, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion } = next);
       terrainSampler = undefined;
       retireNavigation();
       for (const id of particlePlayback.keys()) if (!objects.has(id)) particlePlayback.delete(id);
@@ -1956,7 +1962,7 @@ export function createSceneState(limits, {
       for (const [id, collection] of collections) {
         if (collection.unavailable) unavailableScatter.push({ id, terrainId: collection.recipe.terrain.terrainId });
       }
-      yield [packAnimations({ type: 'scene.snapshot', ...spawnLibrary(), objects: [...objects.values()], floor, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion,
+      yield [packAnimations({ type: 'scene.snapshot', ...spawnLibrary(), objects: [...objects.values()], floor, shadows, floorVisible, viewDistance, fog, sky, terrain, terrainAsset, locomotion,
         ...(sounds.size ? { sounds: [...sounds.keys()] } : {}),
         ...(unavailableScatter.length ? { unavailableScatter } : {}),
         particleSession, clearEpoch, ...(Object.values(behaviors).some(rows => rows.size) ? { behaviors: serializeBehaviors() } : {}), ...(particlePlayback.size ? { particlePlayback: [...particlePlayback.values()] } : {}),

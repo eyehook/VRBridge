@@ -127,8 +127,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await run('scene.get', { id: defaults[0].id })).light.intensity, 1);
     assert.equal((await call('scene.update', { id: defaults[1].id, light: { direction: [0, 0, 0] } })).error.code,
       'INVALID_PARAMETERS');
+    const shadow = { quality: 'low', maxDistance: 3, updateHz: 15 };
+    const shadows = { enabled: true, floorReceives: true, terrainReceives: false };
+    assert.equal((await call('scene.update', { id: defaults[0].id, light: { shadow } })).error.code, 'INVALID_PARAMETERS');
+    await run('environment.update', { shadows });
     const bulb = await run('scene.create', { type: 'light',
-      name: 'Cabin light', position: [2, 3, 4], light: { kind: 'point', color: '#ffe1b0', intensity: 8, range: 4 },
+      name: 'Cabin light', position: [2, 3, 4], light: { shadow, kind: 'point', color: '#ffe1b0', intensity: 8, range: 4 },
     });
     assert.equal((await call('scene.update', { id: bulb.id, light: { range: 0 } })).error.code, 'INVALID_PARAMETERS');
     const group = await run('group.create', { label: 'Lamp assembly', children: [bulb.id] });
@@ -141,6 +145,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const saved = await run('scene.get', { id: bulb.id });
     assert.equal(saved.parent.id, group.id);
     assert.equal(saved.light.range, 4);
+    assert.deepEqual(saved.light.shadow, shadow);
+    assert.deepEqual((await run('environment.get')).shadows, shadows);
+    await run('environment.reset', { sections: ['shadows'] });
     const session = await fetch(base + '/session', {
       headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
     });

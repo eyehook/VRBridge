@@ -71,7 +71,7 @@ The maximum upload is 4,083,600 bytes. Binary requests use a separate limit from
 
 ## Explicit mesh instancing
 
-Use `instances.create` with a registered `meshId` and optional `name`, `position`, `rotation`, `scale`, `material`, `visible`, and `instances`. The collection starts at the world origin by default and uses the same material fields as `scene.create`. Each instance uses that mesh and material. Ordinary mesh objects can use the same uploaded mesh and texture IDs. Deleting scene objects leaves uploaded assets available for reuse.
+Use `instances.create` with a registered `meshId` and optional `name`, `position`, `rotation`, `scale`, `material`, `visible`, [`castShadow`, `receiveShadow`](scene.md#dynamic-shadows), and `instances`. The collection starts at the world origin by default and uses the same material fields as `scene.create`. Each instance uses that mesh and material. Ordinary mesh objects can use the same uploaded mesh and texture IDs. Deleting scene objects leaves uploaded assets available for reuse.
 
 Each instance accepts a local `position` in meters, a unit `rotation` quaternion in `[x,y,z,w]` order, and a positive `scale`. Omitted values default to the identity transform when creating or appending. Instance IDs are positive integers scoped to the collection. Assignment begins at 1 and proceeds in input order. The bridge preserves IDs across deletion of other instances, reconnects, and restarts. A full population replacement restarts IDs at 1. Use either explicit `instances` or a seeded `recipe` at creation. Generated rows are read-only.
 

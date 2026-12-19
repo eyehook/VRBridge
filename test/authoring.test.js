@@ -207,7 +207,7 @@ test('collection replacement, clone capacity and independent environment resets'
   const floor = { color: '#101010' };
   await run('environment.update', { floor, floorVisible: false });
   await run('scene.clear');
-  assert.deepEqual(await run('environment.get'), { floor, floorVisible: false, viewDistance: null, fog: null, terrain: null, sky: null });
+  assert.deepEqual(await run('environment.get'), { floor, floorVisible: false, shadows: { enabled: false, floorReceives: true, terrainReceives: true }, viewDistance: null, fog: null, terrain: null, sky: null });
   assert.equal((await run('environment.reset', { sections: ['floorVisible'] })).floor.color, floor.color);
   assert.equal((await run('environment.reset')).floor, null);
   await run('scene.applyBatch', { operations });
@@ -516,4 +516,34 @@ test('gallery routes the nearest enabled hit to its owner with live guards and q
   runtime.sync(saved.behaviors, true);
   assert.equal((await live('volume.inspect', { id: aliases.leftHeadHit })).enabled, true);
   assert.deepEqual([await health('left'), await health('right'), await score()], [5, 5, 0]);
+});
+
+test('shadow settings publish atomically and follow evaluated light and geometry transforms', async () => {
+  const { run, call, saves, changes } = fixture();
+  const shadows = { enabled: true, floorReceives: false, terrainReceives: true };
+  const shadow = { quality: 'medium', maxDistance: 20, updateHz: 30 };
+  const lamp = { kind: 'directional', direction: [0, -1, 0], color: '#ffffff', intensity: 1, shadow };
+  const operations = [
+    { operation: 'environment.update', params: { shadows } },
+    { operation: 'scene.create', as: 'lamp', params: { type: 'light', position: [2, 3, 4], light: lamp } },
+    { operation: 'scene.create', as: 'box', params: { type: 'box', castShadow: true, receiveShadow: true } },
+  ];
+  const bad = { operation: 'scene.update', params: { id: { $ref: 'lamp' }, light: { shadow: { ...shadow, updateHz: 0 } } } };
+  assert.equal((await run('scene.validateBatch', { operations: [...operations, bad] })).valid, false);
+  assert.equal(saves.length, 0);
+  const { aliases } = await run('scene.applyBatch', { operations });
+  assert.deepEqual(saves[0].shadows, shadows);
+  const scene = new Scene();
+  const viewer = createSceneRenderer(scene);
+  await viewer(changes[0][0]);
+  viewer.tick();
+  const light = scene.children.find(o => o.isDirectionalLight);
+  assert.deepEqual(light.target.position.toArray(), [2, 3, 4]);
+  assert.equal(light.shadow.camera.right, 20);
+  assert.ok(light.castShadow && scene.children.some(o => o.isMesh && o.castShadow && o.receiveShadow));
+  assert.equal((await call('scene.update', { id: aliases.lamp, castShadow: true })).success, false);
+  await run('scene.update', { id: aliases.lamp, light: { shadow: null } });
+  await viewer(changes.at(-1)[0]);
+  assert.equal(light.castShadow, false);
+  assert.equal((await run('environment.reset', { sections: ['shadows'] })).shadows.enabled, false);
 });

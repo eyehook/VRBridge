@@ -39,6 +39,8 @@ function profileText(profile) {
     'Estimated missed frames   ' + count(profile.estimatedMissedFrames),
     'Draw calls   ' + count(profile.drawCalls) + '       Triangles   ' + count(profile.triangles),
     'Managed mesh instances   ' + count(profile.instances),
+    'Shadow draws   ' + count(profile.shadowDrawCalls) + '   ·   ' + (profile.shadowUpdatesHz ?? 0).toFixed(1) + ' updates/s',
+    'Shadow CPU   ' + metrics(profile.shadowCpuMs),
   ].join('\n');
 }
 
@@ -84,7 +86,7 @@ export function createAdminSettings({ settings, commitSettings, profiler }) {
     {
       id: 'debug', label: 'Debug', show: visible => { if (visible) refreshProfile(); },
       controls: [
-        { id: 'profile', type: 'label', width: rightColumnWidth, height: 380, fontSize: 26 },
+        { id: 'profile', type: 'label', width: rightColumnWidth, height: 380, fontSize: 23 },
         {
           id: 'resetProfile', type: 'button', label: 'Reset', width: 180, height: 58, fontSize: 25,
           enabled: Boolean(profiler),

@@ -1,3 +1,4 @@
+import { installShadows } from './shadows.js';
 import { createView } from './view.js';
 import { behaviorLiveOperations } from './behavior-schema.js';
 import { defaultLocomotion, viewerStatus } from './api-schema.js';
@@ -41,6 +42,7 @@ const xrCamera = new THREE.PerspectiveCamera(55, 1, 0.05, 50);
 rig.add(xrCamera);
 const view = createView(scene, desktopCamera, xrCamera);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
+const shadowStats = installShadows(renderer);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
 renderer.xr.setFoveation(0);
@@ -388,10 +390,11 @@ renderer.setAnimationLoop((time, frame) => {
     : (frame ? suspension === 'trackingLost' || !trackingAvailable : renderer.xr.isPresenting || document.hidden)
       ? 'trackingLost' : null;
   renderScene.tick(undefined, controllerEvents, suspension, thumbsticks, rideInterruption);
+  renderer.shadowMap.enabled = renderScene.shadowsEnabled();
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
   if (!adminSettings.open) {
     profiler.record(time, performance.now() - started, frame?.session ?? null,
-      renderer.info.render, renderScene.instanceCount());
+      renderer.info.render, renderScene.instanceCount(), shadowStats);
   }
 });
 

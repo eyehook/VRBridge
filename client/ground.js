@@ -1,4 +1,4 @@
-import { GridHelper, Group, Mesh, MeshBasicMaterial, PlaneGeometry, RepeatWrapping } from 'three';
+import { GridHelper, Group, Mesh, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, RepeatWrapping } from 'three';
 
 export const floorExtent = 120;
 const defaultColor = '#f4f1e8';
@@ -6,6 +6,7 @@ const defaultColor = '#f4f1e8';
 export function createGround(scene, textures) {
   const ground = new Group();
   const material = new MeshBasicMaterial({ color: defaultColor });
+  const lit = new MeshLambertMaterial();
   const floor = new Mesh(new PlaneGeometry(floorExtent, floorExtent), material);
   floor.rotation.x = -Math.PI / 2;
   const makeGrid = size => new GridHelper(size, size, '#b5b8b8', '#b5b8b8');
@@ -31,6 +32,10 @@ export function createGround(scene, textures) {
 
   return {
     material,
+    setReceiveShadow(enabled) {
+      floor.receiveShadow = enabled;
+      floor.material = enabled ? lit : material;
+    },
     setViewDistance(distance) {
       // Leave room for off-axis rays at the far plane and meter-rounded recentering.
       const size = Math.max(floorExtent, 4 * Math.ceil(distance ?? 50));
@@ -103,6 +108,11 @@ export function createGround(scene, textures) {
         alignTexture();
       }
       material.color.set(appearance?.color ?? (appearance ? '#ffffff' : defaultColor));
+      lit.color.copy(material.color);
+      if (lit.map !== material.map) {
+        lit.map = material.map;
+        lit.needsUpdate = true;
+      }
       grid.visible = appearance === null;
     },
   };

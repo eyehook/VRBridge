@@ -14,6 +14,7 @@ test('frame profiling excludes settings time and restarts cleanly after reset', 
     status: 'collecting', source: 'xr', windowMs: 15_000, frameCount: 3, intervalCount: 2,
     refreshRateHz: 100, frameIntervalMs: { median: 15, p95: 20, worst: 20 },
     cpuFrameMs: { median: 4, p95: 6, worst: 6 }, estimatedMissedFrames: 1,
+    shadowDrawCalls: 0, shadowUpdatesHz: 0, shadowCpuMs: null,
     drawCalls: 4, triangles: 80, instances: 12,
   };
   assert.deepEqual(profiler.snapshot(), sample);

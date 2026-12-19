@@ -158,6 +158,7 @@ async function createTiles(field, material, spawn, signal) {
 export function createTerrain(scene, onChange, load = fetchHeightfield) {
   const material = new MeshLambertMaterial();
   let active, selection;
+  let receiveShadow = false;
   let revision = 0;
 
   return {
@@ -167,6 +168,10 @@ export function createTerrain(scene, onChange, load = fetchHeightfield) {
     slopeDegrees(x, z) { return active?.field.slopeDegrees(x, z) ?? null; },
     height(x, z, maxGrade) { return active?.field.height(x, z, maxGrade) ?? null; },
     intersect(origin, direction, target) { return active.field.intersect(origin, direction, target); },
+    setReceiveShadow(enabled) {
+      receiveShadow = enabled;
+      if (active) for (const mesh of active.tiles.group.children) mesh.receiveShadow = enabled;
+    },
     setMaterial(source) {
       material.color.copy(source.color);
       if (material.map !== source.map) {
@@ -194,7 +199,10 @@ export function createTerrain(scene, onChange, load = fetchHeightfield) {
       active?.tiles.dispose();
       active = next ? { field, tiles } : undefined;
       selection = next;
-      if (active) scene.add(tiles.group);
+      if (active) {
+        for (const mesh of tiles.group.children) mesh.receiveShadow = receiveShadow;
+        scene.add(tiles.group);
+      }
       onChange();
     },
   };

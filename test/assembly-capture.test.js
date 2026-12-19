@@ -116,7 +116,7 @@ test('copies share uploaded assets and clip data, protect dependencies and rejec
   const parent = await run('group.create', { label: 'Outer', position: [1, 0, 0] });
   const root = await run('group.create', { label: 'Rig', parent: { kind: 'group', id: parent.id },
     position: [2, 0, 0], pivot: [0, 1, 0] });
-  const mesh = await run('scene.create', { type: 'mesh', meshId, material: { textureId }, parent: { kind: 'group', id: root.id } });
+  const mesh = await run('scene.create', { type: 'mesh', meshId, castShadow: true, receiveShadow: true, material: { textureId }, parent: { kind: 'group', id: root.id } });
   const clip = await run('clip.create', { name: 'Slide', clip: { times: [0, 1],
     channels: [{ targetId: 'part', property: 'position', values: [[0, 0, 0], [1, 0, 0]] }] } });
   await run('clip.bind', { id: clip.id, group: root.id, bindings: [{ key: 'part', targetId: mesh.id }] });
@@ -127,7 +127,9 @@ test('copies share uploaded assets and clip data, protect dependencies and rejec
   const copy = await run('assembly.instantiate', { id, label: 'Second rig' });
   assert.deepEqual((await run('scene.get', { id: copy.id })).position, [3, 0, 0]);
   assert.deepEqual((await run('scene.get', { id: copy.id })).pivot, [0, 1, 0]);
-  assert.equal((await run('scene.get', { id: copy.nodes.node2 })).meshId, meshId);
+  const copied = await run('scene.get', { id: copy.nodes.node2 });
+  assert.equal(copied.meshId, meshId);
+  assert.ok(copied.castShadow && copied.receiveShadow);
   assert.equal((await run('animation.get', { id: copy.ids.animation1 })).assetId, clip.id);
   for (const key of [trigger.id, copy.ids.trigger1]) await run('trigger.delete', { id: key });
   assert.equal((await call('sound.delete', { soundId })).error.code, 'SOUND_IN_USE');

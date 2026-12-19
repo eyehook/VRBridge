@@ -4,7 +4,15 @@
 
 ## Flat floor appearance
 
-Read `environment.get` for the saved `floor`, `floorVisible`, `terrain`, `sky`, `viewDistance` and `fog`. `environment.update` replaces only supplied sections, together in one save. `environment.reset` restores the grid, visible floor, no terrain, default sky, automatic clipping and no fog. Select specific sections with `{"sections":["sky","terrain"]}`. All six survive `scene.clear`.
+Read `environment.get` for the saved `floor`, `floorVisible`, `terrain`, `sky`, `viewDistance`, `fog` and `shadows`. `environment.update` replaces only supplied sections, together in one save. `environment.reset` restores the grid, visible floor, no terrain, default sky, automatic clipping and no fog. Select specific sections with `{"sections":["sky","terrain"]}`. All seven survive `scene.clear`.
+
+### Shadows
+
+```json
+{"operation":"environment.update","params":{"shadows":{"enabled":true,"floorReceives":true,"terrainReceives":true}}}
+```
+
+Supply all three booleans together. `environment.reset` with `{"sections":["shadows"]}` restores `enabled:false`, `floorReceives:true`, `terrainReceives:true`. Disabling shadows preserves individual [light and geometry settings](scene.md#dynamic-shadows). When enabled, a receiving flat floor uses scene lighting with its saved color or texture, so it can darken without illumination. Otherwise the flat floor remains unlit. Terrain stays lit and can receive shadows independently. Neither surface casts. The grid is unchanged.
 
 Set the camera far plane and radial fog together in meters.
 
