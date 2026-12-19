@@ -38,7 +38,7 @@ export function queryScene(state, params, revision, reference, matrixFor) {
   const rows = [...objects.values()].filter(o => (!scope || scope.has(o.id)) && (!targets || targets.has(o.id)) &&
     Object.entries(matches).every(([k, v]) => (k === 'name' ? o.name ?? o.label : o[k]) === v) &&
     (!material || o.material && Object.entries(material).every(([k, v]) =>
-      (o.material[k] ?? null) === (k === 'color' ? v.toLowerCase() : v))));
+      (o.material[k] ?? null) === (k === 'color' || k === 'emissive' ? v.toLowerCase() : v))));
   const items = rows.slice(start, start + limit).map(o => {
     let result = o;
     if (space === 'world') {

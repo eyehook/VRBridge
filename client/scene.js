@@ -135,7 +135,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         applyTransform(mesh, data, noTracks, animationTime);
       } else {
         apply(mesh, data);
-        setTexture(mesh, map ?? null);
+        setTexture(mesh, map ?? null, data.material.emissiveUsesTexture);
         surfaces?.set(data, mesh);
       }
       attach(data.id);
@@ -670,6 +670,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     const surface = mesh.material;
     surface.roughness = data.material.roughness;
     surface.metalness = data.material.metalness;
+    surface.emissive.set(data.material.emissive ?? '#000000');
+    surface.emissiveIntensity = data.material.emissiveIntensity ?? 1;
     surface.opacity = data.material.opacity;
     const transparent = surface.opacity < 1;
     const doubleSided = data.material.doubleSided ?? twoSidedPrimitives.has(data.type);
@@ -684,9 +686,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     }
   }
 
-  function setTexture(mesh, texture) {
-    if (mesh.material.map === texture) return;
+  function setTexture(mesh, texture, emissiveUsesTexture) {
+    const emissiveMap = emissiveUsesTexture ? texture : null;
+    if (mesh.material.map === texture && mesh.material.emissiveMap === emissiveMap) return;
     mesh.material.map = texture;
+    mesh.material.emissiveMap = emissiveMap;
     mesh.material.needsUpdate = true;
   }
 
@@ -801,8 +805,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           entry.geometryAsset.release();
           entry.geometryAsset = geometryAsset;
         }
+        setTexture(entry.mesh, replaceTexture ? map ?? null : entry.mesh.material.map, data.material.emissiveUsesTexture);
         if (replaceTexture) {
-          setTexture(entry.mesh, map ?? null);
           entry.texture?.release();
           entry.texture = textureError ? undefined : texture;
         }
@@ -814,7 +818,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         const mesh = instanced ? allocateInstances(uploadedGeometry, material, Math.max(1, data.instanceCount))
           : new THREE.Mesh(uploadedGeometry ?? primitive[data.type](data.geometry), material);
         apply(mesh, data);
-        setTexture(mesh, map ?? null);
+        setTexture(mesh, map ?? null, data.material.emissiveUsesTexture);
 
         managed.set(data.id, {
           data, mesh, texture: textureError ? undefined : texture, geometryAsset,

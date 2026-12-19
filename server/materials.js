@@ -5,6 +5,7 @@ export const defaults = { color: '#ffffff', roughness: 0.5, metalness: 0, opacit
 export function resolveMaterial(base, patch) {
   const result = { ...base, ...patch };
   result.color = result.color.toLowerCase();
+  if (result.emissive !== undefined) result.emissive = result.emissive.toLowerCase();
   if (result.textureId === null) delete result.textureId;
   return result;
 }

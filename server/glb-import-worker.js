@@ -140,12 +140,16 @@ async function convert(bytes) {
   function geometry(node) {
     const { material } = node;
     check(!Array.isArray(material), 'Unexpected multi-material GLB primitive.');
+    const textureId = material.map?.userData.nativeId;
+    const emissiveUsesTexture = Boolean(textureId && material.emissiveMap?.userData.nativeId === textureId &&
+      material.map.channel === material.emissiveMap.channel);
     if (material.normalMap || material.roughnessMap || material.metalnessMap || material.aoMap ||
-        material.emissiveMap || material.emissive?.getHex()) {
+        (material.emissiveMap && !emissiveUsesTexture)) {
       warnings.add('Only base-color textures are represented in VRBridge materials.');
     }
+    check(material.emissiveIntensity === undefined || (Number.isFinite(material.emissiveIntensity) &&
+      material.emissiveIntensity >= 0 && material.emissiveIntensity <= 1000), 'Emissive intensity must be between 0 and 1000.');
     if (node.geometry.attributes.color?.itemSize > 3) warnings.add('Vertex color alpha was omitted.');
-    const textureId = material.map?.userData.nativeId;
     check(!material.map || textureId, 'Unsupported base-color texture.');
     check(!textureId || (node.geometry.hasAttribute('uv') && material.map.channel === 0),
       'Base-color textures require TEXCOORD_0.');
@@ -158,6 +162,9 @@ async function convert(bytes) {
       material: {
         color: '#' + material.color.getHexString(), opacity: material.transparent ? material.opacity : 1,
         roughness: material.roughness ?? 1, metalness: material.metalness ?? 0,
+        ...(material.emissive?.getHex() ? { emissive: '#' + material.emissive.getHexString() } : {}),
+        ...(material.emissiveIntensity !== undefined && material.emissiveIntensity !== 1 ? { emissiveIntensity: material.emissiveIntensity } : {}),
+        ...(emissiveUsesTexture ? { emissiveUsesTexture } : {}),
         doubleSided: material.side === DoubleSide, ...(textureId ? { textureId } : {}),
       },
     };

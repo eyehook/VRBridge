@@ -127,9 +127,10 @@ async function build({ objects, selected, collections, terrain, floor, animation
       return null;
     }
 
-    const { color, opacity, roughness, metalness, doubleSided, textureId } = entity.material;
+    const { color, opacity, roughness, metalness, emissive = '#000000', emissiveIntensity = 1,
+      doubleSided, textureId, emissiveUsesTexture } = entity.material;
     const material = new MeshStandardMaterial({
-      color, opacity, roughness, metalness, transparent: opacity < 1,
+      color, opacity, roughness, metalness, emissive, emissiveIntensity, transparent: opacity < 1,
       side: (doubleSided ?? twoSided.has(entity.type)) ? DoubleSide : FrontSide,
       vertexColors: geometry.hasAttribute('color'),
     });
@@ -140,6 +141,7 @@ async function build({ objects, selected, collections, terrain, floor, animation
       try {
         if (!textures.has(textureId)) textures.set(textureId, uploadedTexture(textureId));
         material.map = await textures.get(textureId);
+        if (emissiveUsesTexture) material.emissiveMap = material.map;
       } catch (error) {
         warn(entity, `Texture ${textureId} omitted (${error.code ?? error.message}).`);
       }

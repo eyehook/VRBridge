@@ -114,7 +114,9 @@ export const skySchema = { oneOf: [
 ] };
 const unit = { type: 'number', minimum: 0, maximum: 1 };
 const material = { color: rgb, roughness: unit, metalness: unit, opacity: unit };
-const materialProperties = { ...material, doubleSided: boolean, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
+const materialProperties = { ...material, emissive: rgb, emissiveIntensity: { type: 'number', minimum: 0, maximum: 1000 },
+  emissiveUsesTexture: boolean,
+  doubleSided: boolean, textureId: { oneOf: [textureIdSchema, { type: 'null' }] } };
 export const geometryDefaults = {
   box: { width: 0.3, height: 0.3, depth: 0.3 },
   sphere: { radius: 0.15 },

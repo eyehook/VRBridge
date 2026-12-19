@@ -38,7 +38,7 @@ Files go to the server checkout’s `exports/` directory, which is created autom
 
 The result includes `filename`, the absolute server `path`, `meshCount`, `groupCount`, `sizeBytes`, and an array of `warnings`. When the selection contains no exportable mesh geometry, `NO_EXPORTABLE_GEOMETRY` includes available omission details.
 
-The GLB includes individually editable primitives, uploaded meshes, and available instance or scatter placements. Each exported collection has a group node and each placement counts as a mesh object. The export preserves names, nested groups, meter units, transforms, normals, UV mapping, vertex colors, base color, roughness, metalness, opacity, and double-sided materials. Supported uploaded PNG and JPEG base-color textures are embedded when UVs are available. A missing texture leaves the base material and adds a warning.
+The GLB includes individually editable primitives, uploaded meshes, and available instance or scatter placements. Each exported collection has a group node and each placement counts as a mesh object. The export preserves names, nested groups, meter units, transforms, normals, UV mapping, vertex colors, base color, roughness, metalness, opacity, emissive color and intensity, and double-sided materials. Supported uploaded PNG and JPEG base-color textures are embedded when UVs are available and reused for emission when requested. A missing texture leaves the base material and adds a warning.
 
 Set `animations` to select the export mode.
 
@@ -120,6 +120,16 @@ The bridge sends one transaction with any binary placements. The viewer preloads
 ### Assembly authoring
 
 See the [floor example](../examples/floors.json) for a complete request. These operations use the saved definition and work offline unless a tracked transform is required. The manifest stores shared materials and their per-object overrides.
+
+#### Emissive surfaces
+
+Set `material.emissive` to a `#RRGGBB` color and `material.emissiveIntensity` to a multiplier from 0 to 1000. Defaults are black and 1. The surface contributes this color to its own appearance independently of scene lighting. Set `emissiveUsesTexture:true` to multiply that contribution by the existing color texture, when available. This keeps grain, engraving and other texture detail visible in darkness. Emission does not illuminate neighboring geometry; use a managed point light for that.
+
+```json
+{"operation":"scene.update","params":{"id":"object-1","material":{"emissive":"#ffbf65","emissiveIntensity":1.5,"emissiveUsesTexture":true}}}
+```
+
+These optional properties apply to inline and shared materials, mesh instances, and saved assemblies. GLB export preserves emission, including the reused color texture and intensity. GLB import supports emission color and intensity and a shared base-color/emissive texture.
 
 #### Shared materials
 

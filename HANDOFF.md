@@ -1,18 +1,22 @@
 # VRBridge handoff
 
-December 19, 2026 · `main` · `0.3.49`
+December 19, 2026 · `main` · `0.3.50`
 
 ## Changes
 
-Added [releasable physics bodies](api/physics.md#releasable-bodies) and atomic `physics.release` / `physics.restore` actions. Attached bodies follow evaluated animation with disabled collision participation. Release preserves the current world pose and enables simulation. Restore reuses the existing body and returns the part to its hierarchy. Added mode diagnostics and typed relationships for release targets.
+Added [emissive materials](api/scene.md#emissive-surfaces), including optional reuse of the base-color texture for emission. The material API, shared bindings, scene renderer, and GLB import/export support emissive color and intensity. Existing materials default to no emission.
 
-The Git-ignored local Outbreak district now has 150 fitted body colliders across its ten zombies and a fixed ground collider. Every defeat releases all 15 parts after walking stops. The existing three-second respawn timer teleports the zombie, restores its parts and health, re-enables hitboxes and resumes navigation. Scene data remains local.
+The local Outbreak district was archived and replaced with an Earth-centered clockwork orrery in a medieval chamber. The Sun uses textured emission and a moving point light. The eight orbit arms are stacked longest at the bottom, 18 moons have animated satellite drives, and a raised perimeter gallery provides a planet-height view and spawn. Corrected coincident balcony trim surfaces live. Converted 396 decorative parts into 37 instanced collections, preserving the 27 animations and walkable/collidable surfaces. Scene definitions and assets remain Git-ignored and local.
 
 ## Verification
 
-All 214 tests passed with `node --test`, including the releasable-body regression covering current pose, casts, gravity, repeated restore, reconnect, fresh startup, and dependency cleanup. Validated and applied one 172-operation scene batch, then read back all 151 physics definitions and all ten pairs of saved triggers. The [headless district workload](benchmarks/physics.md#releasable-body-workload) ran three offline defeat/respawn cycles for all ten zombies, including navigation and real saved timers. Physics step time was 0.543 ms median and 0.895 ms p95 across 360 frames on Apple M2.
+All 215 tests passed with `node --test`, including emissive material persistence, shared overrides, live renderer changes, and GLB round-tripping. The [desktop shader check](benchmarks/view.md#emissive-materials--0350) confirmed textured emission in complete darkness and measured a 0.4 ms median render-and-pixel-read time with emission on and off on Apple M2.
+
+The live Quest orrery instancing batches both validated and applied successfully. All viewer assets loaded, and the saved scene contains 354 managed objects and 396 instances. In 15-second samples before and after conversion, the frame count increased from 1,039 to 1,273 against a 90 Hz target, CPU median frame time fell from 8.5 to 6.0 ms, and the last-frame draw count fell from 1,102 to 210. Viewpoints were uncontrolled, so these are observed session samples. The user confirmed that the balcony flicker was resolved and performance improved.
 
 ## Remaining work
+
+Repeat the orrery performance comparison from a fixed viewpoint and measure Quest GPU frame time and first-use emissive shader compilation. Managed lights currently do not cast shadows.
 
 Verify detached-part motion, contacts, respawn and renewed pursuit in Quest 3. Measure frame times, missed frames, input latency and native memory during simultaneous collapses, teleports and replanning.
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { cp, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir, cpus } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Matrix4, Scene } from 'three';
+import { Matrix4, Scene, Texture } from 'three';
 import { createSceneRenderer } from '../client/scene.js';
 import { createSceneState } from '../server/scene.js';
 import { createBehaviorRuntime } from '../client/behavior.js';
@@ -109,6 +109,46 @@ test('shared material library persists overrides, checks textures and detaches w
   const second = await run('scene.get', { id: aliases.second });
   assert.equal(second.materialId, undefined);
   assert.deepEqual(second.material, rows[1].material);
+});
+
+test('emissive materials preserve textured emission through edits and shared bindings', async () => {
+  const { run, call, changes, saves } = fixture({ textureMetadata: async () => ({}) });
+  const textureId = 'a'.repeat(64);
+  const texture = new Texture();
+  const viewer = new Scene();
+  const render = createSceneRenderer(viewer, new Map(), { textures: {
+    acquire() { return { ready: Promise.resolve(texture), release() {} }; },
+  } });
+  const finish = await run('material.create', { material: { textureId, emissive: '#FFBF65', emissiveIntensity: 1.5,
+    emissiveUsesTexture: true } });
+  const sun = await run('scene.create', { type: 'sphere', name: 'Sun', materialId: finish.id });
+  const legacy = await run('scene.create', { type: 'sphere', name: 'Legacy' });
+  for (const [message] of changes.splice(0)) await render(message);
+  const material = viewer.getObjectByName('Sun').material;
+  assert.equal(material.emissive.getHexString(), 'ffbf65');
+  assert.equal(material.emissiveIntensity, 1.5);
+  assert.equal(material.emissiveMap, texture);
+  assert.equal(viewer.getObjectByName('Legacy').material.emissive.getHex(), 0);
+  assert.equal((await call('scene.update', { id: sun.id, material: { emissiveIntensity: -1 } })).success, false);
+  assert.equal((await run('scene.list', { filter: { material: { emissive: '#FFBF65' } } })).items.length, 1);
+  const reopened = fixture({ initial: saves.at(-1) });
+  assert.deepEqual((await reopened.run('scene.get', { id: sun.id })).material, sun.material);
+  await run('scene.update', { id: sun.id, material: { emissiveUsesTexture: false } });
+  await render(changes.shift()[0]);
+  assert.equal(material.map, texture);
+  assert.equal(material.emissiveMap, null);
+  await run('material.update', { id: finish.id, material: { emissive: '#00FF00', emissiveIntensity: 0 } });
+  await render(changes.shift()[0]);
+  assert.equal(material.emissive.getHexString(), '00ff00');
+  assert.equal(material.emissiveIntensity, 0);
+  const plain = await run('material.create', { material: {} });
+  await run('scene.update', { id: sun.id, materialId: plain.id });
+  for (const [message] of changes) await render(message);
+  assert.equal(material.emissive.getHex(), 0);
+  assert.equal(material.emissiveIntensity, 1);
+  assert.equal(material.map, null);
+  assert.equal(material.emissiveMap, null);
+  assert.equal((await run('scene.get', { id: legacy.id })).material.emissive, undefined);
 });
 
 test('reparent, page, clone and preview cascading changes to an animated floor', async () => {

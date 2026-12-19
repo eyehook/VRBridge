@@ -2145,7 +2145,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         phases: [{ mode: 'distance', from: 0, to: 2 }] }],
     });
     const finish = await run('material.create', {
-      material: { color: '#224466', textureId: texture.id, roughness: 0.4, metalness: 0.6, opacity: 0.8 },
+      material: { color: '#224466', textureId: texture.id, roughness: 0.4, metalness: 0.6, opacity: 0.8,
+        emissive: '#ffbf65', emissiveIntensity: 1.5, emissiveUsesTexture: true },
     });
     const panel = await run('scene.create', {
       type: 'plane', name: 'Export panel', position: [-3, 2, 5], materialId: finish.id,
@@ -2230,6 +2231,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal(pbr.metallicFactor, 0.6);
     assert.equal(pbr.baseColorFactor[3], 0.8);
     assert.ok(new Color().fromArray(pbr.baseColorFactor).equals(new Color('#224466')));
+    assert.ok(new Color().fromArray(material.emissiveFactor).equals(new Color('#ffbf65')));
+    assert.equal(material.extensions.KHR_materials_emissive_strength.emissiveStrength, 1.5);
+    assert.equal(material.emissiveTexture.index, pbr.baseColorTexture.index);
     const image = independent.json.images[independent.json.textures[pbr.baseColorTexture.index].source];
     assert.equal(image.mimeType, 'image/png');
     const view = independent.json.bufferViews[image.bufferView];
@@ -2277,6 +2281,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     const props = await Promise.all(Object.values(textured.nodes).map(id => run('scene.get', { id })));
     const texturedMesh = props.find(object => object.material?.textureId);
     assert.equal(texturedMesh.material.color, '#224466');
+    assert.equal(texturedMesh.material.emissive, '#ffbf65');
+    assert.equal(texturedMesh.material.emissiveIntensity, 1.5);
+    assert.equal(texturedMesh.material.emissiveUsesTexture, true);
     assert.ok(texturedMesh.meshId);
     assert.deepEqual(await readFile(join(checkout, 'scene-data', 'textures', texturedMesh.material.textureId, 'image')), woodPng);
     await rm(join(exportDir, 'in-place.glb'));

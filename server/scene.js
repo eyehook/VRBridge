@@ -107,9 +107,7 @@ function prepare(changes, previous) {
     data.rotation = rotation.map(component => component / length);
   }
   if (material) {
-    data.material = { ...data.material, ...material };
-    data.material.color = data.material.color.toLowerCase();
-    if (data.material.textureId === null) delete data.material.textureId;
+    data.material = resolveMaterial(data.material, material);
   }
   if (Array.isArray(position)) data.position = position;
   return data;
