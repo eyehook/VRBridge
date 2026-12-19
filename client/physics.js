@@ -210,6 +210,20 @@ export function createPhysics(managed, restore, resolve) {
     display(s, 1);
   }
 
+  function teleport(id, position) {
+    const s = owners.get(id);
+    if (!s?.body.isDynamic()) throw new OperationError('OBJECT_NOT_FOUND', 'Dynamic body unavailable.');
+    // Rapier places the geometry origin. The entity contract places its pivot.
+    const pivot = managed.get(id).data.pivot ?? zero;
+    const offset = vector(pivot).multiply(s.mesh.getWorldScale(new Vector3())).applyQuaternion(s.body.rotation());
+    const origin = vector(position).sub(offset);
+    s.body.resetForces(true);
+    s.force = false;
+    s.body.setLinvel(vector(zero), true);
+    s.body.setAngvel(vector(zero), true);
+    execute({ type: 'physics.teleport', target: s.id, position: origin.toArray() });
+  }
+
   function inspect(id) {
     const { body } = get(id);
     const { x,y,z,w } = body.rotation();
@@ -281,5 +295,5 @@ export function createPhysics(managed, restore, resolve) {
     }
   }
 
-  return { sync, execute, advance, inspect, stats, cast, sight, owns: id => owners.get(id)?.d.body === 'dynamic' };
+  return { sync, execute, teleport, advance, inspect, stats, cast, sight, owns: id => owners.get(id)?.d.body === 'dynamic' };
 }

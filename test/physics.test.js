@@ -258,3 +258,44 @@ test('rotated collider and sweep return world normal and center at contact', asy
   assert.ok(Math.abs(hit.position[0] - 1.5) < 0.001 && hit.normal[0] < -0.99, JSON.stringify(hit));
   await assert.rejects(run('physics.shapeCast', { ...params, rotation: [0, 0, 0, 0] }), /unit quaternion/);
 });
+
+test('entity teleport resolves the saved provider and places a dynamic pivot at rest', async () => {
+  const { run, tick, make, saved } = await fixture();
+  const target = await make(0);
+  const capability = async id => (await run('entity.capabilities', { id })).capabilities.teleportable;
+  const teleport = { type: 'entity.teleport', target, position: [4,2,1] };
+  assert.deepEqual(await capability(target), { supported: true, provider: 'entity' });
+  await run('scene.update', { id: target, pivot: [0.5,0,0] });
+  const { id: parent } = await run('group.create', { label: 'Parent', children: [target] });
+  const { id } = await run('physics.create', { target, body: 'dynamic', velocity: [2,0,0],
+    angularVelocity: [0,1,0], gravityScale: 0, colliders: [{ shape: 'sphere', radius: 0.1 }] });
+  assert.equal((await capability(target)).provider, 'physics');
+  assert.equal((await capability('Parent')).supported, false);
+  await assert.rejects(run('action.execute', { actions: [{ ...teleport, target: parent }] }), /descendant/);
+  const before = saved();
+  const result = await run('action.execute', { actions: [teleport] });
+  assert.equal(result.completed, 1, JSON.stringify(result));
+  tick(0);
+  tick(1/30);
+  const body = await run('physics.inspect', { id });
+  assert.deepEqual(body.velocity, [0,0,0]);
+  assert.deepEqual(body.angularVelocity, [0,0,0]);
+  assert.deepEqual((await run('scene.inspectTransform', { id: target })).world.position, teleport.position);
+  assert.equal(saved(), before);
+});
+
+test('teleport actions use world points in order and block incompatible saved edits', async () => {
+  const { run, make } = await fixture();
+  const target = await make(0), other = await make(1);
+  const { id } = await run('group.create', { label: 'Mover', children: [target] });
+  await run('scene.update', { id, scale: 2, position: [1,0,0] });
+  const actions = [
+    { type: 'entity.teleport', target, position: [3,4,5] },
+    { type: 'entity.teleport', target: other, position: { ref: 'entity', id: target } },
+  ];
+  assert.equal((await run('action.execute', { actions })).completed, 2);
+  assert.deepEqual((await run('scene.inspectTransform', { id: other })).world.position, [3,4,5]);
+  await run('trigger.create', { source: { type: 'manual' }, actions });
+  await assert.rejects(run('physics.create', { target, body: 'fixed', colliders: [{ shape: 'sphere', radius: 1 }] }), /fixed body/);
+  assert.equal((await run('entity.capabilities', { id: target })).capabilities.teleportable.provider, 'entity');
+});

@@ -482,6 +482,20 @@ export function createNavigation(scene, managed, resolve, physics) {
     failures: () => metrics.errors.length,
     targets: () => owners.keys(),
     owns: id => owners.has(id),
+    teleport(id, position) {
+      const a = owners.get(id);
+      check(a?.s && !a.s.failed && !a.s.dirty, 'Navigation surface unavailable or updating.');
+      const foot = [...position];
+      foot[1] -= a.d.offset ?? 0;
+      check(a.s.query({ ...a.d, position: foot }).found, 'Teleport outside navigation surface snap range.');
+      a.foot = foot;
+      if (a.pending || ['moving', 'traversing', 'holding'].includes(a.status)) {
+        request(a, a.destination, a.pursue, a.wander);
+      } else {
+        finish(a, 'idle');
+        a.goal = a.points = null;
+      }
+    },
     drain() {
       // Planning rotates for fairness. Trigger order follows authored agents.
       if (events.length > 1) {

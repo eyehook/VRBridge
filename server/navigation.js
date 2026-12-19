@@ -159,7 +159,7 @@ export function registerNavigation(registry, mutate, current, commit, directory)
     const driven = [...tracks.values()].filter(t => t.property !== 'color').map(t => t.targetId);
     for (const { definition } of behaviors.trigger.values())
       for (const a of leaves(definition.actions)) {
-        if (['entity.setPosition', 'entity.setSegment'].includes(a.type)) driven.push(a.target);
+        if (['entity.teleport', 'entity.setPosition', 'entity.setSegment'].includes(a.type)) driven.push(a.target);
       }
     for (const kind of ['physics', 'motion', 'pressable', 'navigation'])
       for (const { definition: d } of behaviors[kind].values()) if (d.body !== 'fixed') driven.push(d.target);

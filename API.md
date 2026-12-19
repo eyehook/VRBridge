@@ -611,6 +611,7 @@ Use the returned volume ID in a spatial trigger.
 | [`sound.play`, `sound.stop`](#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
 | [`particles.burst`](#particle-bursts) | World-space emitter ID, integer `count`, a [position expression](#shared-position-expressions) and optional contact-normal direction for cast or collision triggers. |
 | `particles.setEnabled` | Emitter object ID and boolean `value`. Existing particles can finish their lifetime. |
+| [`entity.teleport`](#teleporting-entities) | Move an entity pivot to a world point through its position owner. |
 | [`entity.setPosition`, `entity.resetPosition`](#shared-position-expressions) | Managed entity or group ID. Set takes a world `position`. |
 | `entity.setSegment` | Root box ID, `fromController` (leftController or rightController), and a world `position` for the end. |
 | `entity.setVisible` | Managed object ID and boolean `value`. |
@@ -628,13 +629,43 @@ An authored visibility or emission edit takes precedence over a temporary action
 
 Both `volume` and `trigger` support `create`, `get`, `list`, `replace`, and `delete`. Create takes the definition directly and returns `{id, definition}`. Replace takes `{id, definition}` and replaces the definition. Get and delete take `{id}`. See `api.describe` for all fields and validation limits.
 
+### Teleporting entities
+
+Call `entity.capabilities` with a managed ID or group label. This reads the saved definition without a viewer. The returned `id` is the entity ID to use in actions.
+
+```json
+{"operation":"entity.capabilities","params":{"id":"Runner"}}
+```
+
+Example result
+
+```json
+{"id":"object-12","source":"savedScene","capabilities":{"teleportable":{"supported":true,"provider":"navigation"}}}
+```
+
+Use `entity.teleport` in a saved trigger or `action.execute`. Supply the entity ID, even when a navigation agent or dynamic body controls it. The viewer evaluates the [position expression](#shared-position-expressions) once and moves the world pivot immediately, preserving rotation, parent and scale. Placement is temporary and does not test a swept path or guarantee free space.
+
+```json
+{"operation":"action.execute","params":{"actions":[{"type":"entity.teleport","target":"object-12","position":[3,0,-4]}]}}
+```
+
+| Provider | Effect |
+| --- | --- |
+| `entity` | Uses the same parent-local override as `entity.setPosition`. Clear with `entity.resetPosition`. Kinematic colliders follow on the next physics step. |
+| `navigation` | Subtracts the agent offset to find its foot point. Requires a ready surface within snap range. Places the requested pivot and preserves yaw. Active movement, traversal and pursuit request a fresh route toward the current goal. Planning can project the foot onto the surface. Stopped or finished agents remain idle. Use `navigation.reset` to restore the saved start and destination. |
+| `physics` | Wakes a dynamic body, clears pending force and both velocities, and updates the colliders. Use `physics.teleport` with a body ID to retain velocity. |
+
+A position animation, motion, pressable, fixed body or fixed or dynamic descendant can prevent teleportation. Discovery then returns `{"supported":false,"reason":"..."}` under `capabilities.teleportable`. Incompatible actions fail validation with `POSITION_OWNED`. Editing the scene can change the provider.
+
+Discovery cannot guarantee live tracking, surface readiness or reachability. Check `result.error` for action failures and `trigger.inspect` for saved triggers. Use `scene.inspectTransform` for the live pivot and `navigation.inspect` for later planning results. See the [interface architecture](INTERFACES.md).
+
 ### Shared position expressions
 
-Use a world point in `entity.setPosition.position`, `player.teleport.position`, `player.detach.position` or `particles.burst.position`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
+Use a world point in `entity.teleport.position`, `entity.setPosition.position`, `player.teleport.position`, `player.detach.position` or `particles.burst.position`. The viewer evaluates the point once when each action runs. Earlier actions in the list can change what a later expression sees. All results are XYZ meters with Y up, bounded to ±1,000,000 per component.
 
 | Input | Meaning |
 | --- | --- |
-| `[2,0,-3]` | Literal world point. Teleport also accepts random numeric components. |
+| `[2,0,-3]` | Literal world point. Only `player.teleport` accepts random numeric components here. |
 | `{"ref":"entity","id":"<ID>"}` | Current evaluated world pivot of a managed entity or group. Optional `offset` follows its orientation in meters, independent of scale. |
 | `{"ref":"leftController","offset":[0,0,-1]}` | Local offset in meters from a current controller grip, headset or player frame. Other references are `rightController`, `headset` and `player`. |
 | `{"ref":"markedPosition"}` | Last confirmed spatial mark with optional world-axis offset. Fails with `MARK_UNAVAILABLE` before confirmation. |

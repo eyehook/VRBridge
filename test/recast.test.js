@@ -419,3 +419,59 @@ test('volume, live collider and profile clearance describe the same wall', async
   });
   assert.ok(nav.blocked && nav.distance < live.hit.distance);
 });
+
+test('teleport preserves pursuit offline, rejects invalid locations and respects stop', async t => {
+  const { run, tick, load } = await fixture(t);
+  const { id: mapId } = await run('navigation.bake', { settings });
+  const { id: target } = await run('group.create', { label: 'Runner', position: [-6,1,0] });
+  const { id: marker } = await run('group.create', { label: 'Goal', position: [6,0,0] });
+  const { id } = await run('navigation.create', { mapId, target, profile: 'walker', offset: 1,
+    destination: { ref: 'entity', id: marker }, pursue: true, autoStart: true, speed: 2 });
+  const teleport = { type: 'entity.teleport', target, position: [-3,1,2] };
+  await run('trigger.create', { source: { type: 'controller', hand: 'right', button: 'primary', event: 'press' },
+    actions: [teleport] });
+  await load();
+  globalThis.fetch = () => { throw Error('offline'); };
+  assert.equal((await run('entity.capabilities', { id: target })).capabilities.teleportable.provider, 'navigation');
+  const inspect = () => run('navigation.inspect', { id });
+  tick(30);
+  tick(1, [{ hand: 'right', button: 4, event: 'press' }]);
+  const after = await inspect();
+  assert.deepEqual(after.foot, [-3,0,2]);
+  assert.equal(after.status, 'planning');
+  assert.deepEqual((await run('scene.inspectTransform', { id: target })).world.position, teleport.position);
+  const act = (...actions) => run('action.execute', { actions });
+  assert.ok((await act({ ...teleport, position: [100,1,0] })).error);
+  assert.deepEqual(await inspect(), after);
+  tick(60);
+  assert.ok((await inspect()).foot[0] > -3);
+  assert.equal((await act({ type: 'navigation.stop', target: id }, teleport)).completed, 2);
+  tick(60);
+  assert.equal((await inspect()).status, 'idle');
+  assert.deepEqual((await inspect()).foot, [-3,0,2]);
+});
+
+test('mixed teleport batch across ten agents, a body and a plain group', async t => {
+  const { run, tick } = await fixture(t);
+  const { id: mapId } = await run('navigation.bake', { settings });
+  const actions = [];
+  for (let i = 0; i < 12; i++) {
+    const { id: target } = await run('group.create', { label: 'Target ' + i, position: [-6,0,i-6] });
+    if (i < 10) await run('navigation.create', { target, mapId, profile: 'walker',
+      destination: [6,0,i-6], autoStart: true, speed: 2 });
+    if (i === 10) await run('physics.create', { target, body: 'dynamic', gravityScale: 0,
+      colliders: [{ shape: 'sphere', radius: 0.1 }] });
+    actions.push({ type: 'entity.teleport', target, position: [-4,0,i-6] });
+  }
+  tick(30);
+  const samples = [];
+  for (let i = 0; i < 110; i++) {
+    const start = performance.now();
+    const result = await run('action.execute', { actions });
+    if (i >= 10) samples.push(performance.now() - start);
+    assert.equal(result.completed, actions.length, JSON.stringify(result));
+    tick(4);
+  }
+  samples.sort((a,b) => a-b);
+  t.diagnostic('12 teleports, in-process ms, median ' + samples[49].toFixed(3) + ', p95 ' + samples[94].toFixed(3));
+});

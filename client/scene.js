@@ -1,3 +1,4 @@
+import { teleportable } from './capabilities.js';
 import { createNavigation } from './nav-runtime.js';
 import { createPhysics } from './physics.js';
 import { animationDecoder } from './animation-assets.js';
@@ -71,7 +72,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
   }, resolveBehaviorAnchor);
   const navigation = createNavigation(scene, managed, resolveBehaviorAnchor, physics);
-  let physicsRows, gravitySettings;
+  let liveBehaviors = {};
   const pressables = createPressableRuntime(scene, referenceFrames);
   const controls = createControls(pressables, playerMotion);
   let pressableFrame;
@@ -159,9 +160,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     for (const copy of spawning.live.values()) {
       for (const [kind, rows] of Object.entries(copy.behaviors)) (combined[kind] ??= []).push(...rows);
     }
-    physicsRows = combined.physics;
-    gravitySettings = combined.gravitySettings;
-    physics.sync(physicsRows, gravitySettings, reset);
+    liveBehaviors = combined;
+    physics.sync(combined.physics, combined.gravitySettings, reset);
     pressables.sync(combined.pressable, reset);
     behavior.sync(combined, reset, edited);
     indexAnimations();
@@ -406,6 +406,16 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     const entry = managed.get(target);
     if (!entry || (kind === 'particles' && !entry.particles)) {
       throw new OperationError('OBJECT_NOT_FOUND', 'The action target is unavailable or has the wrong type.');
+    }
+    if (type === 'entity.teleport') {
+      const capability = teleportable(target, id => managed.get(id)?.data, animations, liveBehaviors);
+      if (!capability.supported) throw new OperationError('POSITION_OWNED', 'Cannot teleport due to ' + capability.reason + '.');
+      if (capability.provider === 'entity') return place(entry, action.position);
+      if (capability.provider === 'navigation') navigation.teleport(target, action.position);
+      else physics.teleport(target, action.position);
+      evaluated.clear();
+      evaluateEntry(target, animationTime);
+      return;
     }
     if (type === 'entity.setPosition' || type === 'entity.resetPosition') return place(entry, action.position);
     if (type === 'entity.setSegment') return placeSegment(entry, action);
@@ -1240,7 +1250,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       }
     }
     tickSceneOnly();
-    physics.sync(physicsRows, gravitySettings, false);
+    physics.sync(liveBehaviors.physics, liveBehaviors.gravitySettings, false);
     if (message.type === 'scene.snapshot' && !signal?.aborted) {
       sceneLoaded = true;
       syncFailure = undefined;

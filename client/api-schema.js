@@ -299,6 +299,12 @@ export function sceneOperations(limits) {
       object({ id: reference, label, offset: position, animations: boolean, behaviors: { enum: ['none', 'internal'] },
         externalReferences: { enum: ['preserve', 'reject'] } }, ['id']),
       object({ id, ids: record, external: array(string) }, ['id', 'ids', 'external'])),
+    capabilities: operation('entity.capabilities', 'Resolve saved entity capabilities by ID or group label. Runtime availability is checked on use.',
+      object({ id: reference }, ['id']), object({ id, source: { enum: ['savedScene'] },
+        capabilities: object({ teleportable: { oneOf: [
+          object({ supported: { enum: [true] }, provider: { enum: ['entity', 'navigation', 'physics'] } }, ['supported', 'provider']),
+          object({ supported: { enum: [false] }, reason: string }, ['supported', 'reason']),
+        ] } }, ['teleportable']) }, ['id', 'source', 'capabilities'])),
     summary: operation('scene.summary', 'Summarize the saved scene hierarchy, collections and behavior links. Nested ordinary entities are available through group.get and scene.get.',
       object(), object({
         source: { enum: ['savedScene'] },

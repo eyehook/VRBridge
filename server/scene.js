@@ -1,3 +1,4 @@
+import { teleportable } from '../client/capabilities.js';
 import { registerNavigation, validateNavigation } from './navigation.js';
 import { authoredHitContext } from '../client/hit-routing.js';
 import { validatePlane } from '../client/position.js';
@@ -849,6 +850,12 @@ export function createSceneState(limits, {
       return;
     }
     validatePoint(action.position, entities);
+    if (action.type === 'entity.teleport') {
+      lookup(action.target, entities);
+      const capability = teleportable(action.target, id => entities.get(id), availableTracks, definitions);
+      if (!capability.supported) throw new OperationError('POSITION_OWNED', 'Cannot teleport ' + action.target + ' due to ' + capability.reason + '.');
+      return;
+    }
     if (!['entity.setPosition', 'entity.resetPosition', 'entity.setSegment'].includes(action.type)) return;
     const id = action.target;
     const entity = lookup(id, entities);
@@ -1554,6 +1561,12 @@ export function createSceneState(limits, {
     return data;
   }
   mutate(definitions.update, update);
+  registry.registerDefinition(definitions.capabilities, ({ id: value }) => {
+    const { id } = reference(value);
+    return { id, source: 'savedScene', capabilities: {
+      teleportable: teleportable(id, key => objects.get(key), tracks, behaviors),
+    } };
+  });
   registry.registerDefinition(definitions.get, ({ id }) => reference(id));
   registry.registerDefinition(definitions.list, params => queryScene(current(), params, revision, reference,
     object => world(object, { now: 0 }, false)));

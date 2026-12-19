@@ -1,22 +1,20 @@
 # VRBridge handoff
 
-December 18, 2026 · `main` · `0.3.46`
+December 18, 2026 · `main` · `0.3.47`
 
 ## Changes
 
-Removed the obsolete top-level spawning TODO and Recast architecture documents. The API reference and benchmark results retain their existing coverage.
+Added the [Teleportable interface](INTERFACES.md), saved `entity.capabilities` discovery and the [entity.teleport action](API.md#teleporting-entities). Ordinary entities use a temporary pivot override. Dynamic bodies clear velocity. Navigation agents keep their heading and replan active requests. Stopped agents stay idle. Retained `navigation.reset` for restoring authored position, yaw and pursuit.
 
-Added the temporary `navigation.reset` action to restore an agent's authored pose and restart its saved navigation request. The local bricks and eight-ball pursuit scenes are archived under `scene-archive/bricks` and `scene-archive/pathfinding-test`. The active local scene is the manually converted zombie district with ten animated Recast agents, headset pursuit, automatic route retries, and fixed-position respawns. The original is preserved under `scene-archive/zombie`. Scene data and archives are Git-ignored.
-
-Added [live collider queries](API.md#live-collider-queries), collider visibility triggers and [saved surface queries](API.md#query-saved-geometry). Detour JS omits wall distance, so the adapter searches connected polygon edges with a 2,048-polygon limit. Ray results expose XZ because the binding returns no polygon corridor. Existing volume queries remain available.
-
-Replaced the custom grid engine with local Recast and Detour 0.44.0. See the [API](API.md#recast-navigation) and the [pursuit example](examples/recast-pursuit.json). The worker builds tiled surfaces from authored geometry and fixed colliders. The viewer runs local queries, crowd motion, off-mesh links, pursuit and moving obstacle carving. Rebuild after static edits. Old grid maps and agent definitions require manual scene conversion.
+The Git-ignored local zombie district now uses `entity.teleport` followed by `navigation.start` for all ten respawns. Spawn coordinates are literal and must be updated separately if the starting positions change. Scene data and archives remain local.
 
 ## Verification
 
-All 209 tests passed with `node --test`, including the new controller reset test, rollback, asset retirement, HTTP restart, profile filtering, live obstacles, offline playback and assembly loading. The eight-ball arena passed saved route checks and offline pursuit and reset. Live Quest inspection confirmed all eight agents resumed headset pursuit following the addition of route retries. The converted zombie scene passed all ten route checks and offline pursuit, route failure and recovery, headshot, defeat, sound dispatch and respawn. The user confirmed the converted scene works on Quest. The brick-drop example passed scene validation. The [integrated benchmark](benchmarks/recast.md) covers 1–64 agents and records the eight-ball run. Headless Chrome completed all three offline Rapier casts and the two-agent pursuit check. See [spatial query measurements](benchmarks/spatial-queries.md).
+All 213 tests passed with `node --test`, including offline pursuit, stopped agents, invalid destinations, dynamic pivot placement, saved trigger validation, HTTP discovery and restart. The [mixed teleport measurement](INTERFACES.md#cost-and-verification) recorded 0.320 ms median and 0.612 ms p95 for 12 actions on Apple M2. Validated all ten local spawn points against the navigation surface and verified all ten saved triggers after the atomic update. No viewer was connected during that edit.
 
 ## Remaining work
+
+Verify zombie defeat, respawn and renewed pursuit in the updated scene. Measure Quest 3 frame times, missed frames and input latency during simultaneous teleports and replanning.
 
 Measure the A-button reset and sustained pursuit on Quest 3. Holding agents leave the crowd and can overlap after settling near the same destination. Measure gameplay frame times in the converted zombie district.
 

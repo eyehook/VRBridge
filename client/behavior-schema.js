@@ -96,6 +96,7 @@ function positionActions(event) {
     tagged('type', 'particles.burst', { target: id, count: burstCount, position: point,
       ...(event && { direction: tagged('ref', 'contactNormal') }) }, event ? ['direction'] : []),
     tagged('type', 'navigation.goTo', { target: id, position: point }),
+    tagged('type', 'entity.teleport', { target: id, position: point }),
     tagged('type', 'entity.setPosition', { target: id, position: point }),
     tagged('type', 'entity.setSegment', {
       target: id, fromController: { enum: ['leftController', 'rightController'] }, position: point,

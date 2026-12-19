@@ -349,7 +349,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   assert.deepEqual(discovery.result.operations.map(operation => operation.name), [
     'api.describe', 'api.capacity', 'diagnostics.status', 'spawn.getLimits', 'spawn.setLimits', 'assembly.create', 'assembly.capture', 'assembly.replace', 'assembly.dependencies', 'assembly.get', 'assembly.list', 'assembly.delete', 'assembly.instantiate',
     'material.create', 'material.update', 'material.get', 'material.list', 'material.delete', 'scene.dependencies', 'scene.clone',
-    'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup',
+    'entity.capabilities', 'scene.summary', 'group.create', 'group.get', 'parent.set', 'group.ungroup',
     'instances.create', 'instances.replace', 'instances.add', 'instances.update', 'instances.remove', 'instances.get',
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'environment.get', 'environment.update', 'environment.reset', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
     'terrain.getHeight',
