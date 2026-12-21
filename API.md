@@ -24,6 +24,7 @@ On the default port, use the local client documented in [AGENTS.md](AGENTS.md). 
 | --- | --- | --- |
 | Inspect, create, edit, group, clone, import or export entities | [Scene authoring](api/scene.md) | `scene`, `group`, `parent`, `material`, `entity.capabilities` |
 | Configure floor, terrain, sky, lighting, walking and controllers | [Environment and locomotion](api/environment.md), [lighting](api/scene.md#lighting) | `environment`, `terrain`, `input`, `player` |
+| Bake, import or inspect directional shadows | [Persistent shadows](api/shadows.md) | `shadow`, `scene.update`, `diagnostics.sceneLoad` |
 | Bake navigation surfaces or move autonomous agents | [Navigation](api/navigation.md) | `navigation`, `action.execute` |
 | Bind events, teleport entities, use timers and expressions | [Triggers and actions](api/triggers.md) | `volume`, `trigger`, `timer`, `action.execute` |
 | Play spatial or ambient audio | [Sound effects](api/sound.md) | `sound`, `action.execute` |

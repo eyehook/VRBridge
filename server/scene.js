@@ -1,3 +1,4 @@
+import { readShadow, registerShadows, validateShadowAssets } from './shadows.js';
 import { teleportable } from '../client/capabilities.js';
 import { registerNavigation, validateNavigation } from './navigation.js';
 import { authoredHitContext } from '../client/hit-routing.js';
@@ -65,7 +66,9 @@ export async function openScene(limits, transport) {
   for (const { id, material } of initial.materials ?? []) {
     await check('texture', material.textureId, id, 'Users will fall back to their base colors.', checkTexture);
   }
-  for (const { id, meshId, material } of initial.objects) {
+  for (const { id, meshId, material, light } of initial.objects) {
+    await check('shadow', light?.shadow?.shadowId, id, 'The light will be unshadowed.', async key =>
+      (await readShadow(key)).metadata);
     await check('mesh', meshId, id, 'Geometry will be omitted.', checkMesh);
     await check('texture', material?.textureId, id, 'The base material will be used.', checkTexture);
   }
@@ -623,6 +626,7 @@ export function createSceneState(limits, {
       paths: nextPaths = paths, behaviors: authoredBehaviors = behaviors, settings = environment() } = options;
     signal?.throwIfAborted();
     if (nextTracks.size > maxAnimationTracks) throw new OperationError('INVALID_PARAMETERS', 'The scene animation track limit has been reached.');
+    await validateShadowAssets(nextObjects,objects);
     const cleared = change?.type === 'scene.clear';
     const hasDeletion = nextObjects.size < objects.size || nextTracks.size < tracks.size;
     const nextBehaviors = cleared ? emptyBehaviors()
@@ -1118,6 +1122,7 @@ export function createSceneState(limits, {
     return definition;
   }
 
+  if (!validationTracks) registerShadows(operations,registry,mutate,current,update);
   const {asset:navigationAsset,retire:retireNavigation} = registerNavigation(registry, mutate, current, commit, navDirectory);
   for (const [kind, { operations: definitions }] of Object.entries(behaviorCollections)) {
     operations.push(...Object.values(definitions));

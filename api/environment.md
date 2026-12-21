@@ -12,7 +12,7 @@ Read `environment.get` for the saved `floor`, `floorVisible`, `terrain`, `sky`, 
 {"operation":"environment.update","params":{"shadows":{"enabled":true,"floorReceives":true,"terrainReceives":true}}}
 ```
 
-Supply all three booleans together. `environment.reset` with `{"sections":["shadows"]}` restores `enabled:false`, `floorReceives:true`, `terrainReceives:true`. Disabling shadows preserves individual [light and geometry settings](scene.md#dynamic-shadows). When enabled, a receiving flat floor uses scene lighting with its saved color or texture, so it can darken without illumination. Otherwise the flat floor remains unlit. Terrain stays lit and can receive shadows independently. Neither surface casts. The grid is unchanged.
+Supply all three booleans together. `environment.reset` with `{"sections":["shadows"]}` restores `enabled:false`, `floorReceives:true`, `terrainReceives:true`. Disabling shadows preserves individual [light and geometry settings](scene.md#dynamic-shadows). When enabled, a receiving flat floor uses scene lighting with its saved color or texture, so it can darken without illumination. Otherwise the flat floor remains unlit. Terrain stays lit and can receive shadows independently. Neither surface casts dynamically. [Directional baking](shadows.md) can include terrain explicitly. The grid is unchanged.
 
 Set the camera far plane and radial fog together in meters.
 

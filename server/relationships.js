@@ -32,6 +32,8 @@ export function relationships({ templates, objects, tracks, paths, behaviors, ma
     const link = node('entity', o.id);
     link('entity', groupParentId(o), 'parent.id');
     link('mesh', o.meshId, 'meshId');
+    link('shadow', o.light?.shadow?.shadowId, 'light.shadow.shadowId');
+    link('bake', o.light?.shadow?.bakeId, 'light.shadow.bakeId');
     link('material', o.materialId, 'materialId');
     link('texture', o.material?.textureId, 'material.textureId');
     link('terrain', collections.get(o.id)?.recipe?.terrain?.terrainId, 'recipe.terrain.terrainId');

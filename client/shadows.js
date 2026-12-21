@@ -1,8 +1,39 @@
-import { BasicShadowMap, Matrix4, Vector3 } from 'three';
+import { BasicShadowMap, DataTexture, Matrix4, Vector3 } from 'three';
+
+import { decodeShadow, headerBytes, shadowMatrix } from './shadow-format.js';
+import { createResourceCache } from './resource-cache.js';
+
+export function bakedTexture(bytes) {
+  const projection = decodeShadow(bytes);
+  const size = projection.resolution;
+  const rgba = new Uint8Array(size * size * 4);
+  // Convert portable UNORM16 into BasicShadowMap's base-256 RGBA depth.
+  for (let i = 0; i < size * size; i++) {
+    const j = headerBytes + 2 * i;
+    const depth = bytes[j] + 256 * bytes[j + 1];
+    const packed = Math.floor(depth * 0xffffff / 65535);
+    rgba[4*i] = packed >>> 16;
+    rgba[4*i+1] = packed >>> 8;
+    rgba[4*i+2] = packed;
+    rgba[4*i+3] = depth === 65535 ? 255 : 0;
+  }
+  const texture = new DataTexture(rgba, size, size);
+  texture.needsUpdate = true;
+  return { texture, projection, matrix: shadowMatrix(projection) };
+}
+
+export function createShadowCache() {
+  return createResourceCache(async (id, signal) => {
+    const response = await fetch('/shadows/' + id, { signal });
+    if (!response.ok) throw Error('Shadow asset unavailable.');
+    return bakedTexture(new Uint8Array(await response.arrayBuffer()));
+  }, asset => asset.texture.dispose());
+}
 
 const resolution = { low: 256, medium: 512, high: 1024 };
 
-export function configureShadow(light, config) {
+export function configureShadow(light, config, asset) {
+  if (config?.mode === 'baked' && !asset) config = null;
   if (!light.shadow) return;
   const key = JSON.stringify(config);
   if (light.userData.shadowKey === key) return;
@@ -13,6 +44,17 @@ export function configureShadow(light, config) {
   light.castShadow = !!config;
   light.userData.shadowConfig = config;
   if (!config) return;
+  if (config.mode === 'baked') {
+    const { resolution: size, maxDistance } = asset.projection;
+    shadow.autoUpdate = shadow.needsUpdate = false;
+    shadow.mapSize.setScalar(size);
+    shadow.normalBias = Math.min(0.015, maxDistance / size);
+    shadow.bias = -0.0002;
+    shadow.matrix.copy(asset.matrix);
+    // The cache owns the texture. Light disposal only detaches its binding.
+    shadow.map = { texture: asset.texture, dispose() {} };
+    return;
+  }
   setupCamera(light, shadow, config);
 }
 
@@ -71,11 +113,13 @@ export function installShadows(renderer, now = () => performance.now()) {
 
   maps.render = (lights, scene, camera) => {
     stats.calls = stats.updates = stats.cpuMs = 0;
-    if (!lights.length) {
+    if (lights.every(light => light.userData.shadowConfig?.mode === 'baked')) {
       if (casters.size) revision++;
       casters.clear();
       return;
     }
+    if (lights.some(light => light.userData.shadowConfig?.mode === 'baked'))
+      lights = lights.filter(light => light.userData.shadowConfig?.mode !== 'baked');
     const start = now();
     let scanned = false;
     for (const light of lights) {
@@ -124,6 +168,16 @@ export function renderCapture(renderer, scene, camera) {
       if (!light.isLight || !light.castShadow) return;
       saved.set(light, light.shadow);
       light.shadow = new light.shadow.constructor();
+      if (light.userData.shadowConfig.mode === 'baked') {
+        const source = saved.get(light);
+        const texture = source.map.texture.clone();
+        texture.needsUpdate = true;
+        light.shadow.copy(source);
+        light.shadow.matrix.copy(source.matrix);
+        light.shadow.autoUpdate = light.shadow.needsUpdate = false;
+        light.shadow.map = { texture, dispose: () => texture.dispose() };
+        return;
+      }
       setupCamera(light, light.shadow, light.userData.shadowConfig);
       light.shadow.needsUpdate = true;
     });

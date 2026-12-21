@@ -8,6 +8,8 @@
 
 `GET /pose` returns `{"pose":{"referenceSpace":"local-floor","position":{"x":0,"y":1.6,"z":0},"orientation":{"x":0,"y":0,"z":0,"w":1},"emulatedPosition":false}}` on success, or a null `pose` and a `reason` when unavailable.
 
+The optional `snapshotMs` in `diagnostics.sceneLoad` measures the last full viewer snapshot application, including asset requests during that operation. It excludes browser startup, subsequent streamed updates and first GPU draw. Shadow resources report evaluated light compatibility.
+
 ## Frame profiling
 
 Send `{"operation":"diagnostics.profile"}` to read the active viewer’s profiling snapshot. It reports a rolling window of up to 15 seconds of scene rendering, capped at 4,096 frames. A connected viewer is required. Admin Settings pauses sampling on all tabs. The **Debug** tab shows the same snapshot. **Reset** clears it, and sampling begins fresh after settings close. The first scene frame after resuming establishes the next timing baseline.

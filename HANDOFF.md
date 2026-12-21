@@ -1,22 +1,20 @@
 # VRBridge handoff
 
-December 19, 2026 · `main` · `0.3.51`
+December 20, 2026 · `main` · `0.3.52`
 
 ## Changes
 
-This push includes [emissive materials](api/scene.md#emissive-surfaces), textured emission and GLB import/export support from 0.3.50.
+Implemented [directional shadow baking and external VRSM upload](api/shadows.md), immutable depth and bake records, assignment, saved dependency inspection, live compatibility reporting, texture sharing and independent screenshot sampling. Point lights remain dynamic or unshadowed.
 
-Added [dynamic shadows](api/scene.md#dynamic-shadows) for point and directional lights, instanced and individual geometry, captured assemblies, floor and terrain. Viewer-local maps use capped refresh and stationary reuse. Screenshots allocate independent maps. Frame profiles report shadow draws, frequency and CPU submission time.
-
-The Git-ignored local orrery now has 216 objects, 228 placements, 27 animations, 87 casters and 25 receivers. Local edits merged architectural surfaces, simplified celestial and mechanical meshes, removed shadows from small fittings, reversed the gear size progression and removed teeth and railings. Its moving Sun uses medium quality, 20 m coverage and a 15 Hz cap. The luminous globe does not cast. All edits used validated API batches.
+The Git-ignored local orrery is stationary. The Sun retains point illumination without shadows. A directional skylight uses a 1024² baked map with 14 m half-width. The local archives `orrery-animated` and `orrery-static-point` preserve the earlier lighting and motion configurations. Copy all of scene-data when moving the current scene.
 
 ## Verification
 
-All 218 tests passed. Reopened the saved orrery and checked the environment, Sun and geometry counts. Verified a desktop PNG capture and [measured the two refresh caps](benchmarks/shadows.md) on Apple M2. Before simplification, Quest 3 recorded about 82–83 FPS at a 90 Hz target with the 15 Hz shadow cap. After merging, 66 deck ray tests passed.
+All 222 tests passed. Exercised preview, creation, baking, assignment, dependency inspection, restart and captures through the API. Repeated baking returned identical IDs. The baked screenshot was byte-identical after restart. With one rotating caster, the 15-second desktop profile recorded 17,139 dynamic shadow draws and zero baked shadow draws. The saved scene has 217 objects, 228 placements and no animation tracks. See the [Apple M2 measurements](benchmarks/baked-shadows.md).
 
 ## Remaining work
 
-Measure the simplified orrery from a fixed Quest 3 viewpoint at 90 Hz with shadows off and at 15 and 30 Hz. The viewer stopped responding after exiting VR. Check first-use shader cost, stereo shadows, GPU timings and memory.
+Run the [baked shadow headset checks](benchmarks/baked-shadows.md#outstanding-checks). The previous moving Sun benchmark requires the animated archive. Point-light baking and same-light hybrid shadows remain outside v1.
 
 Verify detached-part motion, contacts, respawn and renewed pursuit in Quest 3. Measure frame times, missed frames, input latency and native memory during simultaneous collapses, teleports and replanning.
 

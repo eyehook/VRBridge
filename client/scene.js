@@ -1,5 +1,6 @@
 import { defaultShadows } from './lighting-schema.js';
-import { configureShadow } from './shadows.js';
+import { matchesProjection } from './shadow-format.js';
+import { configureShadow, createShadowCache } from './shadows.js';
 import { teleportable } from './capabilities.js';
 import { createNavigation } from './nav-runtime.js';
 import { createPhysics } from './physics.js';
@@ -37,19 +38,21 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const errors = new Map();
   const unavailableScatter = new Map();
   const emitters = new Map();
+  const shadowCache = createShadowCache();
   const lights = new Map();
   let shadows = defaultShadows;
   function setShadows(settings = defaultShadows) {
     shadows = settings;
     ground?.setReceiveShadow?.(settings.enabled && settings.floorReceives);
     terrain?.setReceiveShadow?.(settings.enabled && settings.terrainReceives);
-    for (const { light, data } of lights.values()) {
-      configureShadow(light, shadows.enabled ? data.light.shadow : null);
+    for (const { light, data, baked } of lights.values()) {
+      configureShadow(light, shadows.enabled ? data.light.shadow : null, baked);
     }
   }
   const lightOrientation = new THREE.Quaternion();
+  const shadowCenter = [], shadowDirection = [];
   const environment = new Map();
-  let sceneLoaded = false;
+  let sceneLoaded = false, snapshotMs;
   let syncFailure;
   let particleSession, clearEpoch = 0;
   let floorVisible = true;
@@ -554,11 +557,17 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       if (light.isPointLight) mesh.getWorldPosition(light.position);
       if (light.isDirectionalLight) {
         light.position.fromArray(data.light.direction)
-          .applyQuaternion(mesh.getWorldQuaternion(lightOrientation)).negate();
+          .applyQuaternion(mesh.getWorldQuaternion(lightOrientation));
         mesh.getWorldPosition(light.target.position);
         light.target.updateMatrixWorld();
-        const distance = light.castShadow ? data.light.shadow.maxDistance + light.shadow.camera.near : 1;
-        light.position.multiplyScalar(distance).add(light.target.position);
+        if (entry.baked) {
+          light.position.normalize().toArray(shadowDirection);
+          entry.compatible = matchesProjection(entry.baked.projection,
+            light.target.position.toArray(shadowCenter), shadowDirection);
+          light.castShadow = shadows.enabled && entry.compatible;
+        }
+        const distance = light.castShadow && !entry.baked ? data.light.shadow.maxDistance + light.shadow.camera.near : 1;
+        light.position.multiplyScalar(-distance).add(light.target.position);
       }
     }
     return now;
@@ -731,6 +740,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       lights.delete(id);
       entry.light.removeFromParent();
       entry.light.dispose();
+      entry.shadowLease?.release();
       return;
     }
     if (entry.data.type === 'group') return;
@@ -757,13 +767,29 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       entry.data = data;
       entry.mesh.name = data.name ?? '';
       entry.mesh.visible = data.visible;
-      configureShadow(entry.light, shadows.enabled ? data.light.shadow : null);
+      errors.delete(data.id);
+      const assetId = data.light.shadow?.shadowId;
+      if (entry.shadowId !== assetId) {
+        entry.shadowLease?.release();
+        entry.baked = entry.shadowId = entry.shadowLease = entry.compatible = undefined;
+        if (assetId) {
+          const lease = shadowCache.acquire(assetId);
+          try {
+            entry.baked = await lease.ready;
+            entry.shadowLease = lease;
+            entry.shadowId = assetId;
+          } catch (error) {
+            lease.release();
+            errors.set(data.id, { kind: 'shadow', assetId, status: 'unavailable', reason: errorReason(error) });
+          }
+        }
+      }
+      configureShadow(entry.light, shadows.enabled ? data.light.shadow : null, entry.baked);
       entry.light.color.set(color ?? skyColor);
       entry.light.intensity = intensity;
       if (kind === 'hemisphere') entry.light.groundColor.set(groundColor);
       if (kind === 'point') entry.light.distance = range;
       applyTransform(entry.mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
-      errors.delete(data.id);
       return;
     }
     if (data.type === 'particleEmitter') {
@@ -976,6 +1002,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         const issue = errors.get(id);
         const terrainId = unavailableScatter.get(id);
         const resources = [];
+        if (entry?.baked) resources.push({ kind: 'shadow', assetId: entry.shadowId, status: 'loaded',
+          compatibility: entry.compatible === false ? 'incompatible' : 'compatible',
+          ...(entry.compatible === false ? { reason: 'Incompatible evaluated light pose. Shadow suppressed.' } : {}) });
         if (entry?.geometryAsset) resources.push({ kind: 'mesh', assetId: entry.data.meshId, status: 'loaded' });
         if (entry?.texture) resources.push({ kind: 'texture', assetId: entry.data.material.textureId, status: 'loaded' });
         if (issue) resources.push(issue);
@@ -989,6 +1018,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     const assets = sound.assets();
     return {
       ...(sceneLoaded && assets.length ? { sounds: assets.map(({ soundId, ...row }) => ({ kind: 'sound', assetId: soundId, ...row })) } : {}),
+      ...(sceneLoaded ? { snapshotMs } : {}),
       source: 'viewer', available: sceneLoaded, objects, environment: sceneLoaded ? [...environment.values()] : [],
       ...(!sceneLoaded ? { reason: syncFailure ?? 'The viewer has not applied a scene snapshot.' } : {}),
     };
@@ -1026,6 +1056,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
 
   async function render(message, signal, staging = false) {
     signal?.throwIfAborted();
+    const start = message.type === 'scene.snapshot' ? performance.now() : 0;
     if (!staging) message = decode(message);
     switch (message.type) {
       case 'scene.transaction':
@@ -1286,6 +1317,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     tickSceneOnly();
     physics.sync(liveBehaviors.physics, liveBehaviors.gravitySettings, false);
     if (message.type === 'scene.snapshot' && !signal?.aborted) {
+      snapshotMs = performance.now() - start;
       sceneLoaded = true;
       syncFailure = undefined;
     }

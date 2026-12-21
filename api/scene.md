@@ -92,6 +92,8 @@ The scene supports up to eight lights. Shadows default to off.
 
 ### Dynamic shadows
 
+For fixed directional lights, see [persistent shadow maps](shadows.md).
+
 Enable [environment shadows](environment.md#shadows), configure at least one point or directional light, and select casters and receivers. This example adds a shadow to the application floor. Preview with `scene.validateBatch` before applying.
 
 ```json
@@ -102,7 +104,7 @@ Enable [environment shadows](environment.md#shadows), configure at least one poi
 ]}}
 ```
 
-Use `scene.update` with `{"id":"<light ID>","light":{"shadow":null}}` to stop one light casting. Omission preserves its setting on update. A non-null `shadow` replaces the entire setting and requires all three fields. Hemisphere lights reject the field.
+Use `scene.update` with `{"id":"<light ID>","light":{"shadow":null}}` to stop one light casting. Omission preserves its setting on update. A non-null `shadow` replaces the entire setting. Dynamic shadows require all three fields below and accept an optional `mode` of `dynamic`. Hemisphere lights reject the field.
 
 | Field | Semantics |
 | --- | --- |

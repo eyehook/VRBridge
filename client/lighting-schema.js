@@ -12,14 +12,16 @@ export const defaultShadows = { enabled: false, floorReceives: true, terrainRece
 const flag = { type: 'boolean' };
 export const shadowSettings = object({ enabled: flag, floorReceives: flag, terrainReceives: flag }, Object.keys(defaultShadows));
 const shadow = { oneOf: [{ type: 'null' }, object({
-  quality: { enum: ['low', 'medium', 'high'] },
+  mode: { enum: ['dynamic'] }, quality: { enum: ['low', 'medium', 'high'] },
   maxDistance: { type: 'number', minimum: 0.1, maximum: 1000 },
   updateHz: { type: 'number', minimum: 1, maximum: 120 },
 }, ['quality', 'maxDistance', 'updateHz'])] };
 
+const asset = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+const baked = object({ mode: { enum: ['baked'] }, shadowId: asset, bakeId: asset }, ['mode','shadowId']);
 const fields = {
   hemisphere: { skyColor: color, groundColor: color, intensity },
-  directional: { shadow, color, direction, intensity },
+  directional: { shadow: { oneOf: [...shadow.oneOf, baked] }, color, direction, intensity },
   point: { shadow, color, intensity, range: { type: 'number', exclusiveMinimum: 0, maximum: 1000 } },
 };
 

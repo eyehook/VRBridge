@@ -1,3 +1,4 @@
+import { readShadow } from './shadows.js';
 import { serveSound } from './sounds.js';
 import { serveTerrain } from './terrain.js';
 import { readFileSync } from 'node:fs';
@@ -82,6 +83,15 @@ async function handle(request, response) {
   if (path === '/mesh/uploads' || path.startsWith('/mesh/uploads/')) {
     await handleMesh(request, response, path === '/mesh/uploads' ? undefined : path.slice('/mesh/uploads/'.length));
     return;
+  }
+  const shadow = /^\/shadows\/([a-f0-9]{64})$/.exec(path);
+  if (shadow) {
+    if (request.method !== 'GET' || ![undefined,'same-origin'].includes(request.headers['sec-fetch-site']))
+      return sendJson(response,403,failure(null,'FORBIDDEN','Use a same-origin GET.'));
+    const asset = await readShadow(shadow[1]).catch(()=>null);
+    if (!asset) return sendJson(response,404,failure(null,'OBJECT_NOT_FOUND','Shadow unavailable.'));
+    response.writeHead(200, { 'Content-Type':'application/octet-stream', 'Cache-Control':'no-store' });
+    return response.end(asset.bytes);
   }
   const surface = /^\/surfaces\/([a-f0-9]{64})$/.exec(path);
   if (surface) {

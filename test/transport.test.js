@@ -368,6 +368,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'sound.upload', 'sound.list', 'sound.delete',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
+    'shadow.upload', 'shadow.get', 'shadow.list', 'shadow.bake', 'shadow.inspect',
     'physics.create', 'physics.replace', 'physics.get', 'physics.list', 'physics.delete', 'physics.getSettings', 'physics.setSettings', 'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.replace', 'trigger.get', 'trigger.list', 'trigger.delete',
     'pressable.create', 'pressable.replace', 'pressable.get', 'pressable.list', 'pressable.delete',
@@ -2337,4 +2338,47 @@ test('Recast assets and discovered static routes survive a bridge restart', asyn
   assert.equal(invalid(route, operations.find(o => o.name === 'navigation.findPath').response), null);
   await run('navigation.deleteMap', { id: map.id });
   assert.equal((await fetch(base + path)).status, 404);
+});
+
+test('persistent shadow assets, dependencies and atomic replacement through HTTP', async t => {
+  const { checkout, startBridge, stopBridge } = await bridgeFixture(t);
+  let base = await startBridge(65536);
+  async function call(operation, params = {}, success = true) {
+    const reply = await (await fetch(base + '/execute', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, params }),
+    })).json();
+    assert.equal(reply.success, success, JSON.stringify(reply));
+    return reply.result;
+  }
+  const lightId = 'object-2';
+  const box = await call('scene.create', { type: 'box', castShadow: true, position: [0,0,0] });
+  const receiver = await call('scene.create', { type: 'sphere', receiveShadow: true });
+  const settings = { lightId, maxDistance: 5, resolution: 64, casterIds: [box.id] };
+  const first = await call('shadow.bake', settings);
+  assert.equal(first.assigned, false);
+  const bytes = Buffer.from(await (await fetch(base + '/shadows/' + first.shadowId)).arrayBuffer());
+  const path = join(checkout, 'map.bin');
+  await writeFile(path, bytes);
+  assert.equal((await call('shadow.upload', { path })).shadowId, first.shadowId);
+  await writeFile(path, bytes.subarray(1));
+  await call('shadow.upload', { path }, false);
+  assert.equal((await call('shadow.list')).length, 1);
+  const bake = () => call('shadow.bake', { ...settings, assign: true });
+  assert.equal((await bake()).shadowId, first.shadowId);
+  const inspect = () => call('shadow.inspect', { lightId, details: true });
+  assert.deepEqual((await inspect()).dependencies, [box.id]);
+  await stopBridge();
+  base = await startBridge(65536);
+  assert.equal((await inspect()).freshness, 'current');
+  await call('scene.update', { id: receiver.id, position: [0,1,0], castShadow: true });
+  assert.equal((await inspect()).freshness, 'current');
+  await call('scene.update', { id: box.id, position: [1,0,0] });
+  assert.equal((await inspect()).freshness, 'stale');
+  await call('shadow.bake', { ...settings, casterIds: ['object-999'], assign: true }, false);
+  await call('scene.update', { id: lightId, light: { shadow: { mode: 'baked', shadowId: '0'.repeat(64) } } }, false);
+  assert.equal((await inspect()).shadowId, first.shadowId);
+  assert.notEqual((await bake()).shadowId, first.shadowId);
+  await call('scene.update', { id: lightId, position: [7,0,0] });
+  assert.equal((await inspect()).compatibility, 'incompatible');
+  await call('scene.update', { id: lightId, light: { shadow: null } });
 });
