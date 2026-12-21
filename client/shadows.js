@@ -50,7 +50,7 @@ export function configureShadow(light, config, asset) {
     shadow.mapSize.setScalar(size);
     shadow.normalBias = config.normalBias ?? Math.min(0.015, maxDistance / size);
     shadow.bias = config.bias ?? -0.0002;
-    shadow.radius = -(config.softness ?? 0);
+    shadow.radius = filterRadius(config);
     shadow.matrix.copy(asset.matrix);
     // The cache owns the texture. Light disposal only detaches its binding.
     shadow.map = { texture: asset.texture, dispose() {} };
@@ -59,9 +59,16 @@ export function configureShadow(light, config, asset) {
   setupCamera(light, shadow, config);
 }
 
-function setupCamera(light, shadow, { quality, maxDistance: d }) {
+// BasicShadowMap leaves radius unused. Encode linear filtering with a negative
+// sign and offset the magnitude so zero softness still has a distinct sign.
+function filterRadius({ filter = 'linear', softness = 0 }) {
+  return (filter === 'linear' ? -1 : 1) * (1 + softness);
+}
+
+function setupCamera(light, shadow, config) {
+  const { quality, maxDistance: d } = config;
   const size = resolution[quality];
-  shadow.radius = 1;
+  shadow.radius = filterRadius(config);
   shadow.autoUpdate = false;
   shadow.mapSize.setScalar(size);
   shadow.normalBias = Math.min(0.015, d / size);
@@ -81,22 +88,92 @@ function setupCamera(light, shadow, { quality, maxDistance: d }) {
   camera.updateProjectionMatrix();
 }
 
-// BasicShadowMap ignores radius. Reserve negative values for an opt-in nine-tap
-// filter so dynamic maps and hard baked shadows keep their single comparison.
+// Keep packed depth textures nearest-sampled. Blend visibility after comparing
+// depths, otherwise unrelated surfaces can produce phantom blockers.
+const directionalFilter = `
+float compareDirectional(sampler2D depths, vec2 uv, float depth, vec2 size, bool interpolate) {
+  if (!interpolate) return texture2DCompare(depths, uv, depth);
+  vec2 pixel = uv * size - 0.5;
+  vec2 f = fract(pixel);
+  vec2 lo = (floor(pixel) + 0.5) / size;
+  vec2 hi = lo + 1.0 / size;
+  return mix(
+    mix(texture2DCompare(depths, lo, depth), texture2DCompare(depths, vec2(hi.x, lo.y), depth), f.x),
+    mix(texture2DCompare(depths, vec2(lo.x, hi.y), depth), texture2DCompare(depths, hi, depth), f.x),
+    f.y);
+}
+`;
+
+const pointFilter = `
+float comparePoint(sampler2D depths, vec3 ray, float depth, float size, bool interpolate) {
+  if (!interpolate) return texture2DCompare(depths, cubeToUV(ray, 0.5 / size), depth);
+
+  // Work in face coordinates. Reproject neighboring texel centers individually
+  // so crossing an edge samples the adjacent face, never an unrelated atlas tile.
+  vec3 a = abs(ray);
+  vec3 face = ray / max(a.x, max(a.y, a.z));
+  vec3 u = vec3(1., 0., 0.);
+  vec3 v = vec3(0., 1., 0.);
+  if (a.x > a.z && a.x >= a.y) u = vec3(0., 0., 1.);
+  else if (a.y > a.z) v = vec3(0., 0., 1.);
+  vec2 f = fract(vec2(dot(face, u), dot(face, v)) * (0.5 * size) - 0.5);
+  u *= 2.0 / size;
+  v *= 2.0 / size;
+  vec3 base = face - u * f.x - v * f.y;
+  // Use only a rounding tolerance for face selection, without the usual
+  // half-texel inset (the rays already target texel centers).
+  const float eps = 0.000001;
+  return mix(
+    mix(texture2DCompare(depths, cubeToUV(base, eps), depth),
+        texture2DCompare(depths, cubeToUV(base + u, eps), depth), f.x),
+    mix(texture2DCompare(depths, cubeToUV(base + v, eps), depth),
+        texture2DCompare(depths, cubeToUV(base + u + v, eps), depth), f.x),
+    f.y);
+}
+`;
+
 let installed = false;
 function installFiltering() {
   if (installed) return;
   const sample = 'shadow = texture2DCompare( shadowMap, shadowCoord.xy, shadowCoord.z );';
   const source = ShaderChunk.shadowmap_pars_fragment;
   if (!source.includes(sample)) throw Error('Unsupported directional shadow shader.');
-  ShaderChunk.shadowmap_pars_fragment = source.replace(sample, `
-    ${sample}
-    if (shadowRadius < 0.0) {
-      vec2 stepUV = -shadowRadius / shadowMapSize;
+  const point = 'shadow = texture2DCompare( shadowMap, cubeToUV( bd3D, texelSize.y ), dp );';
+  if (!source.includes(point)) throw Error('Unsupported point shadow shader.');
+  // Offset rays before atlas projection so taps can cross cube face boundaries.
+  // A face spans two direction units at its center.
+  const directionalStart = 'float getShadow(';
+  const pointStart = 'float getPointShadow(';
+  if (!source.includes(directionalStart) || !source.includes(pointStart)) throw Error('Unsupported shadow filter hooks.');
+  ShaderChunk.shadowmap_pars_fragment = source
+    .replace(directionalStart, directionalFilter + directionalStart)
+    .replace(pointStart, pointFilter + pointStart)
+    .replace(point, `
+    float softness = abs(shadowRadius) - 1.0;
+    shadow = comparePoint(shadowMap, bd3D, dp, shadowMapSize.x, shadowRadius < 0.0);
+    if (softness > 0.0) {
+      vec3 axis = abs(bd3D.y) < 0.99 ? vec3(0., 1., 0.) : vec3(1., 0., 0.);
+      vec3 tangent = normalize(cross(axis, bd3D));
+      vec3 bitangent = cross(bd3D, tangent);
+      float spacing = 2.0 * softness / shadowMapSize.x;
       for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
           if (x != 0 || y != 0) {
-            shadow += texture2DCompare(shadowMap, shadowCoord.xy + vec2(float(x), float(y)) * stepUV, shadowCoord.z);
+            vec3 ray = bd3D + spacing * (float(x) * tangent + float(y) * bitangent);
+            shadow += comparePoint(shadowMap, ray, dp, shadowMapSize.x, shadowRadius < 0.0);
+          }
+        }
+      }
+      shadow /= 9.0;
+    }`).replace(sample, `
+    float softness = abs(shadowRadius) - 1.0;
+    shadow = compareDirectional(shadowMap, shadowCoord.xy, shadowCoord.z, shadowMapSize, shadowRadius < 0.0);
+    if (softness > 0.0) {
+      vec2 stepUV = softness / shadowMapSize;
+      for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+          if (x != 0 || y != 0) {
+            shadow += compareDirectional(shadowMap, shadowCoord.xy + vec2(float(x), float(y)) * stepUV, shadowCoord.z, shadowMapSize, shadowRadius < 0.0);
           }
         }
       }

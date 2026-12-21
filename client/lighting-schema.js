@@ -11,16 +11,19 @@ const direction = {
 export const defaultShadows = { enabled: false, floorReceives: true, terrainReceives: true };
 const flag = { type: 'boolean' };
 export const shadowSettings = object({ enabled: flag, floorReceives: flag, terrainReceives: flag }, Object.keys(defaultShadows));
+const filter = { enum: ['linear', 'nearest'] };
+const softness = { type: 'number', minimum: 0, maximum: 3 };
 const shadow = { oneOf: [{ type: 'null' }, object({
   mode: { enum: ['dynamic'] }, quality: { enum: ['low', 'medium', 'high'] },
   maxDistance: { type: 'number', minimum: 0.1, maximum: 1000 },
+  filter, softness,
   updateHz: { type: 'number', minimum: 1, maximum: 120 },
 }, ['quality', 'maxDistance', 'updateHz'])] };
 
 const asset = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const baked = object({
   mode: { enum: ['baked'] }, shadowId: asset, bakeId: asset,
-  softness: { type: 'number', minimum: 0, maximum: 3 },
+  filter, softness,
   bias: { type: 'number', minimum: -0.01, maximum: 0.01 },
   normalBias: { type: 'number', minimum: 0, maximum: 0.1 },
 }, ['mode', 'shadowId']);

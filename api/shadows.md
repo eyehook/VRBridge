@@ -60,7 +60,8 @@ Replace the whole shadow setting, preserving both IDs when adjusting an internal
 
 | Field | Units and range | Default |
 | --- | --- | --- |
-| softness | Sample spacing in texels, 0–3. Positive values use nine depth comparisons per shaded fragment. | 0, one comparison |
+| filter | `linear` blends four depth comparison results per sample using bilinear weights. `nearest` uses one comparison per sample. | `linear` |
+| softness | Sample spacing in texels, 0–3. Positive values use nine samples per shaded fragment. | 0, one sample |
 | bias | Normalized depth offset, −0.01 to 0.01 | −0.0002 |
 | normalBias | Surface normal offset in meters, 0–0.1 | min(0.015, half-width / resolution) |
 

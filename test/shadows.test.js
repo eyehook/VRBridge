@@ -16,8 +16,9 @@ test('point maps respect the cap, reuse stationary instances and isolate screens
   const mesh = new InstancedMesh(new BoxGeometry(), new MeshStandardMaterial(), 5);
   mesh.castShadow = true;
   scene.add(light, mesh);
-  const config = { quality: 'low', maxDistance: 12, updateHz: 30 };
+  const config = { quality: 'low', maxDistance: 12, updateHz: 30, softness: 1.5 };
   configureShadow(light, config);
+  assert.equal(light.shadow.radius, -2.5);
   light.shadow.updateMatrices(light, 0);
   assert.equal(light.shadow.camera.far, 12);
   assert.equal(light.distance, 50);
@@ -48,9 +49,12 @@ test('point maps respect the cap, reuse stationary instances and isolate screens
   const saved = light.shadow;
   renderCapture({ shadowMap: {}, render() {
     assert.notEqual(light.shadow, saved);
+    assert.equal(light.shadow.radius, -2.5);
     assert.equal(light.shadow.mapSize.x, 256);
   } }, scene);
   assert.equal(light.shadow, saved);
+  configureShadow(light, { ...config, filter: 'nearest' });
+  assert.equal(light.shadow.radius, 2.5);
   configureShadow(light, null);
   assert.equal(disposed, 1);
   assert.equal(light.shadow.map, null);
@@ -221,9 +225,11 @@ test('Admin coverage preview is temporary and baked sampling controls survive sc
   renderCapture({ shadowMap: {}, render() {
     assert.equal(light.shadow.bias, -0.001);
     assert.equal(light.shadow.normalBias, 0);
-    assert.equal(light.shadow.radius, -2);
+    assert.equal(light.shadow.radius, -3);
   } }, scene);
   configureShadow(light, { mode: 'dynamic', maxDistance: 5, quality: 'low', updateHz: 15 });
+  assert.equal(light.shadow.radius, -1);
+  configureShadow(light, { ...light.userData.shadowConfig, filter: 'nearest' });
   assert.equal(light.shadow.radius, 1);
   asset.texture.dispose();
 });

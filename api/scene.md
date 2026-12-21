@@ -104,13 +104,15 @@ Enable [environment shadows](environment.md#shadows), configure at least one poi
 ]}}
 ```
 
-Use `scene.update` with `{"id":"<light ID>","light":{"shadow":null}}` to stop one light casting. Omission preserves its setting on update. A non-null `shadow` replaces the entire setting. Dynamic shadows require all three fields below and accept an optional `mode` of `dynamic`. Hemisphere lights reject the field.
+Use `scene.update` with `{"id":"<light ID>","light":{"shadow":null}}` to stop one light casting. Omission preserves its setting on update. A non-null `shadow` replaces the entire setting. Dynamic shadows require `quality`, `maxDistance` and `updateHz`. The optional fields are `mode` (always `dynamic`), `filter` and `softness`. Hemisphere lights reject the field.
 
 | Field | Semantics |
 | --- | --- |
 | `quality` | `low`, `medium`, `high` currently use 256, 512, 1024 pixels per side per view. A point light renders six views, a directional light one. |
 | `maxDistance` | 0.1–1000 world meters. For points this is the shadow radius, independent of illumination range. Directional coverage is a cube centered at the evaluated light position with this half-width along each shadow camera axis. Depth follows the evaluated ray direction. Place the light at the center of the area of interest. Group scale does not resize coverage. |
 | `updateHz` | 1–120. Maximum map refresh rate during playback. The first eligible frame after each interval may refresh the map. Frame pacing can reduce the achieved rate. New settings start with a fresh map. |
+| `filter` | Optional `linear` (default) blends four depth comparison results per sample using bilinear weights. Use `nearest` for one comparison per sample. Applies even at zero softness. |
+| `softness` | Optional sample spacing from 0 to 3 shadow texels (at face center for points). Omitted or zero uses one sample. Positive values average nine samples (36 comparisons for linear, 9 for nearest) per shaded fragment every frame, independent of map refresh rate. Start at 1. Larger spacing can reveal separate taps. |
 
 Set independent `castShadow` and `receiveShadow` booleans on primitives, uploaded meshes and `instances.create` collections. Both default to false. Update them with `scene.update`, inspect with `scene.get` or filter and project with `scene.list`. Flags apply to every placement in a collection, including scatter. Captured assemblies retain each geometry node’s flags. Groups, emitters and lights do not take geometry flags. Hidden descendants do not cast. Casters use solid silhouettes even with translucent materials.
 

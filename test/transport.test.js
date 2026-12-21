@@ -127,7 +127,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.equal((await run('scene.get', { id: defaults[0].id })).light.intensity, 1);
     assert.equal((await call('scene.update', { id: defaults[1].id, light: { direction: [0, 0, 0] } })).error.code,
       'INVALID_PARAMETERS');
-    const shadow = { quality: 'low', maxDistance: 3, updateHz: 15 };
+    const shadow = { quality: 'low', maxDistance: 3, updateHz: 15, filter: 'nearest', softness: 1 };
     const shadows = { enabled: true, floorReceives: true, terrainReceives: false };
     assert.equal((await call('scene.update', { id: defaults[0].id, light: { shadow } })).error.code, 'INVALID_PARAMETERS');
     await run('environment.update', { shadows });

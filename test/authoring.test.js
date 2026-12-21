@@ -521,7 +521,7 @@ test('gallery routes the nearest enabled hit to its owner with live guards and q
 test('shadow settings publish atomically and follow evaluated light and geometry transforms', async () => {
   const { run, call, saves, changes } = fixture();
   const shadows = { enabled: true, floorReceives: false, terrainReceives: true };
-  const shadow = { quality: 'medium', maxDistance: 20, updateHz: 30 };
+  const shadow = { quality: 'medium', maxDistance: 20, updateHz: 30, softness: 2 };
   const lamp = { kind: 'directional', direction: [0, -1, 0], color: '#ffffff', intensity: 1, shadow };
   const operations = [
     { operation: 'environment.update', params: { shadows } },
@@ -540,6 +540,13 @@ test('shadow settings publish atomically and follow evaluated light and geometry
   const light = scene.children.find(o => o.isDirectionalLight);
   assert.deepEqual(light.target.position.toArray(), [2, 3, 4]);
   assert.equal(light.shadow.camera.right, 20);
+  assert.equal(light.shadow.radius, -3);
+  const invalid = { ...shadow, filter: 'cubic' };
+  assert.equal((await call('scene.update', { id: aliases.lamp, light: { shadow: invalid } })).success, false);
+  for (const softness of [-1, 3.1, '1']) {
+    const result = await call('scene.update', { id: aliases.lamp, light: { shadow: { ...shadow, softness } } });
+    assert.equal(result.success, false);
+  }
   assert.ok(light.castShadow && scene.children.some(o => o.isMesh && o.castShadow && o.receiveShadow));
   assert.equal((await call('scene.update', { id: aliases.lamp, castShadow: true })).success, false);
   await run('scene.update', { id: aliases.lamp, light: { shadow: null } });

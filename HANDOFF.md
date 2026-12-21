@@ -1,20 +1,20 @@
 # VRBridge handoff
 
-December 20, 2026 · `main` · `0.3.53`
+December 20, 2026 · `main` · `0.3.55`
 
 ## Changes
 
-Extended [baked directional shadows](api/shadows.md) with automatic projection locks, bake validation, caster opt-out, fitted coverage, atomic multi-light assignment and stale-only rebaking. Admin can preview coverage and caster membership. Added bounded softness and bias controls, usage inspection and preview-first asset cleanup.
+[Dynamic point and directional shadows](api/scene.md) now support adjustable nine-sample PCF. Dynamic and [baked directional shadows](api/shadows.md) default to bilinear interpolation of depth comparison results, including at zero softness. Set `filter` to `nearest` to opt out. The API validates both controls. Updated the guides and regression tests.
 
-The Git-ignored local orrery has all 27 animations restored. Its only light is the moving Sun, with medium dynamic point shadows, 20 m coverage and a 15 Hz cap. The three bronze floor rings no longer cast. All baked maps were removed from the active library after testing. The stationary baked baseline remains in the local `orrery-static-skylight` archive.
+The Git-ignored local orrery has 27 animations and one moving Sun with medium point shadows, 20 m coverage, a 30 Hz cap, linear filtering and zero softness. The stationary baked baseline remains in the local `orrery-static-skylight` archive.
 
 ## Verification
 
-All 224 tests passed. Tested two-light rollback, stale selection, parent locks, deletion and pruning in isolated scenes. Verified fitted coverage, the Admin overlay and soft edges through the desktop API. A single multi-light bake assigned three RGB directional maps for Earth. The author confirmed the result looked correct on Quest. See [measurements](benchmarks/baked-shadows.md).
+All 224 tests passed. Compared nearest and linear desktop captures at softness 1.5. Switched filters, softness and refresh cap live on Quest. With the final settings the 90 Hz XR viewer recorded 1,305 frames over 15 seconds (87 fps), median interval 11.06 ms, p95 16.85 ms, 71 estimated missed frames and 25.13 shadow updates per second. This single window does not isolate filtering cost.
 
 ## Remaining work
 
-Run the [baked shadow headset checks](benchmarks/baked-shadows.md#outstanding-checks). Check stereo overlay placement, headset filter cost and offline lock behavior. The Sun still uses hard shadows. Dynamic point-light filtering would require API and renderer changes. Point-light baking and same-light hybrid shadows remain outside v1.
+Compare both filters on Quest at zero and positive softness with matching animation and refresh settings. Inspect cube face seams in motion. Run the [baked shadow headset checks](benchmarks/baked-shadows.md#outstanding-checks). Check stereo overlay placement, headset filter cost and offline lock behavior. Point-light baking and same-light hybrid shadows remain outside v1.
 
 Verify detached-part motion, contacts, respawn and renewed pursuit in Quest 3. Measure frame times, missed frames, input latency and native memory during simultaneous collapses, teleports and replanning.
 
