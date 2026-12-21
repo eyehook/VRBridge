@@ -11,13 +11,11 @@ import { meshDirectory, textureDirectory } from './scene-paths.js';
 const maxBytes = 32 * 1024 * 1024;
 const id = { type: 'string', maxLength: 64 };
 const text = { type: 'string', minLength: 1, maxLength: 120 };
-export const glbImportOperation = {
-  name: 'scene.importGlb',
-  description: 'Convert a self-contained GLB from an absolute Mac path into native scene geometry, materials and reusable clips.',
+export const editableModel = {
   parameters: object({
-    path: { type: 'string', minLength: 1, maxLength: 4096 }, label: text,
+    mode: { enum: ['editable'] }, path: { type: 'string', minLength: 1, maxLength: 4096 }, label: text,
     clip: { oneOf: [{ type: 'integer', minimum: 0, maximum: 31 }, { type: 'null' }] },
-  }, ['path']),
+  }, ['path','mode']),
   response: object({
     id, nodes: { type: 'object' }, clipId: id,
     clips: { type: 'array', items: object({ id, name: text, keys: { type: 'array', items: text } }, ['id', 'name', 'keys']) },
@@ -25,7 +23,7 @@ export const glbImportOperation = {
   }, ['id', 'nodes', 'clips', 'warnings']),
 };
 
-async function readSource(path, signal) {
+export async function readSource(path, signal) {
   if (!isAbsolute(path) || path.includes('\0')) throw new OperationError('INVALID_PARAMETERS', 'Provide an absolute Mac file path.');
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -47,9 +45,9 @@ async function readSource(path, signal) {
   }
 }
 
-async function convert(bytes, signal) {
+export async function convert(bytes, signal, native = false) {
   signal?.throwIfAborted();
-  const worker = new Worker(new URL('./glb-import-worker.js', import.meta.url), { workerData: bytes });
+  const worker = new Worker(new URL('./glb-import-worker.js', import.meta.url), { workerData: { bytes, native } });
   const listener = new AbortController();
   try {
     const result = await new Promise((resolve, reject) => {
@@ -98,8 +96,7 @@ async function installAssets(plan, signal, save) {
   });
 }
 
-export async function importGlb(params, signal, transaction) {
-  const plan = await convert(await readSource(params.path, signal), signal);
+export async function installEditableModel(plan, params, signal, transaction) {
   const label = params.label ?? (basename(params.path).replace(/\.glb$/i, '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 100) || 'Imported GLB');
   const clipIndex = params.clip === undefined ? (plan.clips.length ? 0 : null) : params.clip;

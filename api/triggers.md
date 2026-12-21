@@ -51,8 +51,8 @@ Use the returned volume ID in a spatial trigger.
 
 | Action types | Target and additional fields |
 | --- | --- |
-| `animation.play`, `animation.pause`, `animation.resume`, `animation.seek` | Animation ID. Seek takes `time` in seconds. |
-| `animation.setLayer`, `animation.crossfade` | Blend [transform clip layers](animation.md#layers-and-crossfades), optionally masking the affected joints. |
+| `animation.play`, `animation.pause`, `animation.resume`, `animation.stop`, `animation.seek` | Animation ID. Stop pauses at zero. Seek takes `time` in seconds. |
+| `animation.setWeight`, `animation.crossfade` | Blend [transform clip weights](animation.md#weights-and-crossfades), optionally masking the affected joints. |
 | `particles.play`, `particles.pause`, `particles.resume`, `particles.reset` | Emitter object ID. |
 | [`sound.play`, `sound.stop`](sound.md#sound-effects) | Play an uploaded sound with optional volume, anchor and channel, or stop a named channel. |
 | [`particles.burst`](particles.md#particle-bursts) | World-space emitter ID, integer `count`, a [position expression](#shared-position-expressions) and optional contact-normal direction for cast or collision triggers. |

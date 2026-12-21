@@ -13,7 +13,7 @@ function instantiate(template, id, placement, now) {
   }));
   const animations = template.animations.map(track => ({
     ...track, id: allocate(track.id), targetId: allocate(track.targetId),
-    ...(track.syncId && { syncId: allocate(track.syncId) }),
+    ...(track.playerId && { playerId: allocate(track.playerId) }),
     playback: { ...track.playback, anchor: now },
   }));
   const behaviors = structuredClone(template.behaviors);
@@ -33,7 +33,7 @@ function instantiate(template, id, placement, now) {
   return { summary, nodes, animations, behaviors, components: Object.fromEntries(keys) };
 }
 
-export function createSpawning(meshes, textures, install, uninstall, refresh) {
+export function createSpawning(meshes, textures, install, uninstall, refresh, models) {
   const live = new Map();
   const history = [], createMs = [], retireMs = [];
   function sample(series, start) {
@@ -75,6 +75,7 @@ export function createSpawning(meshes, textures, install, uninstall, refresh) {
     }
     try {
       for (const template of assemblies) for (const node of template.nodes) {
+        preload(models, node.modelId);
         preload(meshes, node.meshId);
         preload(textures, node.material?.textureId);
       }

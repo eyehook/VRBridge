@@ -1,18 +1,21 @@
 # VRBridge handoff
 
-December 20, 2026 · `main` · `0.3.55`
+December 21, 2026 · `main` · `0.3.57`
 
 ## Changes
 
-[Dynamic point and directional shadows](api/scene.md) now support adjustable nine-sample PCF. Dynamic and [baked directional shadows](api/shadows.md) default to bilinear interpolation of depth comparison results, including at zero softness. Set `filter` to `nearest` to opt out. The API validates both controls. Updated the guides and regression tests.
+Scene objects and Blender characters share a Three.js mixer and weighted blending. Each player owns one clock. Players start paused unless explicitly configured to play. The [animation API](api/animation.md) covers synchronized channels, followers, model clips and the intact and editable modes of `model.import`. VRBridge retains route timing, controls, interaction and offline playback.
 
-The Git-ignored local orrery has 27 animations and one moving Sun with medium point shadows, 20 m coverage, a 30 Hz cap, linear filtering and zero softness. The stationary baked baseline remains in the local `orrery-static-skylight` archive.
+Scene format 11 is required. All five bundled scenes were converted. Older saves have no compatibility layer.
 
 ## Verification
 
-All 224 tests passed. Compared nearest and linear desktop captures at softness 1.5. Switched filters, softness and refresh cap live on Quest. With the final settings the 90 Hz XR viewer recorded 1,305 frames over 15 seconds (87 fps), median interval 11.06 ms, p95 16.85 ms, 71 estimated missed frames and 25.13 shadow updates per second. This single window does not isolate filtering cost.
+All 227 tests passed. Loaded all five example scenes. Ran the [headless benchmarks](benchmarks/native-animation.md) on Apple M2 with rigid, synthetic skinned and Blender fixtures at 1, 10, 25 and 50 instances.
 
 ## Remaining work
+
+Run the animation benchmark matrix on Quest 3, including visual checks, GPU timings where available, missed frames and memory across repeated spawn cycles.
+
 
 Compare both filters on Quest at zero and positive softness with matching animation and refresh settings. Inspect cube face seams in motion. Run the [baked shadow headset checks](benchmarks/baked-shadows.md#outstanding-checks). Check stereo overlay placement, headset filter cost and offline lock behavior. Point-light baking and same-light hybrid shadows remain outside v1.
 

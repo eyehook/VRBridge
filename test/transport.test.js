@@ -185,7 +185,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
   const { version: threeVersion } = JSON.parse(await readFile(source('node_modules/three/package.json'), 'utf8'));
   const threePath = `/vendor/three/${threeVersion}`;
   assert.ok(viewerHTML.includes(`"three":"${threePath}/three.module.js"`));
-  assert.ok(viewerHTML.includes(`"three/addons/geometries/":"${threePath}/geometries/"`));
+  assert.ok(viewerHTML.includes(`"three/addons/":"${threePath}/"`));
   const vendorCache = 'public, max-age=31536000, immutable';
   for (const name of ['three.module', 'three.core']) {
     const module = await fetch(`${base}${threePath}/${name}.js`);
@@ -361,9 +361,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'scene.create', 'scene.update', 'scene.get', 'scene.list', 'scene.delete', 'environment.get', 'environment.update', 'environment.reset', 'scene.getLocomotion', 'scene.setLocomotion', 'scene.clear',
     'terrain.getHeight',
     'clip.create', 'clip.get', 'clip.list', 'clip.delete', 'clip.bind',
-    'animation.clip', 'animation.listClips', 'animation.setClipRoute', 'animation.deleteClip',
     'animation.create', 'animation.update', 'animation.get', 'animation.list', 'animation.delete',
-    'animation.play', 'animation.resume', 'animation.pause', 'animation.seek', 'animation.follow',
+    'animation.play', 'animation.resume', 'animation.stop', 'animation.pause', 'animation.seek',
     'path.create', 'path.get', 'path.list', 'path.delete', 'path.sample', 'scene.getTransform', 'scene.inspectTransform',
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'sound.upload', 'sound.list', 'sound.delete',
@@ -380,8 +379,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'navigation.findPath', 'navigation.nearestPoint', 'navigation.raycast', 'navigation.distanceToWall', 'navigation.moveAlongSurface', 'navigation.randomReachable',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
     'navigation.inspect', 'navigation.stats', 'navigation.debug',
-    'spawn.stats', 'spawn.list', 'spawn.inspect', 'volume.inspect', 'animation.inspectClip', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'physics.raycast', 'physics.raycastAll', 'physics.shapeCast', 'physics.inspect', 'physics.stats', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
-    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch', 'scene.importGlb',
+    'spawn.stats', 'spawn.list', 'spawn.inspect', 'volume.inspect', 'animation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'physics.raycast', 'physics.raycastAll', 'physics.shapeCast', 'physics.inspect', 'physics.stats', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
+    'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch', 'model.import', 'model.get', 'model.list',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
     'texture.upload', 'texture.list', 'mesh.list', 'terrain.upload', 'terrain.list',
   ]);
@@ -531,11 +530,12 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     behaviorProperties: { position: true, visible: false, emission: false } });
 
   const track = await call('animation.create', {
-    targetId: movedArch.id, property: 'position', loop: 'repeat',
+    targetId: movedArch.id, property: 'position', loop: 'repeat', startup: 'playing',
     keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 20, value: [0, 1, 0] }],
   });
   assert.equal(track.success, true, JSON.stringify(track.error));
   const animationId = track.result.id;
+  await call('animation.pause', { id: animationId });
   assert.equal((await call('animation.seek', { id: animationId, time: 5 })).result[0].playback.time, 5);
   assert.equal((await call('animation.play', { id: animationId })).result[0].playback.status, 'playing');
 
@@ -877,9 +877,9 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual((await call('group.get', { id: 'Assembly' })).result, { group, children: [collection.id] });
     assert.deepEqual((await call('instances.get', { id: collection.id, limit: 1 })).result, instances);
     const { result: [restoredPath, restoredScale] } = await call('animation.list', { targetId: 'Assembly' });
-    assert.deepEqual(restoredScale, scaleTrack);
-    assert.equal(restoredPath.playback.status, 'playing');
-    assert.deepEqual({ ...restoredPath, playback: track.playback }, track);
+    assert.deepEqual((await call('animation.get', { id: restoredScale.id })).result, scaleTrack);
+    assert.equal(restoredPath.playback.status, 'paused');
+    assert.deepEqual((await call('animation.get', { id: restoredPath.id })).result, track);
     await call('animation.pause', { id: track.id });
     await call('animation.seek', { id: track.id, time: 0 });
     await call('animation.seek', { id: scaleTrack.id, time: 1 });
@@ -940,7 +940,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(mesh.getWorldPosition(new Vector3()).toArray(), [3, 3, 0]);
 
     const manifest = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
-    assert.equal(manifest.format, 9);
+    assert.equal(manifest.format, 11);
     assert.deepEqual(manifest.objects.find(object => object.id === group.id), group);
     assert.deepEqual(manifest.objects.find(object => object.id === child.id), child);
   });
@@ -1767,11 +1767,11 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         targetId: id, distanceOffset: -index, orientation: { mode: index === 1 ? 'upright' : 'tangent' },
       })),
     };
-    assert.equal((await call('animation.follow', {
+    assert.equal((await call('animation.create', {
       ...followerParams, followers: [followerParams.followers[0], followerParams.followers[0]],
     })).error.code, 'INVALID_PARAMETERS');
     assert.deepEqual(await run('animation.list'), []);
-    const { syncId, tracks } = await run('animation.follow', followerParams);
+    const { id: player, tracks } = await run('animation.create', followerParams);
     assert.equal(tracks.length, 3);
     assert.equal((await call('path.delete', { id: route.id })).error.code, 'INVALID_PARAMETERS');
 
@@ -1812,7 +1812,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
         assert.ok(facing.dot(new Vector3(...samples[index].tangent)) > 0.999999);
       }
     }
-    async function seek(time, selector = { syncId }) {
+    async function seek(time, selector = { id: player }) {
       const updated = once(socket, 'message');
       const result = await run('animation.seek', { ...selector, time });
       await updated;
@@ -1840,26 +1840,29 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     for (const [index, name] of names.entries()) {
       assert.ok(rendered.getObjectByName(name).position.distanceTo(new Vector3(...dwell.samples[index].position)) < 1e-6);
     }
-    const playing = await run('animation.play', { syncId });
+    const playing = await run('animation.play', { id: player });
     assert.equal(playing.length, 3);
     assert.ok(playing.every(track => track.playback.status === 'playing' && track.playback.time === playing[0].playback.time));
     const paused = await run('animation.pause', { targetId: entities[1].id });
     assert.ok(paused.every(track => track.playback.status === 'paused' && track.playback.time === paused[0].playback.time));
-    const resumed = await run('animation.resume', { syncId });
+    const resumed = await run('animation.resume', { id: player });
     assert.ok(resumed.every(track => track.playback.status === 'playing'));
 
     socket.terminate();
     await stopBridge();
     const saved = JSON.parse(await readFile(join(checkout, 'scene-data', 'scene.json'), 'utf8'));
     assert.equal(saved.paths.length, 1);
-    assert.ok(saved.animations.every(track => track.pathId === route.id && !Object.hasOwn(track, 'path')));
+    assert.equal(saved.animations.length, 2);
+    assert.deepEqual(saved.animations.map(player => player.channels.length), [3, 1]);
+    assert.ok(saved.animations.flatMap(player => player.channels).every(track => track.pathId === route.id && !Object.hasOwn(track, 'path')));
     base = await startBridge(4096);
     assert.deepEqual(await run('path.get', { id: route.id }), route);
-    const restored = await run('animation.pause', { syncId });
+    const restored = await run('animation.pause', { id: player });
     assert.deepEqual(restored.map(track => track.id), tracks.map(track => track.id));
     assert.ok(restored.every(track => track.playback.time === restored[0].playback.time));
     assert.equal((await run('animation.get', { id: independentTrack.id })).pathId, route.id);
-    for (const track of [...tracks, independentTrack]) await run('animation.delete', { id: track.id });
+    await run('animation.delete', { id: player });
+    await run('animation.delete', { id: independentTrack.id });
     await run('path.delete', { id: route.id });
     assert.deepEqual(await run('path.list'), []);
     await run('scene.clear');
@@ -2145,7 +2148,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await run('animation.create', {
       targetId: child.id, property: 'position', keyframes: [{ time: 0, value: [10, 0, 0] }, { time: 1, value: [20, 0, 0] }],
     });
-    await run('animation.clip', {
+    await run('animation.create', {
       name: 'Walk and turn', times: [0, 1, 2],
       route: { targetId: outer.id, path: { points: [[2, 3, -4], [2, 3, -6]],
         closed: false, interpolation: 'linear' }, motion: { mode: 'constant-speed', speed: 1 },
@@ -2274,19 +2277,19 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     assert.deepEqual(await readFile(scenePath), saved);
     assert.deepEqual(await state(), { connected: false });
 
-    const invalidSource = await call('scene.importGlb', { path: fixturePng });
+    const invalidSource = await call('model.import', { mode: 'editable', path: fixturePng });
     assert.equal(invalidSource.error.code, 'INVALID_GLB');
-    const imported = await run('scene.importGlb', { path: join(exportDir, 'in-place.glb'), label: 'Imported walk', clip: 1 });
+    const imported = await run('model.import', { mode: 'editable', path: join(exportDir, 'in-place.glb'), label: 'Imported walk', clip: 1 });
     assert.equal(imported.clips.length, 2);
     assert.equal(imported.clips[1].name, 'Walk and turn');
     assert.equal(Object.keys(imported.nodes).length, 3);
-    const duplicate = await call('scene.importGlb', { path: join(exportDir, 'in-place.glb'), label: 'Imported walk' });
+    const duplicate = await call('model.import', { mode: 'editable', path: join(exportDir, 'in-place.glb'), label: 'Imported walk' });
     assert.equal(duplicate.success, false);
     const meshCount = (await run('mesh.list')).length;
-    const reused = await run('scene.importGlb', { path: join(exportDir, 'in-place.glb'), label: 'Another walk', clip: null });
+    const reused = await run('model.import', { mode: 'editable', path: join(exportDir, 'in-place.glb'), label: 'Another walk', clip: null });
     assert.equal(reused.clipId, undefined);
     assert.equal((await run('mesh.list')).length, meshCount);
-    const textured = await run('scene.importGlb', { path: join(exportDir, 'independent.glb'), label: 'Imported props' });
+    const textured = await run('model.import', { mode: 'editable', path: join(exportDir, 'independent.glb'), label: 'Imported props' });
     const props = await Promise.all(Object.values(textured.nodes).map(id => run('scene.get', { id })));
     const texturedMesh = props.find(object => object.material?.textureId);
     assert.equal(texturedMesh.material.color, '#224466');
@@ -2298,8 +2301,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     await rm(join(exportDir, 'in-place.glb'));
     await stopBridge();
     base = await startBridge(4096);
-    await run('animation.pause', { syncId: imported.clipId });
-    await run('animation.seek', { syncId: imported.clipId, time: 1 });
+    await run('animation.pause', { id: imported.clipId });
+    await run('animation.seek', { id: imported.clipId, time: 1 });
     const clip = await run('clip.get', { id: imported.clips[1].id });
     const targetId = imported.nodes[clip.clip.channels[0].targetId];
     const pose = await run('scene.getTransform', { id: targetId });
@@ -2483,4 +2486,121 @@ test('directional bake planning, locked ancestors, atomic batch, stale selection
   assert.ok(result.deleted.length);
   assert.equal(result.failed.length, 0);
   assert.equal((await run('shadow.inspect', { lightId: a })).freshness, 'current');
+});
+
+test('native skin and morph clips persist, clone and export intact', async t => {
+  const { fixture } = await import('../benchmarks/model-fixture.js');
+  const bridge = await bridgeFixture(t);
+  let base = await bridge.startBridge(16384);
+  async function run(operation, params = {}) {
+    const result = await (await fetch(base + '/execute', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, params }),
+    })).json();
+    assert.equal(result.success, true, operation + ' ' + JSON.stringify(result.error));
+    return result.result;
+  }
+  const path = join(bridge.checkout, 'model.glb');
+  const bytes = Buffer.from(await fixture());
+  await writeFile(path, bytes);
+  const model = await run('model.import', { path });
+  assert.equal(model.bones, 64);
+  assert.equal(model.morphTargets, 1);
+  assert.equal(model.clips.length, 2);
+  const bad = Buffer.from(bytes);
+  const header = JSON.parse(bad.toString('utf8', 20, 20 + bad.readUInt32LE(12)));
+  const joints = header.accessors[header.meshes[0].primitives[0].attributes.JOINTS_0];
+  const offset = 28 + bad.readUInt32LE(12) + (header.bufferViews[joints.bufferView].byteOffset ?? 0) + (joints.byteOffset ?? 0);
+  bad[offset] = 255;
+  await writeFile(path, bad);
+  const rejected = await (await fetch(base + '/execute', {
+    method: 'POST', headers: { 'Content-Type':'application/json' },
+    body: JSON.stringify({ operation:'model.import', params:{ path } }),
+  })).json();
+  assert.equal(rejected.error.code, 'INVALID_GLB');
+  assert.deepEqual(await run('model.list'), [model.id]);
+  const operations = [
+    { operation:'group.create', as:'actor', params:{ label:'Actor', modelId:model.id, castShadow:true } },
+    { operation:'animation.create', as:'turn', params:{ targetId:{ $ref:'actor' }, property:'model',
+      modelClip:'Turn1', weight:.5, startup:'paused' } },
+  ];
+  assert.equal((await run('scene.validateBatch', { operations })).valid, true);
+  assert.deepEqual(await run('animation.list'), []);
+  const { aliases } = await run('scene.applyBatch', { operations });
+  const root = await run('scene.get', { id:aliases.actor });
+  assert.ok((await run('scene.dependencies', { kind:'model', id:model.id })).inbound.length);
+  const track = await run('animation.get', { id:aliases.turn });
+  const invalidMask = await run('scene.validateBatch', { operations: [
+    { operation:'animation.create', params:{ targetId: root.id, property:'model', modelClip:'Turn1', mask:['missing'] } },
+  ] });
+  assert.equal(invalidMask.valid, false);
+  assert.equal((await run('animation.list')).length, 1);
+  await run('animation.seek', { id: track.id, time: .7 });
+  const ride = await run('animation.create', {
+    times: [0,1], loop: 'once', startup: 'paused',
+    route: { targetId: root.id, path: { interpolation: 'linear', closed: false, points: [[0,0,0],[0,0,-3]] },
+      motion: { mode: 'distance-time', keyframes: [{time:0,distance:0},{time:3,distance:3},{time:4,distance:3}] } },
+    channels: [{ targetId: root.id, property: 'model', modelClip: 'Turn-1', mask: ['Body'],
+      phases: [{ mode:'distance', from:0, to:1, metersPerCycle:1, stop:{mode:'blend',distance:.5,pose:0} },
+        { mode:'time', from:0, to:0 }] }],
+  });
+  const template = await run('assembly.capture', { group: root.id, name: 'Actor template' });
+  const exported = await run('scene.exportGlb', { ids: [root.id], filename: 'actor' });
+  assert.deepEqual(await readFile(exported.path), bytes);
+  await bridge.stopBridge();
+  base = await bridge.startBridge(16384);
+  assert.equal((await run('animation.get', { id: track.id })).playback.time, 0);
+  assert.deepEqual(await run('model.get', { id: model.id }), model);
+  assert.deepEqual(Buffer.from(await (await fetch(base + '/models/' + model.id)).arrayBuffer()), bytes);
+  const version = (await readFile(join(bridge.checkout, 'VERSION'), 'utf8')).trim();
+  const { token } = await (await fetch(base + '/session', {
+    headers: { 'X-VRBridge-Client': '1', 'X-VRBridge-Version': version },
+  })).json();
+  const socket = new WebSocket(base.replace('http:', 'ws:') + '/live?version=' + version, token, { origin: base });
+  const snapshot = JSON.parse((await once(socket, 'message'))[0]);
+  socket.close();
+  const world = new Scene();
+  const renderer = createSceneRenderer(world);
+  const registry = createRegistry();
+  renderer.registerBehaviors(registry);
+  const request = globalThis.fetch;
+  const loads = t.mock.method(globalThis, 'fetch', (url, options) => request(new URL(url,base), options));
+  await renderer(snapshot);
+  await bridge.stopBridge();
+  const act = async (...actions) => {
+    const reply = await registry.dispatch({ requestId: 'offline', operation: 'action.execute', params: { actions } });
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    assert.ok(!reply.result.error, JSON.stringify(reply.result.error));
+    return reply.result;
+  };
+  const { spawns } = await act({ type: 'assembly.spawn', target: template.id, position: [0,0,-2] },
+    { type: 'animation.seek', target: track.id, time: .6 });
+  renderer.tick(performance.now());
+  const bodies = world.getObjectsByProperty('name','Body');
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies.every(body => body.castShadow));
+  assert.equal(bodies[0].geometry,bodies[1].geometry);
+  assert.notEqual(bodies[0].skeleton,bodies[1].skeleton);
+  await act({ type: 'spawn.despawn', target: { ref: 'spawn', id: spawns[0].id } });
+  assert.equal(world.getObjectsByProperty('name','Body').length, 1);
+  assert.equal(loads.mock.calls.filter(call => call.arguments[0].startsWith('/models/')).length, 1);
+  const { instantiateModel } = await import('../client/model.js');
+  const source = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length), '');
+  const parents = [new Object3D(), new Object3D()];
+  const instances = parents.map(parent => instantiateModel(source, parent, { release() {} }));
+  const pose = { ...track, playback: { phase: .7, status: 'paused', speed: 1, anchor: 0 } };
+  instances[0].evaluate([pose], 0, row => row.weight);
+  const body = parents[0].getObjectByName('Body');
+  assert.ok(Math.abs(body.morphTargetInfluences[0] - .35) < 1e-6);
+  assert.ok(body.skeleton.bones[0].quaternion.z > 0);
+  assert.equal(parents[1].getObjectByName('Body').morphTargetInfluences[0], 0);
+  const gait = ride.tracks.find(row => row.modelClip);
+  const motion = [{ ...gait, playback: { phase: 2.75, status: 'paused', speed: 1, anchor: 0 } }];
+  instances[0].evaluate(motion, 0, () => 1);
+  assert.ok(Math.abs(body.morphTargetInfluences[0] - .375) < 1e-6);
+  motion[0].playback.phase = 3.5;
+  instances[0].evaluate(motion, 0, () => 1);
+  assert.equal(body.morphTargetInfluences[0], 0);
+  instances[0].evaluate([], 0, () => 1);
+  assert.equal(body.morphTargetInfluences[0], 0);
+  for (const instance of instances) instance.dispose();
 });

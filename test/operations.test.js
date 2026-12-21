@@ -651,7 +651,7 @@ test('directional tracks preserve world offsets and fire saved completion trigge
     initial: { objects: [], nextId: 0 },
     save: async definition => { saved = JSON.parse(JSON.stringify(definition)); },
     async publish(message) {
-      if (message.type === 'scene.playback') playing = message.tracks[0].playback;
+      if (message.type === 'scene.playback') playing = message.players[0].playback;
       await render(message);
     },
   });

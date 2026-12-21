@@ -9,27 +9,27 @@ import { packAnimations } from '../server/animation-assets.js';
 import { animationDecoder } from '../client/animation-assets.js';
 
 const keyframes = [{ time: 0, value: 1 }, { time: Math.PI, value: 2, easing: 'linear' }];
-const animations = [{ id: 'a', keyframes }, { id: 'b', keyframes: structuredClone(keyframes) }];
+const animations = ['a','b'].map(id => ({ id, startup: 'paused', easing: 'linear', loop: 'once', speed: 1, duration: Math.PI, keyframes: structuredClone(keyframes) }));
 const assemblies = [{ animations: [structuredClone(animations[0])] }];
 const clipAssets = [{ id: 'c', clip: { times: [0, Math.PI], channels: [{ values: [1, 2] }] } }];
 
-test('format 9 shares samples, rolls back and retires unreferenced files', async t => {
+test('format 11 shares samples, rolls back and retires unreferenced files', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'clip-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'scene.json');
   const files = () => readdir(join(dir, 'clips'));
   const templates = [...assemblies, { clips: [{ key: 'walk', clip: clipAssets[0].clip }] }];
-  const legacy = JSON.stringify({ format: 7, objects: [], nextId: 0, animations, assemblies: templates, clipAssets });
+  const legacy = JSON.stringify({ format: 10, objects: [], nextId: 0, animations, assemblies: templates, clipAssets });
   await writeFile(file, legacy);
-  await assert.rejects(openSceneStorage(dir), error => error.cause.message.includes('Expected format 9'));
+  await assert.rejects(openSceneStorage(dir), error => error.cause.message.includes('Expected format 11'));
   assert.equal(await readFile(file, 'utf8'), legacy);
   await rm(file);
   const original = await openSceneStorage(dir);
   await original.save({ ...original.initial, animations, assemblies: templates, clipAssets, paths: [] });
   const manifest = JSON.parse(await readFile(file));
-  assert.equal(manifest.format, 9);
+  assert.equal(manifest.format, 11);
   assert.equal((await files()).length, 2);
-  assert.equal(manifest.animations[0].keyframes, manifest.assemblies[0].animations[0].keyframes);
+  assert.equal(manifest.animations[0].channels[0].keyframes, manifest.assemblies[0].animations[0].channels[0].keyframes);
   const storage = await openSceneStorage(dir);
   const { initial } = storage;
   assert.deepEqual(initial.animations, animations);
@@ -54,7 +54,7 @@ test('format 9 shares samples, rolls back and retires unreferenced files', async
 test('snapshot, incremental edits and templates share samples with independent clocks', () => {
   const { decode, signature } = animationDecoder();
   const send = message => decode(JSON.parse(JSON.stringify(packAnimations(message))));
-  assert.throws(() => decode({ type: 'scene.snapshot', animations }), /Missing animation samples/);
+  assert.throws(() => decode({ type: 'scene.snapshot', animations: [{id:'a', channels:animations.map(({id,keyframes}) => ({id:'c'+id,keyframes}))}] }), /Missing animation samples/);
   const snapshot = send({ type: 'scene.snapshot', animations, assemblies });
   const [a, b] = snapshot.animations;
   assert.equal(a.keyframes, b.keyframes);

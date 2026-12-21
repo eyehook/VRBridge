@@ -115,7 +115,7 @@ function bindClip(preset, route) {
 export function assemblyValidation(template) {
   return {
     nodes: instantiateNodes(template, 'Template validation'),
-    clips: (template.clips ?? []).map(({ clip }) => ({ operation: 'animation.clip', params: bindClip(clip) })),
+    clips: (template.clips ?? []).map(({ clip }) => ({ operation: 'animation.create', params: bindClip(clip) })),
   };
 }
 
@@ -200,7 +200,7 @@ export function registerAssemblies({ operations, registry, mutate, getTemplates,
       if (route && !preset.route) reject('Route overrides require a routed clip preset.');
       clipAlias = 'assemblyClip';
       while (nodes.has(clipAlias)) clipAlias += '_';
-      rows.push({ operation: 'animation.clip', as: clipAlias, params: bindClip(preset, route) });
+      rows.push({ operation: 'animation.create', as: clipAlias, params: bindClip(preset, route) });
     } else if (route) reject('Select a clip preset to override its route.');
     const { aliases } = await transaction(rows, signal, true);
     const clipId = clipAlias ? aliases[clipAlias] : undefined;

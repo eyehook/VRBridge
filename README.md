@@ -88,7 +88,7 @@ Use [atomic batches](api/scene.md#validate-a-planned-scene-update) to build a co
 
 Meshes, groups, instance collections, and particle emitters can follow another group, the player’s locomotion frame, the headset, or a controller grip. Use the child’s local transform to set its offset. Choose full orientation inheritance, yaw only, or position following without parent rotation. See [parenting operations and examples](api/scene.md#parenting).
 
-The bridge reads and writes only manifest format 9 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](api/scene.md#lighting) to edit them or attach a point light to a moving group.
+The bridge reads and writes only manifest format 11 and leaves incompatible manifests intact. New scenes start with one hemisphere and one directional light. Use the [lighting API](api/scene.md#lighting) to edit them or attach a point light to a moving group.
 
 At startup the bridge checks referenced meshes, textures, and terrain. Warnings identify unavailable assets and their affected scene components. Missing meshes are omitted from rendering, object textures fall back to the base material, and unavailable floor and sky textures use their default appearances. Unavailable active terrain falls back to the flat floor. Scatter collections that depend on unavailable terrain keep their recipes, but their placements are unavailable until the terrain is restored and the bridge restarted, or the recipe is replaced. These fallbacks preserve the saved asset references.
 
@@ -98,13 +98,17 @@ Use `scene.create` with `type: "particleEmitter"` to make snowfall, fountains, s
 
 Use `scene.update` to tune emission and appearance or set `particles.enabled` to false so the effect dissipates. `particles.pause`, `particles.resume`, and `particles.reset` control the simulation independently of the emitter’s transform animation. See the [particle emitter API and examples](api/particles.md#particle-emitters).
 
+## Animated models
+
+Use [model.import](api/animation.md#blender-models) for a self-contained Blender GLB with skeletal, rigid or shape-key animation. Create groups sharing the model ID and bind named clips with independent timing, masks and weights. Format 11 replaces ordered layers with weighted blending. See the [headless benchmarks and pending Quest checks](benchmarks/native-animation.md).
+
 ## Transform animation
 
 Ask Codex to spin an object once every five seconds, move it to a spatial mark, or make an entire instance collection sway. Position, rotation, and scale tracks can play together. Set a custom pivot for a hinge, a clock hand, or growth from the base of an object. Pause or seek to inspect a pose. Delete a track to remove it from the scene and reveal the authored value.
 
 Use a linear or Catmull–Rom path to move a mesh, group, or instance collection at a fixed speed, slow down for a stop and dwell, or reach points at exact times. Follow the path in 3D or keep the target upright. Routes can stay in world coordinates or move with a parent frame. See the [path animation examples](api/animation.md#path-animation).
 
-VRBridge saves track definitions automatically. Restarting the bridge starts saved repeat and ping-pong tracks from time zero. One-shot tracks load paused at zero. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](api/animation.md#transform-animation).
+VRBridge saves track definitions automatically. All players start paused at zero on creation and reload unless you set `startup:"playing"`. Reconnecting a viewer to a running bridge continues live playback. See the [animation API](api/animation.md#transform-animation).
 
 ## Architecture
 

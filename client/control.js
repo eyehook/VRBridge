@@ -107,6 +107,14 @@ export function createControls(pressables, playerMotion) {
     for (const track of tracks) {
       const state = track.control;
       if (!state) continue;
+      if (track.modelClip) {
+        if (state.pending && track.previous !== undefined && track.previous !== track.playback.phase) {
+          state.timing.firstChangedFrameMs = performance.now();
+          state.pending = false;
+        }
+        track.previous = track.playback.phase;
+        continue;
+      }
       const value = evaluator[track.property];
       if (!track.previous) track.previous = value.clone();
       if (state.pending && !track.previous.equals(value)) {

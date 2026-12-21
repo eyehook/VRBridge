@@ -1,10 +1,12 @@
+import { modelSummary } from './models.js';
 import { animationId } from './animation-assets.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix3, Quaternion, Vector3 } from 'three';
 import { animationEasing as easing, animationTime as time, pathMotion as motion, relativePosition, rgb, tuple,
   worldPath as path, worldPosition as vector } from '../client/api-schema.js';
 import { compilePath, pathLength, samplePath } from '../client/path-animation.js';
-import { controlPlayback, playbackAt, synchronizedTracks } from '../client/animation.js';
+import { controlPlayback, playbackAt } from '../client/animation.js';
+import { indexPlayers, selectPlayers, initialPlayback } from '../client/animation-player.js';
 import { invalid, object, OperationError } from '../client/operations.js';
 
 export const maxAnimationTracks = 4096;
@@ -22,7 +24,8 @@ const keyframes = (items, maxItems = 256) => ({ type: 'array', minItems: 2, maxI
 export const maxClipTimes = 2048;
 const frame = object({ time, value: { oneOf: [vector, quaternion, angle, rgb] }, easing }, ['time', 'value']);
 const inputFrame = { oneOf: [frame, object({ time, destination, easing }, ['time', 'destination'])] };
-const options = { name, easing, loop, speed };
+const startup = { enum: ['paused','playing'] };
+const options = { name, easing, loop, speed, startup };
 const pathSpace = { enum: ['world', 'parent'] };
 const roll = object({ interpolation: { enum: ['linear', 'smooth'] },
   points: keyframes(object({ distance: { type: 'number', minimum: 0 }, degrees: angle }, ['distance', 'degrees'])),
@@ -40,13 +43,30 @@ const stop = { oneOf: [
 const phase = object({ metersPerCycle: positive, stop, mode: { enum: ['time', 'distance'] }, from: time, to: time,
   cycles: { type: 'integer', minimum: 1, maximum: 1024 } }, ['mode', 'from', 'to']);
 const phases = { type: 'array', minItems: 1, maxItems: 512, items: phase };
-const layer = object({ order: { type: 'integer', minimum: 1, maximum: 32 },
-  weight: { type: 'number', minimum: 0, maximum: 1 } }, ['order', 'weight']);
-const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame, maxClipTimes), syncId: id,
-  drive, phases, layer, assetId: id };
+const weight = { type: 'number', minimum: 0, maximum: 1 };
+const blend = { enum: ['normal', 'additive'] };
+const modelOptions = { property: { enum: ['model'] }, modelClip: reference, weight,
+  mask: { type: 'array', items: reference, minItems: 1, maxItems: 128 },
+  blend };
+const modelTrack = { ...common, ...modelOptions, playerId: id, assetId: id, drive, phases, clipDuration: time, clipIndex: { type: 'integer', minimum: 0, maximum: 31 } };
+const modelRequired = [...required, 'modelClip', 'clipIndex'];
+export function validateModelTrack(track, summary) {
+  const clip = summary.clips.find(row => row.name === track.modelClip);
+  const duration = track.clipDuration ?? track.duration;
+  if (!clip || (track.clipIndex !== undefined && summary.clips[track.clipIndex] !== clip) ||
+      (duration !== undefined && duration !== clip.duration)) {
+    reject('Unknown model clip or incorrect duration. Check model.get for available clips.');
+  }
+  if (track.mask && (new Set(track.mask).size !== track.mask.length || track.mask.some(name => !clip.nodes.includes(name)))) {
+    reject('Mask must list distinct animated nodes in this model clip.');
+  }
+  return clip.duration;
+}
+const keyframeTrack = { ...common, property, axis: vector, space, keyframes: keyframes(frame, maxClipTimes), playerId: id,
+  drive, phases, weight, blend, assetId: id };
 
 const pathTrack = { ...common, property: { enum: ['position'] }, space: pathSpace, path, motion, orientation, length: distance,
-  pathId: id, syncId: id, distanceOffset: angle, clip: { enum: [true] }, assetId: id };
+  pathId: id, playerId: id, distanceOffset: angle, clip: { enum: [true] }, assetId: id };
 const translation = object({ direction: vector, speed: { type: 'number', minimum: 0.001, maximum: 1000 } },
   ['direction', 'speed']);
 const translationOptions = { translation, duration: { oneOf: [{ ...time, exclusiveMinimum: 0 }, { type: 'null' }] } };
@@ -62,25 +82,29 @@ const transformSchema = object({
   position: tuple(3), rotation: tuple(4), scale: { oneOf: [{ type: 'number', exclusiveMinimum: 0 }, tuple(3)] },
 }, ['position', 'rotation', 'scale']);
 const worldPose = object({ position: tuple(3), matrix: tuple(16) }, ['position', 'matrix']);
-const savedTrack = { oneOf: [object(keyframeTrack, keyframeRequired), object(pathTrack, pathRequired),
+const savedTrack = { oneOf: [object(modelTrack, modelRequired), object(keyframeTrack, keyframeRequired), object(pathTrack, pathRequired),
   object(translationTrack, translationRequired)] };
 const playbackSchema = object({
   status: { enum: ['playing', 'paused', 'completed'] }, time: { type: 'number', minimum: 0 }, direction: { enum: [-1, 1] },
 }, ['status', 'time', 'direction']);
 const info = { oneOf: [
+  object({ ...modelTrack, playback: playbackSchema }, [...modelRequired, 'playback']),
   object({ ...keyframeTrack, playback: playbackSchema }, [...keyframeRequired, 'playback']),
   object({ ...pathTrack, playback: playbackSchema }, [...pathRequired, 'playback']),
   object({ ...translationTrack, playback: playbackSchema }, [...translationRequired, 'playback']),
 ] };
 const list = { type: 'array', items: info };
 const selector = { oneOf: [object({ id }, ['id']), object({ targetId: reference }, ['targetId']),
-  object({ all: { enum: [true] } }, ['all']), object({ syncId: id }, ['syncId'])] };
+  object({ all: { enum: [true] } }, ['all'])] };
 const control = (operation, description, parameters = selector) =>
   ({ name: `animation.${operation}`, description, parameters, response: list });
-const clipChannel = object({ targetId: reference, property, axis: vector, space, name,
-  values: keyframes(frame.properties.value, maxClipTimes), easing, phases }, ['targetId', 'property', 'values']);
+const clipChannel = { oneOf: [
+  object({ targetId: reference, ...modelOptions, phases }, ['targetId', 'property', 'modelClip']),
+  object({ targetId: reference, property, axis: vector, space, name, blend, times: keyframes(time, maxClipTimes),
+  values: keyframes(frame.properties.value, maxClipTimes), easing, phases }, ['targetId', 'property', 'values']),
+] };
 const clipRoute = object({ targetId: reference, path, motion, orientation }, ['targetId', 'path', 'motion']);
-export const clipParameters = object({ ...options, layer, times: keyframes(time, maxClipTimes),
+export const clipParameters = object({ ...options, weight, times: keyframes(time, maxClipTimes),
   channels: { type: 'array', minItems: 1, maxItems: 256, items: clipChannel }, route: clipRoute }, ['times', 'channels']);
 const bindingKey = { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$' };
 const assetName = { ...name, minLength: 1 };
@@ -89,6 +113,11 @@ const clipAsset = object({ id, ...assetInput.properties }, ['id', ...assetInput.
 const assetSummary = object({ id, name: assetName, keys: { type: 'array', items: bindingKey },
   routed: { type: 'boolean' } }, ['id', 'name', 'keys', 'routed']);
 const routeOverride = object({ path, motion, orientation }, ['path', 'motion']);
+const compound = object({ id, tracks: list }, ['id', 'tracks']);
+const details = { oneOf: [...info.oneOf, compound] };
+const summary = object({ id, name, duration: { oneOf: [time, { type: 'null' }] }, startup, loop, speed,
+  playback: playbackSchema, route: id, assetId: id, tracks: { type: 'array', items: id } },
+  ['id','duration','startup','loop','speed','playback','tracks']);
 const definitions = {
   assetCreate: { name: 'clip.create', description: 'Save reusable clip data with symbolic target keys.',
     parameters: assetInput, response: clipAsset },
@@ -98,52 +127,41 @@ const definitions = {
   assetDelete: { name: 'clip.delete', description: 'Delete a clip asset without removing previously bound clips.',
     parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
   assetBind: { name: 'clip.bind', description: 'Bind a reusable clip to named targets in an existing group.',
-    parameters: object({ id, group: reference, name, layer, route: routeOverride,
+    parameters: object({ id, group: reference, name, startup, weight, route: routeOverride,
       bindings: { type: 'array', minItems: 1, maxItems: 128,
         items: object({ key: bindingKey, targetId: reference }, ['key', 'targetId']) } }, ['id', 'group', 'bindings']),
-    response: object({ id, syncId: id, tracks: list }, ['id', 'syncId', 'tracks']) },
-
-  clip: { name: 'animation.clip', description: 'Create synchronized transform channels on a shared time grid, optionally driven by route phases.',
-    parameters: clipParameters,
-    response: object({ id, syncId: id, tracks: list }, ['id', 'syncId', 'tracks']) },
-  clipList: { name: 'animation.listClips', description: 'List saved clips and the playback of their shared clocks.',
-    parameters: object({}), response: { type: 'array', items: object({ id, name, duration: time, playback: playbackSchema,
-      route: id, assetId: id, tracks: { type: 'array', items: id } }, ['id', 'duration', 'playback', 'tracks']) } },
-  clipRoute: { name: 'animation.setClipRoute', description: 'Replace the route profile of a clip and reset its shared clock to zero.',
-    parameters: object({ id, path, motion, orientation }, ['id', 'motion']), response: object({ id, tracks: list }, ['id', 'tracks']) },
-  clipDelete: { name: 'animation.deleteClip', description: 'Delete all channels in a synchronized clip atomically.',
-    parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
-
+    response: compound },
   create: { name: 'animation.create',
-    description: 'Create a paused animation track. Position takes relative keyframes, a path with a motion profile, or a world translation with optional duration. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets. Color takes absolute #RRGGBB values for targets with a mesh material.',
+    description: 'Create a player from synchronized channels, path followers or one track. Bind a named modelClip on a model group or create a transform track. Set startup to playing or paused. Position takes relative keyframes, a path with a motion profile, or a world translation with optional duration. Rotation uses relative quaternions or signed radians. Scale is one factor for groups and three factors for other targets. Color takes absolute #RRGGBB values for targets with a mesh material.',
     parameters: { oneOf: [
-      object({ ...options, targetId: reference, property, axis: vector, space, keyframes: keyframes(inputFrame) },
+      clipParameters,
+      object({ startup, easing, speed, loop, pathId: id, motion,
+        followers: { type: 'array', minItems: 1, maxItems: 256, items: follower },
+      }, ['pathId','motion','followers']),
+      object({ name, loop, speed, startup, targetId: reference, ...modelOptions }, ['targetId','property','modelClip']),
+      object({ ...options, targetId: reference, property, blend, weight, axis: vector, space, keyframes: keyframes(inputFrame) },
         ['targetId', 'property', 'keyframes']),
       object({ ...options, targetId: reference, property: pathTrack.property, space: pathSpace, path, motion, orientation },
         ['targetId', 'property', 'path', 'motion']),
       object({ ...options, targetId: reference, property: pathTrack.property, pathId: id, motion, orientation },
         ['targetId', 'property', 'pathId', 'motion']),
-      object({ name, speed, targetId: reference, property: pathTrack.property, ...translationOptions },
+      object({ name, speed, startup, targetId: reference, property: pathTrack.property, ...translationOptions },
         ['targetId', 'property', 'translation']),
-    ] }, response: info },
+    ] }, response: details },
   update: { name: 'animation.update', description: 'Edit playback options or replace keyframes, path geometry, motion, orientation, or translation and duration.',
-    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame), path, motion, orientation, ...translationOptions }, ['id']), response: info },
-  get: { name: 'animation.get', description: 'Inspect a definition and its live playback state.',
-    parameters: object({ id }, ['id']), response: info },
-  list: { name: 'animation.list', description: 'List definitions and live playback states, optionally by target.',
-    parameters: object({ targetId: reference }), response: list },
-  delete: { name: 'animation.delete', description: 'Remove a track from the scene and saved data.',
+    parameters: object({ id, ...options, axis: vector, space, keyframes: keyframes(inputFrame), path, motion, orientation, ...translationOptions }, ['id']), response: details },
+  get: { name: 'animation.get', description: 'Inspect a player or one channel by ID.',
+    parameters: object({ id }, ['id']), response: details },
+  list: { name: 'animation.list', description: 'List players and their channel IDs, optionally filtered by target.',
+    parameters: object({ targetId: reference }), response: { type: 'array', items: summary } },
+  delete: { name: 'animation.delete', description: 'Delete the entire player by player or channel ID.',
     parameters: object({ id }, ['id']), response: object({ id, deleted: { enum: [true] } }, ['id', 'deleted']) },
-  play: control('play', 'Start playback or restart a completed track. Select by id, targetId, syncId, or all:true.'),
+  play: control('play', 'Start playback or restart a completed track. Select by id, targetId, or all:true.'),
   resume: control('resume', 'Continue paused tracks from their playheads.'),
+  stop: control('stop', 'Pause at time zero.'),
   pause: control('pause', 'Freeze tracks at their current playheads.'),
   seek: control('seek', 'Move playheads to a time in seconds, preserving playing or paused state.',
     { oneOf: selector.oneOf.map(schema => object({ ...schema.properties, time }, [...schema.required, 'time'])) }),
-  follow: { name: 'animation.follow', description: 'Create a paused set of synchronized followers on a saved world-space path.',
-    parameters: object({ easing, speed, loop, pathId: id, motion,
-      followers: { type: 'array', minItems: 1, maxItems: 256, items: follower },
-    }, ['pathId', 'motion', 'followers']),
-    response: object({ syncId: id, tracks: list }, ['syncId', 'tracks']) },
   pathCreate: { name: 'path.create', description: 'Save a named world-space path.', parameters: pathInput, response: pathAsset },
   pathGet: { name: 'path.get', description: 'Read a saved path by ID.',
     parameters: object({ id }, ['id']), response: pathAsset },
@@ -204,7 +222,7 @@ function validatePhases(track) {
   let profile;
   try { profile = compilePath(track.drive); } catch (error) { reject(error.message); }
   const { duration, segments } = profile;
-  const end = track.keyframes.at(-1).time;
+  const end = track.clipDuration ?? track.keyframes.at(-1).time;
   if (track.loop === 'ping-pong' || duration !== track.duration || segments.length !== track.phases.length ||
       track.phases.some(({ mode, from, to, cycles, metersPerCycle, stop }, index) => {
         const span = segments[index].to - segments[index].from;
@@ -241,12 +259,13 @@ function propertiesOf(track) {
 }
 
 function checkConflicts(track, others) {
+  if (track.modelClip) return;
   const properties = propertiesOf(track);
   if (others.some(other => {
     if (other.id === track.id || !propertiesOf(other).some(value => properties.includes(value))) return false;
-    const orderedLayers = !track.path && !other.path && !track.translation && !other.translation &&
-      (track.layer?.order ?? 0) !== (other.layer?.order ?? 0);
-    return !orderedLayers;
+    if (!track.keyframes || !other.keyframes) return true;
+    if (track.playerId && track.playerId === other.playerId) return true;
+    return !(track.playerId && other.playerId) && track.weight === undefined && other.weight === undefined;
   })) {
     reject('The target already has a track controlling one of these properties.');
   }
@@ -290,49 +309,52 @@ export function restoreAnimations(saved, objects, paths = new Map()) {
       definition = { ...definition, path: asset.path };
     }
     if (definition.path && invalid({ ...definition, length: 0, duration: 0 }, savedTrack)) reject('Invalid saved animation.');
-    const group = synchronized.get(definition.syncId);
-    const follower = definition.pathId !== undefined && definition.syncId !== undefined;
+    const group = synchronized.get(definition.playerId);
+    const follower = definition.pathId !== undefined && definition.playerId !== undefined;
     if (follower && definition.distanceOffset === undefined) reject('Invalid saved follower.');
     if (!follower && definition.distanceOffset !== undefined) reject('Invalid saved distance offset.');
-    if ((definition.clip || definition.drive || definition.phases) && definition.syncId === undefined) {
+    if ((definition.clip || definition.drive || definition.phases) && definition.playerId === undefined) {
       reject('Invalid saved clip channel.');
     }
-    if (definition.path && definition.syncId && !follower && !definition.clip) reject('Invalid saved clip route.');
-    if (group && (Boolean(group.pathId) !== follower || group.loop !== definition.loop || group.speed !== definition.speed ||
+    if (definition.path && definition.playerId && !follower && !definition.clip) reject('Invalid saved clip route.');
+    if (group && (group.startup !== definition.startup || Boolean(group.pathId) !== follower || group.loop !== definition.loop || group.speed !== definition.speed ||
         (follower && (group.pathId !== definition.pathId || group.easing !== definition.easing ||
           JSON.stringify(group.motion) !== JSON.stringify(definition.motion))))) {
       reject('Saved synchronized tracks must share playback settings.');
     }
     if (group && follower) definition = { ...definition, motion: group.motion };
     if (definition.drive) {
-      const previous = drives.get(definition.syncId);
+      const previous = drives.get(definition.playerId);
       if (previous && JSON.stringify(previous) !== JSON.stringify(definition.drive)) {
         reject('Saved clip channels must share the same route profile.');
       }
       if (previous) definition = { ...definition, drive: previous };
-      else drives.set(definition.syncId, definition.drive);
+      else drives.set(definition.playerId, definition.drive);
     }
 
     let track = definition.path ? withPathMetrics(definition) : definition;
     if (invalid(track, savedTrack) || !targets.has(track.targetId) || tracks.has(track.id) ||
         (group && track.duration !== group.duration)) reject('Invalid saved animation.');
-    if (track.translation) track = normalizeTranslation(track);
+    if (track.modelClip) {
+      if (Boolean(track.drive) !== (track.clipDuration !== undefined)) reject('Invalid model phase duration.');
+      validatePhases(track);
+      if (!targets.get(track.targetId).modelId || track.duration <= 0) reject('Missing model or invalid clip duration.');
+    } else if (track.translation) track = normalizeTranslation(track);
     else if (!track.path) {
       validateFrames(track, targets.get(track.targetId));
       validatePhases(track);
     }
-    if ((track.layer || track.assetId) && !track.syncId) reject('Clip metadata requires a synchronized clip.');
+    if (track.assetId && !track.playerId) reject('Clip metadata requires a synchronized clip.');
     const others = byTarget.get(track.targetId) ?? [];
     checkConflicts(track, others);
-    const restored = group ? { ...track, playback: group.playback }
-      : anchor(track, 0, track.loop === 'once' ? 'paused' : 'playing', track.loop === 'once' ? 0 : now);
-    if (track.syncId) synchronized.set(track.syncId, restored);
+    const restored = { ...track, startup: track.startup ?? 'paused', playback: group?.playback ?? initialPlayback(track, now) };
+    if (track.playerId) synchronized.set(track.playerId, restored);
     others.push(restored);
     byTarget.set(track.targetId, others);
     tracks.set(track.id, restored);
   }
   for (const track of tracks.values()) {
-    const drive = track.clip && drives.get(track.syncId);
+    const drive = track.clip && drives.get(track.playerId);
     if (drive && JSON.stringify(drive) !== JSON.stringify({ path: track.path, motion: track.motion, easing: track.easing })) {
       reject('Saved clip channels do not match the route.');
     }
@@ -431,23 +453,31 @@ async function checkAsset(asset) {
   const { clip } = asset;
   const keys = assetKeys(clip);
   if (!asset.name.trim() || keys.some(key => invalid(key, bindingKey))) reject('Use symbolic clip target keys and a nonblank name.');
-  if (clip.layer && clip.route) reject('A routed clip cannot be layered.');
   if (clip.route && clip.loop === 'ping-pong') reject('Route clips support once and repeat playback.');
+  if (clip.times[0] !== 0 || clip.times.some((t, i) => i && t <= clip.times[i-1])) {
+    reject('Clip times must start at zero and strictly increase.');
+  }
   const duration = clip.times.at(-1);
   const profile = clip.route && { ...clip.route, easing: clip.easing ?? 'linear' };
   const routeDuration = profile && withPathMetrics(profile).duration;
   const properties = new Set();
-  for (const { targetId, property, axis, space, values, phases } of clip.channels) {
+  for (const { targetId, property, axis, space, values, phases, times = clip.times } of clip.channels) {
     const slot = targetId + ':' + property;
     if (properties.has(slot) || (targetId === clip.route?.targetId &&
         (property === 'position' || (property === 'rotation' && !['independent', undefined].includes(clip.route.orientation?.mode))))) {
       reject('A clip asset cannot drive a target property twice.');
     }
     properties.add(slot);
-    if (values.length !== clip.times.length || (phases && !profile) || (!phases && profile && duration !== routeDuration)) {
+    if (property === 'model') {
+      if (phases && !profile) reject('Model phases require a route.');
+      if (phases) validatePhases({ drive: profile, phases, clipDuration: 86400,
+        duration: routeDuration, loop: clip.loop });
+      continue;
+    }
+    if (times.at(-1) !== duration || values.length !== times.length || (phases && !profile) || (!phases && profile && duration !== routeDuration)) {
       reject('Clip asset channels need one value per time and valid route phase timing.');
     }
-    const keyframes = clip.times.map((time, index) => ({ time, value: values[index] }));
+    const keyframes = times.map((time, index) => ({ time, value: values[index] }));
     await compile({ id: 'asset-check', targetId, property, ...(axis ? { axis } : {}), ...(space ? { space } : {}),
       easing: clip.easing ?? 'linear', loop: clip.loop ?? 'repeat', speed: clip.speed ?? 1, keyframes },
     { type: property === 'scale' && typeof values[0] === 'number' ? 'group' : 'box',
@@ -498,20 +528,32 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     return { id, deleted: true };
   });
 
-  function find(id) {
-    const track = getTracks().get(id);
-    if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'No animation has that ID. Use animation.list to find IDs.');
-    return track;
-  }
   function select({ id, targetId }) {
-    if (id !== undefined) return [find(id)];
-    const resolvedId = targetId === undefined ? undefined : lookup(targetId).id;
-    return [...getTracks().values()].filter(track => resolvedId === undefined || track.targetId === resolvedId);
+    const tracks = getTracks();
+    const selected = selectPlayers(indexPlayers(tracks.values()), tracks,
+      { id, targetId: targetId === undefined ? undefined : lookup(targetId).id });
+    if (id !== undefined && !selected.length) {
+      throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown player or channel. Use animation.list to find IDs.');
+    }
+    return selected;
   }
-  registry.registerDefinition(definitions.get, ({ id }) => inspect(find(id), performance.now()));
+  function describePlayer(player, now) {
+    const tracks = player.channels.map(channel => inspect(channel, now));
+    return tracks[0].id === player.id ? tracks[0] : { id: player.id, tracks };
+  }
+  registry.registerDefinition(definitions.get, ({ id }) => {
+    const track = getTracks().get(id);
+    return track ? inspect(track, performance.now()) : describePlayer(select({ id })[0], performance.now());
+  });
   registry.registerDefinition(definitions.list, filter => {
     const now = performance.now();
-    return select(filter).map(track => inspect(track, now));
+    return select(filter).map(({ id, duration, startup, loop, speed, channels }) => {
+      const [first] = channels;
+      const route = channels.find(track => track.clip);
+      return { id, duration, startup, loop, speed, playback: inspect(first, now).playback,
+        ...(first.name !== undefined && { name: first.name }), ...(route && { route: route.id }),
+        ...(first.assetId && { assetId: first.assetId }), tracks: channels.map(track => track.id) };
+    });
   });
   mutate(definitions.transform, ({ id }, signal) => transform(lookup(id), signal));
 
@@ -533,31 +575,68 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     await commit(new Map(getTracks()).set(track.id, track), signal, [track]);
     return inspect(track, performance.now());
   }
+  // All authoring inputs compile into the same player and commit once.
+  async function install(channels, signal) {
+    const tracks = new Map(getTracks());
+    const targets = Map.groupBy(tracks.values(), track => track.targetId);
+    const sequences = new Map();
+    for (const { keyframes } of tracks.values()) if (keyframes) sequences.set(animationId(keyframes), keyframes);
+    const now = performance.now();
+    const playback = initialPlayback(channels[0], now);
+    for (const track of channels) {
+      track.startup ??= 'paused';
+      track.playback = playback;
+      if (track.keyframes) {
+        const key = animationId(track.keyframes);
+        track.keyframes = sequences.get(key) ?? track.keyframes;
+        sequences.set(key, track.keyframes);
+      }
+      const others = targets.get(track.targetId) ?? [];
+      checkConflicts(track, others);
+      others.push(track);
+      targets.set(track.targetId, others);
+      tracks.set(track.id, track);
+    }
+    await commit(tracks, signal, channels);
+    return describePlayer(indexPlayers(channels).values().next().value, now);
+  }
+
+  async function bindModel(channel, target, signal) {
+    if (!target.modelId) reject('Select a group with a modelId.');
+    const summary = await modelSummary(target.modelId, signal);
+    return { duration: validateModelTrack(channel, summary),
+      clipIndex: summary.clips.findIndex(clip => clip.name === channel.modelClip) };
+  }
   mutate(definitions.create, async (params, signal) => {
+    if (params.channels) return createClip(params, signal);
+    if (params.followers) return createFollowers(params, signal);
     const target = lookup(params.targetId);
-    const definition = { id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, ...params, targetId: target.id };
+    const definition = { id: randomUUID(), easing: 'linear', loop: 'once', speed: 1, startup: 'paused', ...params, targetId: target.id };
     if (definition.pathId !== undefined) definition.path = findPath(definition.pathId).path;
-    const track = definition.path ? await authorPath({ space: 'world', ...definition }, target, true, signal)
+    const track = definition.modelClip ? { ...definition, ...await bindModel(definition, target, signal) }
+      : definition.path ? await authorPath({ space: 'world', ...definition }, target, true, signal)
       : definition.translation ? normalizeTranslation({ duration: null, ...definition })
-        : await compile(definition, target, resolve, parentFrame, signal);
-    checkConflicts(track, select(params));
-    return write(anchor(track, 0, 'paused', 0), signal);
+      : await compile(definition, target, resolve, parentFrame, signal);
+    return install([track], signal);
   });
 
-  const clipRows = syncId => [...getTracks().values()].filter(track => track.syncId &&
-    !track.pathId && (syncId === undefined || track.syncId === syncId));
-  registry.registerDefinition(definitions.clipList, () => {
-    const groups = Map.groupBy(clipRows(), track => track.syncId);
-    const now = performance.now();
-    return [...groups].map(([id, tracks]) => ({
-      id, ...(tracks[0].name !== undefined ? { name: tracks[0].name } : {}), duration: tracks[0].duration, playback: inspect(tracks[0], now).playback,
-      ...(tracks[0].assetId ? { assetId: tracks[0].assetId } : {}),
-      ...(tracks.some(track => track.clip) ? { route: tracks.find(track => track.clip).id } : {}),
-      tracks: tracks.map(track => track.id),
-    }));
-  });
-  mutate(definitions.clipRoute, async ({ id, ...changes }, signal) => {
-    const selected = clipRows(id);
+  async function updatePlayer({ id, channels: selected }, changes, signal) {
+    if (!changes.motion) {
+      if (Object.keys(changes).some(key => !['speed', 'startup'].includes(key))) {
+        reject('Edit shared speed or startup, or supply a replacement route motion.');
+      }
+      const now = performance.now();
+      const state = playbackAt(selected[0], now);
+      const { playback } = anchor({ ...selected[0], ...changes }, state.phase, state.status, now);
+      const tracks = new Map(getTracks());
+      const upsert = selected.map(track => ({ ...track, ...changes, playback }));
+      for (const track of upsert) tracks.set(track.id, track);
+      await commit(tracks, signal, upsert);
+      return describePlayer({ id, channels: upsert }, now);
+    }
+    if (Object.keys(changes).some(key => !['motion', 'path', 'orientation'].includes(key))) {
+      reject('Update route geometry and motion separately from playback options.');
+    }
     const route = selected.find(track => track.clip);
     if (!route) throw new OperationError('ANIMATION_NOT_FOUND', 'No routed clip has that ID.');
     const { playback: previousPlayback, ...definition } = route;
@@ -569,7 +648,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
     const tracks = new Map(getTracks());
     const upsert = selected.map(track => {
       if (track.id === route.id) return updatedRoute;
-      if (!track.drive && track.keyframes.at(-1).time !== replaced.duration) {
+      if (!track.drive && track.duration !== replaced.duration) {
         reject('Map every channel to route phases before changing the route duration.');
       }
       const updated = { ...track, duration: replaced.duration, playback: updatedRoute.playback,
@@ -582,66 +661,53 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
       tracks.set(track.id, track);
     }
     await commit(tracks, signal, upsert);
-    return { id, tracks: upsert.map(track => inspect(track, now)) };
-  });
-  mutate(definitions.clipDelete, async ({ id }, signal) => {
-    const selected = clipRows(id);
-    if (!selected.length) throw new OperationError('ANIMATION_NOT_FOUND', 'No clip has that ID.');
-    const tracks = new Map(getTracks());
-    for (const track of selected) tracks.delete(track.id);
-    await commit(tracks, signal, [], selected.map(track => track.id));
-    return { id, deleted: true };
-  });
-
-  async function createClip({ times, channels, route, name, layer, easing = 'linear', loop = 'repeat', speed = 1 }, signal, assetId) {
+    return describePlayer({ id, channels: upsert }, now);
+  }
+  async function createClip({ times, channels, route, name, weight, startup, easing = 'linear', loop = 'repeat', speed = 1 }, signal, assetId) {
     if (times[0] !== 0 || times.some((time, index) => index && time <= times[index - 1])) {
       reject('Clip times must start at zero and strictly increase.');
     }
-    if (route && layer) reject('A routed clip cannot be layered. Put the route on the base clip.');
     if (route && loop === 'ping-pong') reject('Route clips support once and repeat playback.');
-    const syncId = randomUUID();
-    const shared = { syncId, ...(layer ? { layer } : {}), ...(name !== undefined ? { name } : {}), easing, loop, speed };
-    const tracks = new Map(getTracks());
+    const playerId = randomUUID();
+    const shared = { playerId, ...(startup ? { startup } : {}), ...(weight !== undefined ? { weight } : {}), ...(name !== undefined ? { name } : {}), easing, loop, speed };
     const upsert = [];
-    const sequences = new Map();
-    for (const { keyframes } of tracks.values()) if (keyframes) sequences.set(animationId(keyframes), keyframes);
-    function stage(track) {
-      if (track.keyframes) {
-        const id = animationId(track.keyframes);
-        track.keyframes = sequences.get(id) ?? track.keyframes;
-        sequences.set(id, track.keyframes);
-      }
-      checkConflicts(track, [...tracks.values()].filter(other => other.targetId === track.targetId));
-      const next = upsert.length ? { ...track, playback: upsert[0].playback } : anchor(track, 0, 'paused', 0);
-      tracks.set(next.id, next);
-      upsert.push(next);
-    }
     let routeTrack;
     if (route) {
       const target = lookup(route.targetId);
-      routeTrack = await authorPath({ ...shared, ...route, id: randomUUID(), targetId: target.id,
+      routeTrack = await authorPath({ playerId, easing, loop, speed, ...(startup ? { startup } : {}), ...(name !== undefined ? { name } : {}), ...route, id: randomUUID(), targetId: target.id,
         clip: true, ...(assetId ? { assetId } : {}), property: 'position', space: 'world' }, target, true, signal);
-      stage(routeTrack);
+      upsert.push(routeTrack);
     }
     const duration = routeTrack?.duration ?? times.at(-1);
     const routeDrive = route && { path: route.path, motion: route.motion, easing };
-    for (const { targetId, values, phases, ...channel } of channels) {
-      if (values.length !== times.length) reject('Each channel must supply one value per clip time.');
+    for (const { targetId, values, phases, times: grid = times, ...channel } of channels) {
+      if (channel.modelClip) {
+        const target = lookup(targetId);
+        if (upsert.some(row => row.modelClip && row.targetId === target.id)) reject('Duplicate model channel.');
+        if (phases && !route) reject('Model phases require a route.');
+        const { duration: clipDuration, clipIndex } = await bindModel(channel, target, signal);
+        if (!phases && clipDuration !== duration) reject('Match the model duration or map its phases.');
+        const track = { ...shared, ...channel, id: randomUUID(), targetId: target.id, duration,
+          clipIndex,
+          ...(assetId ? { assetId } : {}), ...(phases ? { drive: routeDrive, phases, clipDuration } : {}) };
+        validatePhases(track);
+        upsert.push(track);
+        continue;
+      }
+      if (grid.at(-1) !== times.at(-1) || values.length !== grid.length) reject('Each channel must supply one value per clip time.');
       if (phases && !route) reject('Distance and time phases require a route.');
       if (!phases && times.at(-1) !== duration) reject('Unmapped channels must end at the route duration.');
       const target = lookup(targetId);
-      const frames = times.map((time, index) => ({ time, value: values[index] }));
+      const frames = grid.map((time, index) => ({ time, value: values[index] }));
       const compiled = await compile({ ...shared, ...channel, targetId: target.id, id: randomUUID(), keyframes: frames },
         target, resolve, parentFrame, signal);
       const track = { ...compiled, ...(assetId ? { assetId } : {}),
         ...(phases ? { duration, drive: routeDrive, phases } : {}) };
       validatePhases(track);
-      stage(track);
+      upsert.push(track);
     }
-    await commit(tracks, signal, upsert);
-    return { id: syncId, syncId, tracks: upsert.map(track => inspect(track, 0)) };
+    return install(upsert, signal);
   }
-  mutate(definitions.clip, createClip);
 
   function findAsset(id) {
     const asset = getAssets().get(id);
@@ -687,30 +753,29 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
       ...(clip.route ? { route: bind({ ...clip.route, ...route }) } : {}) }, signal, id);
   });
 
-  mutate(definitions.follow, async ({ pathId, motion, followers, easing = 'linear', speed = 1, loop = 'once' }, signal) => {
+  async function createFollowers({ pathId, motion, followers, startup, easing = 'linear', speed = 1, loop = 'once' }, signal) {
     const { path } = findPath(pathId);
-    const syncId = randomUUID();
-    const shared = { pathId, syncId, path, motion, easing, speed, loop, space: 'world', property: 'position' };
-    const tracks = new Map(getTracks());
+    const playerId = randomUUID();
+    const shared = { pathId, playerId, ...(startup ? { startup } : {}), path, motion, easing, speed, loop, space: 'world', property: 'position' };
     const upsert = [];
     for (const { targetId, distanceOffset = 0, ...options } of followers) {
       const target = lookup(targetId);
       const track = withPathMetrics({ ...shared, ...options, id: randomUUID(), targetId: target.id, distanceOffset });
-      checkConflicts(track, [...tracks.values()].filter(other => other.targetId === target.id));
-      const next = upsert.length ? { ...track, playback: upsert[0].playback } : anchor(track, 0, 'paused', 0);
-      tracks.set(next.id, next);
-      upsert.push(next);
+      upsert.push(track);
     }
-    await commit(tracks, signal, upsert);
-    return { syncId, tracks: upsert.map(track => inspect(track, 0)) };
-  });
+    return install(upsert, signal);
+  }
 
   mutate(definitions.update, async ({ id, ...changes }, signal) => {
-    const { playback, ...previous } = find(id);
-    if (previous.syncId) reject('Synchronized track definitions are fixed. Create a replacement set to change them.');
+    const player = select({ id })[0];
+    if (player.channels[0].playerId) return updatePlayer(player, changes, signal);
+    const { playback, ...previous } = player.channels[0];
     if (previous.pathId && (changes.path || changes.space === 'parent')) reject('Saved paths use their original world geometry.');
     let track;
-    if (previous.translation) {
+    if (previous.modelClip) {
+      track = { ...previous, ...changes };
+      if (invalid(track, object(modelTrack, modelRequired)) || changes.easing) reject('Edit model animation name, loop or speed.');
+    } else if (previous.translation) {
       const next = { ...previous, ...changes };
       const issue = invalid(next, object(translationTrack, translationRequired));
       if (issue || changes.easing !== undefined) reject('Translation tracks support editing name, speed, translation, and duration.');
@@ -731,7 +796,7 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
       const next = { ...previous, ...changes };
       track = changes.keyframes ? await compile(next, lookup(next.targetId), resolve, parentFrame, signal) : next;
     }
-    checkConflicts(track, select({ targetId: track.targetId }));
+    checkConflicts(track, [...getTracks().values()].filter(row => row.targetId === track.targetId));
     const now = performance.now();
     const state = playbackAt({ ...previous, playback }, now);
     let unchangedTiming = track.duration === previous.duration && track.loop === previous.loop;
@@ -747,33 +812,24 @@ export function registerAnimationOperations({ registry, mutate, getTracks, getPa
   });
 
   mutate(definitions.delete, async ({ id }, signal) => {
-    find(id);
+    const deleted = select({ id })[0].channels.map(row => row.id);
     const tracks = new Map(getTracks());
-    tracks.delete(id);
-    await commit(tracks, signal, [], [id]);
+    for (const key of deleted) tracks.delete(key);
+    await commit(tracks, signal, [], deleted);
     return { id, deleted: true };
   });
 
-  for (const operation of ['play', 'resume', 'pause', 'seek']) {
+  for (const operation of ['play', 'resume', 'pause', 'stop', 'seek']) {
     mutate(definitions[operation], (params) => {
       const now = performance.now();
-      const matches = params.syncId === undefined ? select(params)
-        : [...getTracks().values()].filter(track => track.syncId === params.syncId);
-      if (params.syncId !== undefined && !matches.length) {
-        throw new OperationError('ANIMATION_NOT_FOUND', 'No tracks have that synchronization ID.');
+      const updated = [];
+      for (const { channels } of select(params)) {
+        if (operation === 'seek' && params.time > (channels[0].duration ?? Infinity)) {
+          reject('Seek time exceeds a selected player duration.');
+        }
+        const { playback } = controlPlayback(channels[0], operation, now, params.time);
+        for (const track of channels) updated.push({ ...track, playback });
       }
-      const selected = synchronizedTracks(matches, getTracks());
-      if (operation === 'seek' && selected.some(track => params.time > (track.duration ?? Infinity))) {
-        reject('Seek time exceeds a selected track duration.');
-      }
-      const clocks = new Map();
-      const updated = selected.map(track => {
-        const playback = clocks.get(track.syncId);
-        if (playback) return { ...track, playback };
-        const next = controlPlayback(track, operation, now, params.time);
-        if (track.syncId) clocks.set(track.syncId, next.playback);
-        return next;
-      });
       if (updated.length) {
         const tracks = new Map(getTracks());
         for (const track of updated) tracks.set(track.id, track);

@@ -16,9 +16,9 @@ const tagged = (key, value, fields = {}, optional = []) =>
   object({ [key]: { enum: [value] }, ...fields }, [key, ...Object.keys(fields).filter(field => !optional.includes(field))]);
 const choices = (...schemas) => ({ oneOf: schemas });
 const list = (items, maxItems = 256) => ({ type: 'array', items, maxItems });
-const layerWeight = { type: 'number', minimum: 0, maximum: 1 };
-const layerDuration = { type: 'number', minimum: 0, maximum: 86400 };
-const layerTargets = { type: 'array', minItems: 1, maxItems: 128, items: id };
+const unitWeight = { type: 'number', minimum: 0, maximum: 1 };
+const fadeDuration = { type: 'number', minimum: 0, maximum: 86400 };
+const actionTargets = { type: 'array', minItems: 1, maxItems: 128, items: id };
 const timerScope = { enum: ['saved', 'temporary'] };
 const timerSchedule = {
   delay: { type: 'number', minimum: 0, maximum: 86400 },
@@ -110,7 +110,7 @@ function positionActions(event) {
 const vector = tuple(3, { type: 'number', minimum: -100000, maximum: 100000 });
 export const isPhysicsTransition = type => type === 'physics.release' || type === 'physics.restore';
 const commonActions = [
-  ...['release', 'restore'].map(key => tagged('type', 'physics.' + key, { targets: layerTargets })),
+  ...['release', 'restore'].map(key => tagged('type', 'physics.' + key, { targets: actionTargets })),
   ...['applyImpulse', 'applyForce', 'setVelocity', 'setAngularVelocity'].map(key =>
     tagged('type', 'physics.' + key, { target: id, vector })),
   ...['reset', 'sleep', 'wake'].map(key => tagged('type', 'physics.' + key, { target: id })),
@@ -136,13 +136,13 @@ const commonActions = [
   { ...tagged('type', 'player.stop'),
     description: 'End an active ride at the current position.' },
   ...['volume.enable', 'volume.disable'].map(type => tagged('type', type, { target: id })),
-  ...['animation.play', 'animation.pause', 'animation.resume', 'particles.play', 'particles.pause',
+  ...['animation.play', 'animation.pause', 'animation.resume', 'animation.stop', 'particles.play', 'particles.pause',
     'particles.resume', 'particles.reset'].map(type => tagged('type', type, { target: id })),
-  tagged('type', 'animation.setLayer', {
-    target: id, weight: layerWeight, duration: layerDuration, targets: layerTargets, play: boolean,
+  tagged('type', 'animation.setWeight', {
+    target: id, weight: unitWeight, duration: fadeDuration, targets: actionTargets, play: boolean,
   }, ['duration', 'targets', 'play']),
   tagged('type', 'animation.crossfade', {
-    target: id, from: id, duration: layerDuration, targets: layerTargets, restart: boolean,
+    target: id, from: id, duration: fadeDuration, targets: actionTargets, restart: boolean,
   }, ['targets', 'restart']),
   tagged('type', 'animation.seek', { target: id, time: randomNumber(time) }),
   tagged('type', 'timer.create', { target: id, scope: { enum: ['temporary'] }, delay: randomNumber(timerSchedule.delay), interval: randomNumber(timerSchedule.interval) }, ['interval', 'scope']),
@@ -239,7 +239,7 @@ const collider = choices(...Object.entries({
   trimesh: { vertices: { ...list(vector, 4096), minItems: 3 },
     triangles: { ...list(tuple(3, groupBits), 8192), minItems: 1 } },
 }).map(([shape, fields]) => tagged('shape', shape, { ...fields, offset: vector, rotation: tuple(4),
-  sensor: boolean, friction: { ...time, maximum: 1000 }, restitution: layerWeight, membership: groupBits, filter: groupBits },
+  sensor: boolean, friction: { ...time, maximum: 1000 }, restitution: unitWeight, membership: groupBits, filter: groupBits },
   ['offset', 'rotation', 'sensor', 'friction', 'restitution', 'membership', 'filter'])));
 const physics = object({ target: id, name: id, body: { enum: ['dynamic', 'fixed', 'kinematic', 'releasable'] },
   colliders: { ...list(collider, 16), minItems: 1 }, mass: positive, gravityScale: { type: 'number', minimum: -1000, maximum: 1000 },
@@ -360,13 +360,13 @@ export const behaviorLiveOperations = {
   inspectVolume: operation('volume.inspect', 'Inspect live detection state and its authored startup value.', byId,
     object({ id, source: { enum: ['runtime'] }, enabled: boolean, authoredEnabled: boolean },
       ['id', 'source', 'enabled', 'authoredEnabled'])),
-  inspectAnimation: operation('animation.inspectClip', 'Inspect viewer playback, route segment and current joint layer weights.',
+  inspectAnimation: operation('animation.inspect', 'Inspect viewer playback, route segment and current channel weights.',
     object({ id }, ['id']), object({
       source: { enum: ['runtime'] }, id, sampledAt: time, time, status: { enum: ['playing', 'paused', 'completed'] },
       route: object({ segment: count, distance: time, stationary: boolean }, ['segment', 'distance', 'stationary']),
       channels: list(object({
-        id, targetId: id, property: id, time, weight: layerWeight, phase: time, stopWeight: layerWeight,
-        blend: object({ from: layerWeight, to: layerWeight, progress: layerWeight }, ['from', 'to', 'progress']),
+        id, targetId: id, property: id, time, weight: unitWeight, phase: time, stopWeight: unitWeight,
+        blend: object({ from: unitWeight, to: unitWeight, progress: unitWeight }, ['from', 'to', 'progress']),
       }, ['id', 'targetId', 'property', 'time', 'weight'])),
     }, ['source', 'id', 'sampledAt', 'time', 'status', 'channels'])),
 

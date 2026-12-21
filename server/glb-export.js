@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { object, OperationError } from '../client/operations.js';
+import { modelBytes, modelSummary } from './models.js';
 import { groupParentId } from './hierarchy.js';
 
 const directory = fileURLToPath(new URL('../exports', import.meta.url));
@@ -93,7 +94,16 @@ export async function exportGlb({ filename, ids, animations = 'none' },
   await checkDirectory();
   if (await entry(path)) throw filenameConflict(filename);
 
-  const { bytes, ...result } = await build({
+  const models = [...selected].map(id => objects.get(id)).filter(node => node.modelId);
+  if (models.length && selected.size !== 1) {
+    throw new OperationError('INVALID_PARAMETERS', 'Export a model group individually to preserve its original GLB.');
+  }
+  async function original(id) {
+    const summary = await modelSummary(id, signal);
+    return { bytes: await modelBytes(id), meshCount: summary.meshes, groupCount: 1, animationCount: summary.clips.length,
+      warnings: ['Original model including all clips. Scene placement and playback settings are omitted.'] };
+  }
+  const { bytes, ...result } = models.length ? await original(models[0].modelId) : await build({
     objects, selected, collections: new Map([...collections].filter(([id]) => selected.has(id))),
     animationMode: animations, tracks: animations === 'none' ? [] : tracks,
     terrain: !ids && Boolean(terrain), floor: !ids && Boolean(floor),

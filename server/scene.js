@@ -7,7 +7,6 @@ import { validatePlane } from '../client/position.js';
 import { actionNodes, conditionRefs, leaves, validateFlow } from '../client/conditions.js';
 import { collectChanges } from './transaction.js';
 import { assemblyOperations, assemblyValidation, registerAssemblies, restoreAssemblies } from './assemblies.js';
-import { glbImportOperation, importGlb } from './glb-import.js';
 import { captureGroup, dependencies, instantiateCapture, readCapture } from './assembly-capture.js';
 import { planClone } from './scene-clone.js';
 import { defaults, bindMaterial, resolveMaterial } from './materials.js';
@@ -24,8 +23,10 @@ import { isPhysicsTransition, actionSchema, triggerAction, uniqueControlInputs, 
 import { burstIssue, maxSceneParticleCapacity, particleControls, particleDefaults, particleIssue, particleStatsOperation } from '../client/particle-schema.js';
 import { changeParent, entityMatrix, groupBounds, groupParentId, hierarchyIssue, invertFrame, orthogonalTransform, parentMatrix, worldMatrix } from './hierarchy.js';
 import { validateAttachment, validatePlayerAction } from '../client/player-motion.js';
-import { animationLayerSelection, createTransformEvaluator } from '../client/animation.js';
-import { animationOperations, convertParentPath, maxAnimationTracks, registerAnimationOperations, restoreAnimations, restoreClipAssets, restorePaths, saveAnimations, savePaths } from './animation.js';
+import { modelSummary, modelImport, modelOperation, modelOperations } from './models.js';
+import { indexPlayers } from '../client/animation-player.js';
+import { animationWeightSelection, createTransformEvaluator } from '../client/animation.js';
+import { validateModelTrack, animationOperations, convertParentPath, maxAnimationTracks, registerAnimationOperations, restoreAnimations, restoreClipAssets, restorePaths, saveAnimations, savePaths } from './animation.js';
 import { randomUUID } from 'node:crypto';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { inspectTransformOperation, geometryDefaults, geometryIssue, markOperation, parentSnapshotOperation, poseOperation, primitiveGeometrySchema, sceneOperations } from '../client/api-schema.js';
@@ -80,6 +81,15 @@ export async function openScene(limits, transport) {
     initial, save, navDirectory, sounds: await loadSounds(), terrainAsset, publish: transport.publishScene, queryViewer: transport.execute,
     meshMetadata: readMeshMetadata, meshBounds: readMeshBounds, textureMetadata: readTextureMetadata,
   });
+  for (const source of [initial, ...(initial.assemblies ?? []).filter(a => a.self)]) {
+    for (const node of source.objects ?? source.nodes) {
+      if (!node.modelId) continue;
+      const summary = await modelSummary(node.modelId);
+      for (const track of source.animations ?? []) {
+        if (track.targetId === node.id && track.modelClip) validateModelTrack(track, summary);
+      }
+    }
+  }
   // Only resolve paths after the manifest and content IDs have passed schema validation.
   const checked = new Set();
   for (const template of initial.assemblies ?? []) {
@@ -243,8 +253,7 @@ export function createSceneState(limits, {
     return { animations, ...(pathAssets.size ? { paths: Object.fromEntries(pathAssets) } : {}) };
   }
   const evaluator = createTransformEvaluator();
-  const tracksFor = id => [...tracks.values()].filter(track => track.targetId === id)
-    .sort((a, b) => (a.layer?.order ?? 0) - (b.layer?.order ?? 0));
+  const tracksFor = id => [...tracks.values()].filter(track => track.targetId === id);
   let queue = Promise.resolve();
   const registry = createRegistry();
   const definitions = sceneOperations(limits);
@@ -297,7 +306,7 @@ export function createSceneState(limits, {
       const available = new Map([...animations, ...local.tracks]);
       for (const { kind, id, owner } of refs) {
         const catalog = { assembly: library, clip: assets, path: routes, sound: sounds, entity: entities, animation: animations }[kind] ?? definitions[kind];
-        if (kind === 'mesh' || kind === 'texture') continue;
+        if (['mesh','texture','model'].includes(kind)) continue;
         if (!catalog?.has(kind === 'state' ? stateId(id, owner) : id)) {
           throw new OperationError('INVALID_PARAMETERS', `Assembly ${template.name} requires ${kind} ${id}.`);
         }
@@ -462,6 +471,10 @@ export function createSceneState(limits, {
 
   mutate(definitions.createGroup, async ({ children: values = [], ...changes }, signal) => {
     if (objects.size >= limits.maxObjects) throw new OperationError('OBJECT_LIMIT', 'The managed object limit has been reached.');
+    if (!changes.modelId && ('castShadow' in changes || 'receiveShadow' in changes)) {
+      throw new OperationError('INVALID_PARAMETERS', 'Group shadow flags require a modelId.');
+    }
+    if (changes.modelId) await modelSummary(changes.modelId, signal);
     const children = selectRoots(values);
     const counter = nextId + 1;
     const data = prepare(changes, {
@@ -829,9 +842,20 @@ export function createSceneState(limits, {
     }
   }
 
-  function resolveSeat(action) {
-    if (action.type === 'flow.if') return { ...action, then: action.then.map(resolveSeat),
-      ...(action.else && { else: action.else.map(resolveSeat) }) };
+  // Store channel references so assembly cloning and dependency checks use
+  // the same IDs as every other behavior. The player still owns the clock.
+  function channelId(id) {
+    if (tracks.has(id)) return id;
+    for (const channel of tracks.values()) if (channel.playerId === id) return channel.id;
+    return id;
+  }
+  function resolveAction(action) {
+    if (action.type.startsWith('animation.')) return { ...action, target: channelId(action.target),
+      ...(action.from && { from: channelId(action.from) }) };
+    if (action.suspendWithPlayer) action = { ...action, suspendWithPlayer: {
+      animationId: channelId(action.suspendWithPlayer.animationId) } };
+    if (action.type === 'flow.if') return { ...action, then: action.then.map(resolveAction),
+      ...(action.else && { else: action.else.map(resolveAction) }) };
     return action.type === 'player.attach' ? { ...action, targetId: reference(action.targetId).id } : action;
   }
 
@@ -932,8 +956,8 @@ export function createSceneState(limits, {
       else if (action.type.startsWith('motion.')) {
         if (!definitions.motion.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND', 'Unknown action motion.');
       }
-      else if (action.type === 'animation.crossfade' || action.type === 'animation.setLayer') {
-        animationLayerSelection(action, availableTracks);
+      else if (action.type === 'animation.crossfade' || action.type === 'animation.setWeight') {
+        animationWeightSelection(action, availableTracks);
       } else if (action.type.startsWith('animation.')) {
         const track = availableTracks.get(action.target);
         if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown action animation.');
@@ -1065,7 +1089,7 @@ export function createSceneState(limits, {
       for (const key of ids) {
         const track = availableTracks.get(key);
         if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'Unknown control track.');
-        if (track.syncId || track.loop !== 'once' || track.duration == null) {
+        if (track.playerId || track.loop !== 'once' || track.duration == null) {
           throw new OperationError('INVALID_PARAMETERS', 'Controls require independent once tracks with a finite duration.');
         }
       }
@@ -1142,7 +1166,10 @@ export function createSceneState(limits, {
     async function write(id, definition, signal) {
       if (definition && kind === 'trigger') {
         validateFlow(definition.actions, definition.condition, triggerAction, (key, owner) => initialStateValue(behaviors.state, key, owner), definition.source);
-        definition = { ...definition, actions: definition.actions.map(resolveSeat) };
+        const source = definition.source;
+        definition = { ...definition, source: source.type === 'animation'
+          ? { ...source, animation: channelId(source.animation) } : source,
+          actions: definition.actions.map(resolveAction) };
       }
       if (definition) definition = validateBehavior(kind, id, definition);
       if (kind === 'volume' && definition) {
@@ -1203,7 +1230,7 @@ export function createSceneState(limits, {
       if (definition === behaviorLiveOperations.execute) {
         const { actions } = params;
         validateFlow(actions, undefined, actionSchema, (key, owner) => initialStateValue(behaviors.state, key, owner));
-        const resolved = actions.map(resolveSeat);
+        const resolved = actions.map(resolveAction);
         for (const action of leaves(resolved)) {
           if (action.type === 'assembly.spawn') checkSpawn(action);
           if (isStateAction(action.type)) {
@@ -1215,7 +1242,7 @@ export function createSceneState(limits, {
         for (const action of resolved) {
           if (action.type === 'flow.if') validateActions([action], undefined, tracks, behaviors, objects);
           else {
-            if (action.type === 'animation.crossfade' || action.type === 'animation.setLayer') animationLayerSelection(action, tracks);
+            if (action.type === 'animation.crossfade' || action.type === 'animation.setWeight') animationWeightSelection(action, tracks);
             validateRandomAction(action);
             if (action.type === 'player.attach') checkSeat(action, objects, tracks, behaviors);
             validatePlayerAction(action, paths);
@@ -1282,7 +1309,8 @@ export function createSceneState(limits, {
     },
     publishPlayback(next, upsert) {
       tracks = next;
-      publish({ type: 'scene.playback', tracks: upsert.map(({ id, playback }) => ({ id, playback })) });
+      const players = [...indexPlayers(upsert).values()].map(({ id, playback }) => ({ id, playback }));
+      publish({ type: 'scene.playback', players });
     },
     async transform(object, signal) {
       let hasPressable = false;
@@ -1518,7 +1546,7 @@ export function createSceneState(limits, {
   async function update({ id: value, geometry, particles, light, positionSpace = 'world', ...changes }, signal) {
     const previous = reference(value);
     const { id } = previous;
-    if (!previous.material && ('castShadow' in changes || 'bakeShadow' in changes || 'receiveShadow' in changes)) {
+    if (!previous.material && (!previous.modelId || 'bakeShadow' in changes) && ('castShadow' in changes || 'bakeShadow' in changes || 'receiveShadow' in changes)) {
       throw new OperationError('INVALID_PARAMETERS', 'Shadow flags require geometry.');
     }
     if (!individual(previous.type) && ('walkable' in changes || 'collidable' in changes)) {
@@ -1676,8 +1704,8 @@ export function createSceneState(limits, {
         ...(inputs.some(i => i.thumbstick) ? { thumbsticks: inputs.filter(i => i.thumbstick).map(i => i.thumbstick) } : {}),
         tracks, ...(playerPosition ? { drivesPlayer: true } : {}),
       })),
-      animations: [...tracks.values()].map(({ id, targetId, property, pathId, syncId }) => ({
-        id, targetId, property, ...(pathId ? { pathId } : {}), ...(syncId ? { syncId } : {}),
+      animations: [...tracks.values()].map(({ id, targetId, property, pathId, playerId }) => ({
+        id, targetId, property, ...(pathId ? { pathId } : {}), ...(playerId ? { playerId } : {}),
       })),
     };
   });
@@ -1883,7 +1911,7 @@ export function createSceneState(limits, {
           return reply;
         };
         assertValidBatch(await validateBatch([clip], execute, signal, aliases));
-        await scratch.execute('animation.deleteClip', { id: clipId }, signal);
+        await scratch.execute('animation.delete', { id: clipId }, signal);
         signal?.throwIfAborted();
       }
     },
@@ -1939,8 +1967,11 @@ export function createSceneState(limits, {
   }
 
   if (!validationTracks) {
-    operations.push(validateBatchOperation, applyBatchOperation, glbImportOperation);
-    mutate(glbImportOperation, (params, signal) => importGlb(params, signal, transaction));
+    operations.push(validateBatchOperation, applyBatchOperation, modelImport, ...modelOperations);
+    mutate(modelImport, (params, signal) => modelOperation(modelImport.name, params, signal, transaction));
+    for (const operation of modelOperations) {
+      registry.registerDefinition(operation, (params, signal) => modelOperation(operation.name, params, signal));
+    }
     mutate(validateBatchOperation, ({ operations }, signal) => transaction(operations, signal, false));
     mutate(applyBatchOperation, ({ operations }, signal) => transaction(operations, signal, true));
   }

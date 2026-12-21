@@ -27,7 +27,7 @@ export function bakeGlbAnimations(objects, nodes, tracks, mode, warn) {
   const scale = new Vector3();
   let nodeSamples = 0;
 
-  for (const members of Map.groupBy(tracks, track => track.syncId ?? track.id).values()) {
+  for (const members of Map.groupBy(tracks, track => track.playerId ?? track.id).values()) {
     const authored = members[0];
     const channels = members.filter(track => {
       if (!relevant.has(track.targetId)) return false;
@@ -47,9 +47,6 @@ export function bakeGlbAnimations(objects, nodes, tracks, mode, warn) {
     const byTarget = Map.groupBy(channels.map(track => ({
       ...track, playback: { status: 'paused', phase: 0, anchor: 0, speed: track.speed },
     })), track => track.targetId);
-    for (const target of byTarget.values()) {
-      target.sort((a, b) => (a.layer?.order ?? 0) - (b.layer?.order ?? 0));
-    }
     const affected = new Set(byTarget.keys());
     const dependsOnTracks = new Map();
     function affectedByTracks(id) {

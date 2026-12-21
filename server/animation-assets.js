@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip, gunzip } from 'node:zlib';
+import { mapPlayers, packPlayers, unpackPlayers } from '../client/animation-player.js';
 import { mapAnimationAssets } from '../client/animation-assets.js';
 
 const maxBytes = 64 * 1024 * 1024;
@@ -18,12 +19,13 @@ export function animationId(data) {
 
 export function packAnimations(message) {
   const animationData = {};
-  const body = mapAnimationAssets(message, data => {
+  const indexed = mapAnimationAssets(message, data => {
     const id = animationId(data);
     animationData[id] = data;
     return id;
   });
-  return Object.keys(animationData).length ? { ...body, animationData } : message;
+  const body = mapPlayers(indexed, packPlayers);
+  return Object.keys(animationData).length ? { ...body, animationData } : body;
 }
 
 export function animationStorage(directory) {
@@ -40,7 +42,8 @@ export function animationStorage(directory) {
     return data;
   }
 
-  async function load(body) {
+  async function load(packed) {
+    const body = mapPlayers(packed, unpackPlayers);
     const data = new Map();
     mapAnimationAssets(body, id => data.set(id, null));
     for (const id of data.keys()) data.set(id, await read(id));

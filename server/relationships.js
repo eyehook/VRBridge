@@ -31,6 +31,7 @@ export function relationships({ templates, objects, tracks, paths, behaviors, ma
   for (const o of objects.values()) {
     const link = node('entity', o.id);
     link('entity', groupParentId(o), 'parent.id');
+    link('model', o.modelId, 'modelId');
     link('mesh', o.meshId, 'meshId');
     link('shadow', o.light?.shadow?.shadowId, 'light.shadow.shadowId');
     link('bake', o.light?.shadow?.bakeId, 'light.shadow.bakeId');
@@ -45,7 +46,7 @@ export function relationships({ templates, objects, tracks, paths, behaviors, ma
     const link = node('animation', track.id);
     link('entity', track.targetId, 'targetId');
     link('path', track.pathId, 'pathId');
-    link('sync', track.syncId, 'syncId');
+    link('sync', track.playerId, 'playerId');
   }
   const env = node('environment', 'environment');
   env('texture', floor?.textureId, 'floor.textureId');

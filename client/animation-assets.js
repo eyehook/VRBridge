@@ -1,3 +1,5 @@
+import { mapPlayers, unpackPlayers } from './animation-player.js';
+
 // Only compiled samples and authored clip definitions are shared. In particular,
 // never infer compiled samples from an asset ID (binding can change coordinates).
 export function mapAnimationAssets(source, visit) {
@@ -27,7 +29,7 @@ export function animationDecoder() {
     if (!message.animations && !message.assemblies && !message.changes && message.type !== 'scene.animations') return message;
     for (const [id, ref] of cache) if (!ref.deref()) cache.delete(id);
     const { animationData, ...body } = message;
-    return mapAnimationAssets(body, id => {
+    return mapAnimationAssets(mapPlayers(body, unpackPlayers), id => {
       if (typeof id !== 'string' || !animationData || !Object.hasOwn(animationData, id)) throw new Error('Missing animation samples.');
       const frames = cache.get(id)?.deref() ?? animationData[id];
       cache.set(id, new WeakRef(frames));

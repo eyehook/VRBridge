@@ -61,7 +61,7 @@ test('assembly presets bind isolated clips and retime route motion and dwell ato
   assert.notEqual(first.nodes.arm, second.nodes.arm);
   assert.equal((await run('assembly.list'))[0].nodeCount, 2);
 
-  const seek = time => run('animation.seek', { syncId: first.clipId, time });
+  const seek = time => run('animation.seek', { id: first.clipId, time });
   const transform = id => run('scene.getTransform', { id });
   await seek(1);
   close((await transform(first.id)).evaluated.position[2], -.5);
@@ -74,23 +74,23 @@ test('assembly presets bind isolated clips and retime route motion and dwell ato
   const scene = new Scene();
   const renderer = createSceneRenderer(scene);
   await seek(0);
-  await run('animation.play', { syncId: first.clipId });
+  await run('animation.play', { id: first.clipId });
   const [[snapshot]] = [...state.snapshot()];
   await renderer(structuredClone(snapshot));
-  const clock = snapshot.animations.find(track => track.syncId === first.clipId).playback.anchor;
+  const clock = snapshot.animations.find(track => track.id === first.clipId).playback.anchor;
   const arm = scene.getObjectByName('Test A / arm');
   renderer.tick(clock + 1000);
   close(arm.position.y, .5);
   renderer.tick(clock + 3000);
   close(arm.position.y, 1);
-  await run('animation.pause', { syncId: first.clipId });
+  await run('animation.pause', { id: first.clipId });
 
-  const bad = await state.execute('animation.setClipRoute', {
+  const bad = await state.execute('animation.update', {
     id: first.clipId, motion: { mode: 'constant-speed', speed: 1 },
   });
   assert.equal(bad.success, false);
   assert.equal(writes, 3);
-  const updated = await run('animation.setClipRoute', {
+  const updated = await run('animation.update', {
     id: first.clipId, motion: { ...route.motion, keyframes: route.motion.keyframes.map(frame => ({ ...frame, time: frame.time * 2 })) },
   });
   assert.ok(updated.tracks.every(track => track.duration === 8 && track.playback.time === 0));
@@ -100,15 +100,15 @@ test('assembly presets bind isolated clips and retime route motion and dwell ato
   close((await transform(first.nodes.arm)).evaluated.position[1], 1);
 
   const restored = createSceneState(limits, { ...(await openSceneStorage(dir)), publish() {} });
-  const [summary] = await run('animation.listClips', {}, restored);
+  const [summary] = await run('animation.list', {}, restored);
   assert.equal(summary.id, first.clipId);
-  assert.equal(summary.playback.status, 'playing');
+  assert.equal(summary.playback.status, 'paused');
   assert.equal(summary.duration, 8);
   assert.equal((await run('assembly.list', {}, restored))[0].id, template.id);
   await run('assembly.delete', { id: template.id }, restored);
   assert.equal((await run('scene.get', { id: first.id }, restored)).id, first.id);
-  await run('animation.deleteClip', { id: first.clipId }, restored);
-  assert.deepEqual(await run('animation.listClips', {}, restored), []);
+  await run('animation.delete', { id: first.clipId }, restored);
+  assert.deepEqual(await run('animation.list', {}, restored), []);
 });
 
 test('saved clip assets bind to existing groups and masked crossfades evaluate in the viewer', async t => {
@@ -145,7 +145,7 @@ test('saved clip assets bind to existing groups and masked crossfades evaluate i
   const binds = (a, b) => [{ key: 'left', targetId: a.id }, { key: 'right', targetId: b.id }];
   const idle = await run('clip.bind', { id: resting.id, group: root.id, bindings: binds(left, right) });
   const wave = await run('clip.bind', {
-    id: gesture.id, group: root.id, bindings: binds(left, right), layer: { order: 1, weight: 0 },
+    id: gesture.id, group: root.id, bindings: binds(left, right), weight: 0,
   });
   const other = await run('clip.bind', { id: gesture.id, group: otherRoot.id, bindings: binds(otherLeft, otherRight) });
   assert.notEqual(wave.id, other.id);
@@ -160,7 +160,7 @@ test('saved clip assets bind to existing groups and masked crossfades evaluate i
   const trigger = await run('trigger.create', { source: { type: 'manual' }, actions: [transition] });
   const reopened = createSceneState(limits, { ...(await openSceneStorage(directory)), publish() {}, queryViewer: viewer });
   assert.equal((await run('clip.get', { id: gesture.id }, reopened)).name, 'Gesture');
-  assert.equal((await run('animation.listClips', {}, reopened)).length, 3);
+  assert.equal((await run('animation.list', {}, reopened)).length, 3);
   const [[snapshot]] = [...reopened.snapshot()];
   await renderer(structuredClone(snapshot));
   const invoke = await run('trigger.invoke', { id: trigger.id }, reopened);
@@ -171,21 +171,21 @@ test('saved clip assets bind to existing groups and masked crossfades evaluate i
   const rightMesh = world.getObjectByName('Right joint');
   assert.ok(Math.abs(leftMesh.position.x - 1) < .05, leftMesh.position.x);
   close(rightMesh.position.y, 0);
-  const live = await run('animation.inspectClip', { id: wave.id }, reopened);
+  const live = await run('animation.inspect', { id: wave.id }, reopened);
   assert.equal(live.source, 'runtime');
   assert.ok(live.channels[0].blend);
   assert.equal(live.channels[1].weight, 0);
   renderer.tick(afterInvoke + 1001);
   close(leftMesh.position.x, 2);
-  assert.equal((await run('animation.inspectClip', { id: idle.id }, reopened)).channels[0].weight, 0);
+  assert.equal((await run('animation.inspect', { id: idle.id }, reopened)).channels[0].weight, 0);
   const lift = await run('action.execute', { actions: [
-    { type: 'animation.setLayer', target: wave.tracks[0].id, targets: [right.id], weight: 1 },
+    { type: 'animation.setWeight', target: wave.tracks[0].id, targets: [right.id], weight: 1 },
   ] }, reopened);
   assert.equal(lift.error ?? null, null);
   renderer.tick(afterInvoke + 1100);
-  close(rightMesh.position.y, 2);
+  close(rightMesh.position.y, 1); // Two full-weight contributions average 0 and 2.
   await run('clip.delete', { id: gesture.id }, reopened);
-  assert.equal((await run('animation.listClips', {}, reopened)).length, 3);
+  assert.equal((await run('animation.list', {}, reopened)).length, 3);
 });
 
 test('meter cadence handles moving phases, complete cycles, and a blend to a stop pose', () => {
@@ -217,4 +217,53 @@ test('meter cadence handles moving phases, complete cycles, and a blend to a sto
       { time: 2, value: [0, 0, 0] }],
   }], 0);
   close(evaluator.position.x, .21875);
+});
+
+test('normal and additive contributions use the authored pose on every independent sample', () => {
+  const evaluator = createTransformEvaluator();
+  const object = { position: [3,0,0], rotation: [0,0,0,1], scale: 1 };
+  const track = (x, weight, blend = 'normal') => ({
+    property: 'position', duration: 1, loop: 'once', weight, blend,
+    playback: { phase: 0, status: 'paused' },
+    keyframes: [0,1].map(time => ({ time, value: [x,0,0] })),
+  });
+  const a = track(10, 1), b = track(20, .5), extra = track(8, .25, 'additive');
+  for (const [tracks, expected] of [
+    [[a,b], 3 + 20/1.5], [[extra],5], [[b,extra],15], [[extra,b],15],
+    [[a,b,extra], 5 + 20/1.5], [[],3], [[a],13],
+  ]) {
+    evaluator.evaluate(object, tracks, 0);
+    close(evaluator.position.x, expected);
+  }
+});
+
+test('one player owns startup, playback, edits and deletion across its channels', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vrbridge-player-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { initial, save } = await openSceneStorage(dir);
+  const state = createSceneState(limits, { initial, save, publish() {} });
+  async function run(operation, params = {}) {
+    const reply = await state.execute(operation, params);
+    assert.ok(reply.success, JSON.stringify(reply.error));
+    assert.equal(invalid(reply.result, state.operations.find(row => row.name === operation).response), null);
+    return reply.result;
+  }
+  const { id: targetId } = await run('scene.create', { type: 'box' });
+  const { id, tracks } = await run('animation.create', { times: [0, 1], loop: 'repeat', channels: [
+    { targetId, property: 'position', values: [[0, 0, 0], [1, 0, 0]] },
+    { targetId, property: 'rotation', axis: [0, 1, 0], values: [0, 4 * Math.PI] },
+  ] });
+  const [player] = await run('animation.list');
+  assert.equal(player.startup, 'paused');
+  assert.deepEqual(player.tracks, tracks.map(track => track.id));
+  await run('animation.seek', { id, time: 0.5 });
+  const edited = await run('animation.update', { id, speed: 2, startup: 'playing' });
+  for (const track of edited.tracks) {
+    assert.equal(track.speed, 2);
+    assert.equal(track.playback.status, 'paused');
+    assert.equal(track.playback.time, 0.5);
+  }
+  assert.equal((await run('animation.list'))[0].startup, 'playing');
+  await run('animation.delete', { id: tracks[1].id });
+  assert.deepEqual(await run('animation.list'), []);
 });

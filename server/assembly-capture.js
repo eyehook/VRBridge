@@ -56,9 +56,9 @@ export function captureGroup(state, root, { triggers = [], timers = [] }, limits
     objects.set(id, snapshot);
   }
   const tracks = new Map([...state.tracks].filter(([, track]) => objects.has(track.targetId)));
-  const sync = new Set([...tracks.values()].map(t => t.syncId).filter(Boolean));
+  const sync = new Set([...tracks.values()].map(t => t.playerId).filter(Boolean));
   for (const track of state.tracks.values()) {
-    if (sync.has(track.syncId) && !tracks.has(track.id)) reject('Include every target of synchronized animation ' + track.syncId);
+    if (sync.has(track.playerId) && !tracks.has(track.id)) reject('Include every target of synchronized animation ' + track.playerId);
   }
   const selected = new Set([...objects.keys(), ...tracks.keys()]);
   for (const [kind, ids] of [['trigger', triggers], ['timer', timers]]) {
@@ -129,7 +129,7 @@ export function readCapture(template, paths) {
   const tracks = restoreAnimations(template.animations, template.nodes, paths);
   for (const track of tracks.values()) {
     local('animation', track.id);
-    if (track.syncId && !/^sync[1-9][0-9]*$/.test(track.syncId)) reject('Invalid assembly synchronization key.');
+    if (track.playerId && !/^sync[1-9][0-9]*$/.test(track.playerId)) reject('Invalid assembly synchronization key.');
   }
   for (const [kind, schema] of Object.entries(kinds)) {
     const rows = template.behaviors[kind] ?? [];
@@ -156,6 +156,7 @@ export function dependencies(template) {
   }
   for (const node of template.nodes) {
     local.add(node.id);
+    add('model', node.modelId);
     add('mesh', node.meshId);
     add('texture', node.material?.textureId);
   }

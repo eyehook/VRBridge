@@ -9,7 +9,7 @@ import { animationDecoder } from './animation-assets.js';
 import { createControls } from './control.js';
 import { createParticleRenderer } from './particle-renderer.js';
 import { OperationError } from './operations.js';
-import { createPathEvaluator, easings, samplePathMotion } from './path-animation.js';
+import { createPathEvaluator, samplePathMotion } from './path-animation.js';
 import { resolveRide, validateAttachment } from './player-motion.js';
 import { inspectTransformOperation, sceneLoadOperation } from './api-schema.js';
 import * as THREE from 'three';
@@ -19,10 +19,12 @@ import { createPressableRuntime } from './pressable.js';
 import { createSoundRuntime } from './sound.js';
 import { leaves } from './conditions.js';
 import { stateId } from './scene-state.js';
+import { createModelCache, instantiateModel } from './model.js';
 import { createSpawning } from './spawning.js';
 import { createBehaviorRuntime } from './behavior.js';
-import { animationLayerSelection, completedBetween, playbackAt, controlPlayback, createTransformEvaluator,
-  sampleClipChannel, synchronizedTracks } from './animation.js';
+import { animationWeightSelection, completedBetween, playbackAt, controlPlayback, createTransformEvaluator,
+  sampleClipChannel } from './animation.js';
+import { indexPlayers, playerId } from './animation-player.js';
 import { createMeshCache } from './mesh-cache.js';
 import { createTextureCache } from './texture-cache.js';
 
@@ -59,10 +61,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let particleSession, clearEpoch = 0;
   let floorVisible = true;
   const meshes = createMeshCache();
+  const models = createModelCache();
 
-  const layerBlend = new Map();
+  const weightFades = new Map();
   const evaluator = createTransformEvaluator({ materialColor: true, trackWeight });
   const animations = new Map();
+  let players = new Map();
   const byTarget = new Map();
   let clockOffset = 0;
   let animationTime = 0;
@@ -100,7 +104,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let lastCompletionTime;
 
   let authored = {};
-  const spawning = createSpawning(meshes, textures, installCopy, removeCopy, refreshCopies);
+  const spawning = createSpawning(meshes, textures, installCopy, removeCopy, refreshCopies, models);
 
   function externalState(ref) {
     const key = stateId(ref.id, ref.owner);
@@ -115,7 +119,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         if (kind === 'state') return !ref.generation || externalState(ref) !== ref.generation;
         if (stateOnly) return false;
         // Geometry, textures, decoded sounds and clip tracks are retained locally.
-        if (['mesh', 'texture', 'sound', 'clip'].includes(kind)) return false;
+        if (['mesh', 'model', 'texture', 'sound', 'clip'].includes(kind)) return false;
         if (kind === 'entity') return !managed.has(id);
         if (kind === 'animation') return !animations.has(id);
         if (kind === 'assembly') return !spawning.hasTemplate(id);
@@ -146,6 +150,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       managed.set(data.id, { data, mesh, heading: {}, ...(geometry && { geometryAsset: meshes.acquire(data.meshId) }),
         ...(map && { texture: textures.acquire(data.material.textureId) }) });
       if (group) {
+        if (data.modelId) {
+          const model = instantiateModel(asset(data.modelId), mesh, models.acquire(data.modelId));
+          managed.get(data.id).model = model;
+          model.shadows(data);
+        }
         mesh.name = data.label;
         mesh.visible = data.visible;
         applyTransform(mesh, data, noTracks, animationTime);
@@ -225,62 +234,52 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const driveId = () => playerMotion?.attachment?.suspendWithPlayer?.animationId;
 
   function setPlayback(track, playback) {
-    for (const follower of synchronizedTracks([track], animations)) {
-      runtimePlayback.set(follower.id, playback);
-      const updated = { ...follower, playback };
-      const bucket = byTarget.get(follower.targetId);
-      bucket[bucket.indexOf(follower)] = updated;
-      animations.set(follower.id, updated);
-    }
+    const player = players.get(playerId(track));
+    runtimePlayback.set(player.id, playback);
+    player.playback = playback;
+    for (const channel of player.channels) channel.playback = playback;
   }
 
-  function blendProgress(blend, now) {
-    if (now >= blend.end) return 1;
-    if (now <= blend.start) return 0;
-    return (now - blend.start) / (blend.end - blend.start);
-  }
-
+  // One native weight curve per transition. The wall clock is independent
+  // of both actions (which may be paused, scrubbed or driven by distance).
   function trackWeight(track, now) {
-    const blend = layerBlend.get(track.id);
-    if (!blend) return track.layer?.weight ?? 1;
-    const amount = easings['ease-in-out'](blendProgress(blend, now));
-    return blend.from + (blend.to - blend.from) * amount;
+    const fade = weightFades.get(track.id);
+    return fade ? THREE.MathUtils.lerp(fade.from, fade.to, fade.curve.evaluate(now)[0]) : track.weight ?? 1;
   }
 
-  function applyAnimationLayer(action, now) {
-    const { selected, pairs } = animationLayerSelection(action, animations);
+  function applyAnimationWeight(action, now) {
+    const { selected, pairs } = animationWeightSelection(action, animations, players);
     const affected = pairs ? [...selected, ...pairs.map(pair => pair.from)] : selected;
-    if (affected.some(track => layerBlend.get(track.id)?.end > now)) {
+    if (affected.some(track => controls.owns(track.id)) && (action.play || pairs)) {
+      throw new OperationError('INVALID_PARAMETERS', 'Cannot restart a control-driven animation.');
+    }
+    if (affected.some(track => weightFades.get(track.id)?.end > now)) {
       throw new OperationError('INVALID_PARAMETERS', 'A selected channel is already blending.');
     }
     if (pairs?.some(({ from, to }) => trackWeight(from, now) !== 1 || trackWeight(to, now) !== 0)) {
       throw new OperationError('INVALID_PARAMETERS', 'A crossfade requires a fully weighted source and a zero-weight destination.');
     }
     if (action.play || pairs) {
-      const track = animations.get(action.target);
-      const restart = action.play || (action.restart ?? !synchronizedTracks([track], animations).some(row => row.path || row.drive));
-      const start = restart ? controlPlayback(track, 'seek', now, 0) : track;
-      setPlayback(track, controlPlayback(start, restart ? 'play' : 'resume', now).playback);
+      const track = selected[0];
+      const restart = action.play || (action.restart ?? !players.get(playerId(track)).channels.some(row => row.path || row.drive));
+      setPlayback(track, controlPlayback(track, restart ? 'restart' : 'resume', now).playback);
     }
     const end = now + (action.duration ?? 0) * 1000;
-    if (pairs) {
-      for (const { from, to } of pairs) {
-        const above = (to.layer?.order ?? 0) > (from.layer?.order ?? 0);
-        layerBlend.set(to.id, { from: 0, to: 1, start: now, end: above ? end : now });
-        layerBlend.set(from.id, { from: 1, to: 0, start: above ? end : now, end });
-      }
-    } else {
-      for (const track of selected) {
-        layerBlend.set(track.id, { from: trackWeight(track, now), to: action.weight, start: now, end });
-      }
-    }
+    // One wall-time ramp also covers paused and independently scrubbed actions.
+    const curve = new THREE.LinearInterpolant([now, end], [0, 1], 1);
+    affected.forEach((track, index) => {
+      const from = trackWeight(track, now);
+      const to = pairs ? Number(index < selected.length) : action.weight;
+      weightFades.set(track.id, { from, to, start: now, end, curve });
+    });
   }
 
-  function inspectClip({ id }) {
-    const first = animations.get(id) ?? [...animations.values()].find(track => track.syncId === id);
-    if (!first?.syncId || first.pathId) throw new OperationError('ANIMATION_NOT_FOUND', 'The clip is unavailable in the viewer.');
+  function inspectPlayer({ id }) {
+    const player = players.get(id) ?? players.get(animations.get(id)?.playerId);
+    if (!player) throw new OperationError('ANIMATION_NOT_FOUND', 'The player is unavailable in the viewer.');
     const now = animationTime || performance.now() + clockOffset;
-    const tracks = synchronizedTracks([first], animations);
+    const tracks = player.channels;
+    const first = tracks[0];
     const playback = playbackAt(first, now);
     const root = tracks.find(track => track.path);
     const profile = root ?? tracks.find(track => track.drive)?.drive;
@@ -288,15 +287,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (profile) samplePathMotion(profile, playback, route);
     const routeSamples = new WeakMap();
     return {
-      source: 'runtime', id: first.syncId, sampledAt: performance.timeOrigin + sampleTime,
+      source: 'runtime', id: first.playerId ?? first.id, sampledAt: performance.timeOrigin + sampleTime,
       time: playback.time, status: playback.status,
       ...(profile ? { route: { segment: route.index, distance: route.distance, stationary: route.stationary } } : {}),
-      channels: tracks.filter(track => track.keyframes).map(track => {
-        const channel = sampleClipChannel(track, playbackAt(track, now), routeSamples, {});
-        const blend = layerBlend.get(track.id);
+      channels: tracks.map(track => {
+        const channel = sampleClipChannel(track, playback, routeSamples, {});
+        const blend = weightFades.get(track.id);
         return { id: track.id, targetId: track.targetId, property: track.property, time: channel.time,
           weight: trackWeight(track, now), ...(channel.routed ? { phase: channel.phase, stopWeight: channel.stopWeight } : {}),
-          ...(blend && blend.end > now ? { blend: { from: blend.from, to: blend.to, progress: blendProgress(blend, now) } } : {}) };
+          ...(blend && blend.end > now ? { blend: { from: blend.from, to: blend.to, progress: Math.max(0, (now - blend.start) / (blend.end - blend.start)) } } : {}) };
       }),
     };
   }
@@ -419,14 +418,14 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       return;
     }
     const [kind, operation] = type.split('.');
-    if (type === 'animation.setLayer' || type === 'animation.crossfade') {
-      applyAnimationLayer(action, batchTime + clockOffset);
+    if (type === 'animation.setWeight' || type === 'animation.crossfade') {
+      applyAnimationWeight(action, batchTime + clockOffset);
       evaluated.clear();
       return;
     }
     if (kind === 'animation') {
       if (controls.owns(target)) throw new OperationError('INVALID_PARAMETERS', 'Seek the owning control instead.');
-      const track = animations.get(target);
+      const track = animations.get(target) ?? players.get(target)?.channels[0];
       if (!track) throw new OperationError('ANIMATION_NOT_FOUND', 'The target animation is unavailable.');
       if (operation === 'seek' && time > (track.duration ?? Infinity)) {
         throw new OperationError('INVALID_PARAMETERS', 'Seek time exceeds the track duration.');
@@ -467,6 +466,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function applyTransform(mesh, data, tracks, now, parentWorld) {
+    if (data.modelId) managed.get(data.id)?.model?.evaluate(tracks, now, trackWeight);
     evaluator.evaluate(data, tracks, now, parentWorld);
     controls.sample(tracks, evaluator);
     navigation.apply(data.id, evaluator);
@@ -640,6 +640,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function indexAnimations() {
+    players = indexPlayers(animations.values());
+    for (const id of runtimePlayback.keys()) if (!players.has(id)) runtimePlayback.delete(id);
+    for (const player of players.values()) {
+      player.playback = runtimePlayback.get(player.id) ?? player.playback;
+      for (const channel of player.channels) channel.playback = player.playback;
+    }
     controls.index();
     const oldTargets = [...byTarget.keys()];
     byTarget.clear();
@@ -652,7 +658,6 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         worldPaths.add(track.targetId);
       }
     }
-    for (const tracks of byTarget.values()) tracks.sort((a, b) => (a.layer?.order ?? 0) - (b.layer?.order ?? 0));
     for (const id of oldTargets) {
       if (byTarget.has(id)) continue;
       const entry = managed.get(id);
@@ -661,10 +666,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function forgetAnimation(id) {
-    layerBlend.delete(id);
+    weightFades.delete(id);
     animations.delete(id);
     authoredPlayback.delete(id);
-    runtimePlayback.delete(id);
   }
 
   function hydrateAnimations(rows, paths) {
@@ -673,18 +677,18 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     const motion = new Map();
     for (const track of animations.values()) {
       if (track.pathId) geometry.set(track.pathId, track.path);
-      if (track.pathId && track.syncId) motion.set(track.syncId, track.motion);
+      if (track.pathId && track.playerId) motion.set(track.playerId, track.motion);
     }
     return rows.map(track => {
       if (track.drive) {
-        if (!drives.has(track.syncId)) drives.set(track.syncId, track.drive);
-        return { ...track, drive: drives.get(track.syncId) };
+        if (!drives.has(track.playerId)) drives.set(track.playerId, track.drive);
+        return { ...track, drive: drives.get(track.playerId) };
       }
       if (!track.pathId || !paths) return track;
       const path = geometry.get(track.pathId) ?? ridePaths.get(track.pathId)?.path ?? paths[track.pathId];
       geometry.set(track.pathId, path);
-      const profile = motion.get(track.syncId) ?? track.motion;
-      if (track.syncId) motion.set(track.syncId, profile);
+      const profile = motion.get(track.playerId) ?? track.motion;
+      if (track.playerId) motion.set(track.playerId, profile);
       return { ...track, path, motion: profile };
     });
   }
@@ -756,6 +760,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       entry.shadowLease?.release();
       return;
     }
+    entry.model?.dispose();
     if (entry.data.type === 'group') return;
     if (mesh.isInstancedMesh) mesh.dispose();
     if (geometryAsset) geometryAsset.release();
@@ -825,11 +830,27 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       entry = undefined;
     }
     if (data.type === 'group') {
+      if (entry && entry.data.modelId !== data.modelId) {
+        remove(data.id);
+        entry = undefined;
+      }
       if (!entry) {
         entry = { mesh: new THREE.Group(), heading: {} };
         managed.set(data.id, entry);
       }
       entry.data = data;
+      if (data.modelId && !entry.model) {
+        const lease = models.acquire(data.modelId);
+        try {
+          const asset = await lease.ready;
+          signal?.throwIfAborted();
+          entry.model = instantiateModel(asset, entry.mesh, lease);
+        } catch (error) {
+          lease.release();
+          throw error;
+        }
+      }
+      entry.model?.shadows(data);
       entry.mesh.name = data.label;
       entry.mesh.visible = data.visible;
       applyTransform(entry.mesh, data, byTarget.get(data.id) ?? noTracks, performance.now() + clockOffset);
@@ -1108,7 +1129,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           visibility.clear();
           emission.clear();
           runtimePlayback.clear();
-          layerBlend.clear();
+          weightFades.clear();
           authoredPlayback.clear();
           authoredParticlePlayback.clear();
           animations.clear();
@@ -1121,13 +1142,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         animations.clear();
         for (const track of incoming) {
           const definition = signature(track);
-          if (authoredPlayback.get(track.id) !== definition) runtimePlayback.delete(track.id);
+          if (authoredPlayback.get(track.id) !== definition) runtimePlayback.delete(playerId(track));
           authoredPlayback.set(track.id, definition);
-          animations.set(track.id, runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
+          animations.set(track.id, track);
         }
         for (const track of survivors) animations.set(track.id, track);
-        for (const id of runtimePlayback.keys()) if (!animations.has(id)) runtimePlayback.delete(id);
-        for (const id of layerBlend.keys()) if (!animations.has(id)) layerBlend.delete(id);
+        for (const id of weightFades.keys()) if (!animations.has(id)) weightFades.delete(id);
         for (const id of authoredPlayback.keys()) if (!animations.has(id)) authoredPlayback.delete(id);
         indexAnimations();
         const ids = new Set(message.objects.map(({ id }) => id));
@@ -1217,7 +1237,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         }
         for (const track of message.animations ?? []) {
           authoredPlayback.set(track.id, signature(track));
-          storeAnimation(runtimePlayback.has(track.id) ? { ...track, playback: runtimePlayback.get(track.id) } : track);
+          storeAnimation(track);
         }
         if (message.animations?.length) indexAnimations();
         for (const object of message.objects) {
@@ -1252,22 +1272,22 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         break;
       case 'scene.playback':
         interruptParticles();
-        for (const { id, playback } of message.tracks) {
-          const track = animations.get(id);
-          if (track) {
-            runtimePlayback.delete(id);
-            const next = { ...track, playback };
-            authoredPlayback.set(id, signature(next));
-            animations.set(id, next);
+        for (const { id, playback } of message.players) {
+          const player = players.get(id);
+          if (!player) continue;
+          runtimePlayback.delete(id);
+          player.playback = playback;
+          for (const channel of player.channels) {
+            channel.playback = playback;
+            authoredPlayback.set(channel.id, signature(channel));
           }
         }
-        indexAnimations();
         break;
       case 'scene.animations':
         interruptParticles();
         for (const id of message.deleted) forgetAnimation(id);
         for (const track of hydrateAnimations(message.upsert, message.paths)) {
-          runtimePlayback.delete(track.id);
+          runtimePlayback.delete(playerId(track));
           authoredPlayback.set(track.id, signature(track));
           storeAnimation(track);
         }
@@ -1297,12 +1317,13 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         visibility.clear();
         emission.clear();
         runtimePlayback.clear();
-        layerBlend.clear();
+        weightFades.clear();
         authoredPlayback.clear();
         authoredParticlePlayback.clear();
         for (const id of managed.keys()) remove(id);
         errors.clear();
         animations.clear();
+        players.clear();
         byTarget.clear();
         break;
     }
@@ -1362,7 +1383,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.spawnList, spawning.list);
       registry.registerDefinition(behaviorLiveOperations.spawnInspect, params => spawning.inspect(params, behavior.read));
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
-      registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectClip);
+      registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectPlayer);
       navigation.register(registry);
       registry.registerDefinition(behaviorLiveOperations.raycast, params => physics.cast(params));
       registry.registerDefinition(behaviorLiveOperations.raycastAll, params => physics.cast(params, true));

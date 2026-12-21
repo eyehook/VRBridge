@@ -74,7 +74,7 @@ export function visitBehavior(kind, d, visit) {
       }
       if (action.pathId) visit('path', action, 'pathId', `${path}.pathId`);
       if (action.type === 'animation.crossfade') visit('animation', action, 'from', `${path}.from`);
-      if (action.type === 'animation.crossfade' || action.type === 'animation.setLayer') {
+      if (action.type === 'animation.crossfade' || action.type === 'animation.setWeight') {
         action.targets?.forEach((_, index) => visit('entity', action.targets, index, `${path}.targets[${index}]`));
       }
 

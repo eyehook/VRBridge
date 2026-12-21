@@ -59,7 +59,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
     }
     try {
       const manifest = JSON.parse(bytes);
-      if (manifest.format !== 9) throw new Error('Unsupported scene format. Expected format 9.');
+      if (manifest.format !== 11) throw new Error('Unsupported scene format. Expected format 11.');
       Object.assign(manifest, await clips.load({
         animations: manifest.animations, assemblies: manifest.assemblies, clipAssets: manifest.clipAssets,
       }));
@@ -218,7 +218,7 @@ export async function openSceneStorage(directory = sceneDirectory, writeManifest
       }
       const animationFiles = await clips.stage({ animations, assemblies, clipAssets }, staged, signal);
       ({ animations, assemblies, clipAssets } = animationFiles.body);
-      await writeManifest(temporary, JSON.stringify({ format: 9, shadows, objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
+      await writeManifest(temporary, JSON.stringify({ format: 11, shadows, objects: objects.map(storedObject), materials, nextId, instanceAssets, locomotion, scatterRecipes, ...(Object.keys(scatterTerrainFrames).length ? { scatterTerrainFrames } : {}), ...(floor ? { floor } : {}), ...(floorVisible === false ? { floorVisible } : {}), ...(viewDistance != null ? { viewDistance } : {}), ...(fog ? { fog } : {}), ...(sky ? { sky } : {}), ...(terrain ? { terrain } : {}), ...(behaviors && Object.values(behaviors).some(rows => rows.length) ? { behaviors } : {}), ...(animations.length ? { animations } : {}), spawnLimits, ...(assemblies.length ? { assemblies } : {}), ...(clipAssets.length ? { clipAssets } : {}), ...(paths.length ? { paths } : {}) }), { flag: 'wx', signal });
       signal?.throwIfAborted();
       await rename(temporary, file);
       committed = true;

@@ -111,9 +111,9 @@ export function planClone(state, root, params, parentFrame, limits, source, loca
     for (const track of saveAnimations(source?.tracks ?? state.tracks)) {
       if (!ids.has(track.targetId)) continue;
       ids.set(track.id, allocate('animation'));
-      if (track.syncId && !ids.has(track.syncId)) ids.set(track.syncId, allocate('sync'));
+      if (track.playerId && !ids.has(track.playerId)) ids.set(track.playerId, allocate('sync'));
       added.push({ ...track, id: ids.get(track.id), targetId: ids.get(track.targetId),
-        ...(track.syncId ? { syncId: ids.get(track.syncId) } : {}) });
+        ...(track.playerId ? { playerId: ids.get(track.playerId) } : {}) });
     }
   }
   const fresh = restoreAnimations(added, copies, state.paths);

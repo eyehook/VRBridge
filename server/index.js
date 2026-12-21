@@ -10,6 +10,7 @@ import { failure } from '../client/protocol.js';
 import { applicationFiles, diagnostics, applicationLimits } from './application.js';
 import { createTranscriptReader } from './transcript.js';
 import { createScreenshots } from './screenshots.js';
+import { modelBytes } from './models.js';
 import { handleMesh } from './meshes.js';
 import { serveTexture } from './textures.js';
 import { createApi } from './api.js';
@@ -83,6 +84,15 @@ async function handle(request, response) {
   if (path === '/mesh/uploads' || path.startsWith('/mesh/uploads/')) {
     await handleMesh(request, response, path === '/mesh/uploads' ? undefined : path.slice('/mesh/uploads/'.length));
     return;
+  }
+  const model = /^\/models\/([a-f0-9]{64})$/.exec(path);
+  if (model) {
+    if (request.method !== 'GET' || ![undefined,'same-origin'].includes(request.headers['sec-fetch-site']))
+      return sendJson(response,403,failure(null,'FORBIDDEN','Use a same-origin GET.'));
+    const bytes = await modelBytes(model[1]).catch(() => null);
+    if (!bytes) return sendJson(response,404,failure(null,'OBJECT_NOT_FOUND','Model unavailable.'));
+    response.writeHead(200, { 'Content-Type':'model/gltf-binary', 'Cache-Control':'no-store' });
+    return response.end(bytes);
   }
   const shadow = /^\/shadows\/([a-f0-9]{64})$/.exec(path);
   if (shadow) {

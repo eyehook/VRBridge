@@ -74,7 +74,7 @@ test('distance-time keeps precise key times, including ping-pong endpoint holds'
 });
 
 test('vertical upright heading and authored path persistence are deterministic', () => {
-  const saved = { id: 'path', targetId: 'box', property: 'position', space: 'world', easing: 'linear', speed: 1, loop: 'once',
+  const saved = { id: 'path', startup: 'paused', targetId: 'box', property: 'position', space: 'world', easing: 'linear', speed: 1, loop: 'once',
     path: { ...linear, points: [[0, 0, 0], [0, 10, 0]] },
     motion: { mode: 'constant-speed', speed: 2 }, orientation: { mode: 'upright' },
   };
@@ -84,7 +84,7 @@ test('vertical upright heading and authored path persistence are deterministic',
   assert.deepEqual(track.playback, { status: 'paused', phase: 0, anchor: 0, speed: 1 });
   assert.deepEqual(saveAnimations(tracks), [saved]);
   for (const loop of ['repeat', 'ping-pong']) {
-    const definition = { ...saved, loop };
+    const definition = { ...saved, loop, startup: 'playing' };
     const restored = restoreAnimations([definition], [{ id: 'box', type: 'box' }]);
     const playing = restored.get('path');
     assert.equal(playing.playback.phase, 0);

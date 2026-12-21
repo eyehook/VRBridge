@@ -1,7 +1,10 @@
-import { Color, Matrix3, Matrix4, Quaternion, Vector3 } from 'three';
+import { AdditiveAnimationBlendMode, AnimationClip, AnimationMixer, Color, ColorKeyframeTrack, LoopOnce,
+  Matrix3, Matrix4, NormalAnimationBlendMode, Object3D, Quaternion, QuaternionKeyframeTrack,
+  Vector3, VectorKeyframeTrack } from 'three';
 
 import { compilePath, createPathEvaluator, easings, samplePathMotion } from './path-animation.js';
 
+import { indexPlayers, selectPlayers } from './animation-player.js';
 import { OperationError } from './operations.js';
 
 const origin = [0, 0, 0];
@@ -78,58 +81,145 @@ export function sampleClipChannel(track, playback, routeSamples, result) {
   return result;
 }
 
+// Both imported and authored channels use native actions. Sample at explicit
+// times so seeking, control input, server queries and route dwells all agree.
+export function createPoseMixer(root, compile) {
+  const mixer = new AnimationMixer(root);
+  const bindings = new Map();
+  const state = {}, sample = {};
+  const routes = new WeakMap();
+  let indexed;
+  function bind(track) {
+    const clip = compile(track);
+    const action = mixer.clipAction(clip).setLoop(LoopOnce, 1).play();
+    action.paused = true;
+    action.clampWhenFinished = true;
+    return action;
+  }
+  return {
+    evaluate(tracks, now, weight) {
+      if (indexed !== tracks) {
+        indexed = tracks;
+        for (const [track, binding] of bindings) {
+          if (tracks.includes(track)) continue;
+          for (const action of [binding.main, binding.stop]) {
+            if (!action) continue;
+            action.stop();
+            mixer.uncacheClip(action.getClip());
+          }
+          bindings.delete(track);
+        }
+        for (const track of tracks) {
+          if (!bindings.has(track)) bindings.set(track, { main: bind(track) });
+        }
+      }
+      for (const [track, binding] of bindings) {
+        sampleClipChannel(track, playbackAt(track, now, state), routes, sample);
+        const amount = weight?.(track, now) ?? track.weight ?? 1;
+        binding.main.time = sample.time;
+        binding.main.setEffectiveWeight(amount * (1 - sample.stopWeight));
+        if (sample.stopWeight) {
+          binding.stop ??= bind(track);
+          binding.stop.time = sample.stopTime;
+        }
+        binding.stop?.setEffectiveWeight(amount * sample.stopWeight);
+      }
+      mixer.update(0);
+    },
+    dispose() {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(root);
+    },
+  };
+}
+
+// Three's default key buffer precision loses small offsets on long timelines.
+// Use doubles for author-specified values and preserve outgoing segment easing.
+function authored(Base) {
+  class Track extends Base {
+    InterpolantFactoryMethodLinear(result) {
+      const sampler = super.InterpolantFactoryMethodLinear(result);
+      const interpolate = sampler.interpolate_;
+      const { frames, easing, angle } = this;
+      sampler.interpolate_ = function (index, start, time, end) {
+        const fraction = easings[frames[index - 1].easing ?? easing ?? 'linear']((time - start) / (end - start));
+        if (angle) {
+          const a = frames[index - 1].value;
+          return angle(a + (frames[index].value - a) * fraction, this.resultBuffer);
+        }
+        return interpolate.call(this, index, start, start + (end - start) * fraction, end);
+      };
+      return sampler;
+    }
+  }
+  Track.prototype.TimeBufferType = Track.prototype.ValueBufferType = Float64Array;
+  return Track;
+}
+
+const vectorTrack = authored(VectorKeyframeTrack);
+const rotationTrack = authored(QuaternionKeyframeTrack);
+const colorTrack = authored(ColorKeyframeTrack);
+
+function transformClip(track, base) {
+  const { keyframes: frames, property, axis, space, easing } = track;
+  const additive = track.blend === 'additive';
+  const times = frames.map(frame => frame.time);
+  const turn = new Quaternion(), vector = new Vector3();
+  const forward = axis && new Vector3().fromArray(axis);
+  const parent = space === 'parent' || space === 'world';
+  const inverse = base.quaternion.clone().invert();
+  function orient(value, buffer) {
+    if (forward) turn.setFromAxisAngle(forward, value);
+    else turn.fromArray(value);
+    if (parent) turn.premultiply(inverse).multiply(base.quaternion);
+    return turn.toArray(buffer);
+  }
+  const values = frames.flatMap(({ value }) => {
+    if (property === 'rotation') return orient(value);
+    if (property === 'color') {
+      const color = new Color(value);
+      if (additive) return [color.r - base.color.r, color.g - base.color.g, color.b - base.color.b];
+      return color.toArray();
+    }
+    if (typeof value === 'number') vector.setScalar(value);
+    else vector.fromArray(value);
+    if (additive && property === 'scale') vector.subScalar(1);
+    return vector.toArray();
+  });
+  const Type = property === 'rotation' ? rotationTrack : property === 'color' ? colorTrack : vectorTrack;
+  const channel = new Type(property === 'rotation' ? '.quaternion' : '.' + property, times, values);
+  Object.assign(channel, { frames, easing, angle: forward && orient });
+  return new AnimationClip('', times.at(-1), [channel], additive ? AdditiveAnimationBlendMode : NormalAnimationBlendMode);
+}
+
 export function createTransformEvaluator({ materialColor = false, trackWeight } = {}) {
   const position = new Vector3();
   const rotation = new Quaternion();
   const scale = new Vector3();
   const vector = new Vector3();
-  const other = new Vector3();
-  const targetVector = new Vector3();
-  const turn = new Quaternion();
-  const endpoint = new Quaternion();
-  const targetRotation = new Quaternion();
-  const baseRotation = new Quaternion();
   const playback = {};
-  const channel = {};
-  const routeSamples = new WeakMap();
   const inverse = new Matrix4();
   const parentLinear = new Matrix3();
-  const colors = new WeakMap();
   const color = materialColor ? new Color() : null;
-  const sampledColor = materialColor ? new Color() : null;
-  const targetColor = materialColor ? new Color() : null;
-
-  function readColor(source, value) {
-    if (!colors.has(source)) colors.set(source, new Color(value));
-    return colors.get(source);
-  }
-
-  function sample(track, time) {
-    const frames = track.keyframes;
-    let low = 0;
-    let high = frames.length - 1;
-    while (high - low > 1) {
-      const middle = (low + high) >> 1;
-      if (frames[middle].time <= time) low = middle;
-      else high = middle;
-    }
-    const start = frames[low];
-    const end = frames[high];
-    const fraction = time >= end.time ? 1
-      : easings[start.easing ?? track.easing]((time - start.time) / (end.time - start.time));
-    if (track.property === 'color') {
-      sampledColor.lerpColors(readColor(start, start.value), readColor(end, end.value), fraction);
-    } else if (track.property === 'rotation') {
-      if (track.axis) {
-        const angle = start.value + (end.value - start.value) * fraction;
-        turn.setFromAxisAngle(vector.fromArray(track.axis), angle);
-      } else turn.fromArray(start.value).slerp(endpoint.fromArray(end.value), fraction);
-    } else if (typeof start.value === 'number') {
-      vector.setScalar(start.value + (end.value - start.value) * fraction);
-    } else vector.fromArray(start.value).lerp(other.fromArray(end.value), fraction);
-  }
-
   const evaluatePath = createPathEvaluator();
+  const poses = new WeakMap();
+
+  function poseFor(object, tracks) {
+    let pose = poses.get(object);
+    if (!pose || !rotation.equals(pose.base.quaternion) || (color && !color.equals(pose.base.color))) {
+      const root = new Object3D();
+      root.color = color?.clone();
+      const base = { quaternion: rotation.clone(), color: root.color?.clone() };
+      pose = { root, base, mixer: createPoseMixer(root, track => transformClip(track, base)) };
+      poses.set(object, pose);
+    }
+    if (pose.source !== tracks) {
+      pose.source = tracks;
+      pose.channels = tracks.filter(track => track.keyframes && (color || track.property !== 'color'));
+    }
+    return pose;
+  }
+
   return {
     position, rotation, scale, color,
     evaluate(object, tracks, now, parentWorld) {
@@ -137,45 +227,23 @@ export function createTransformEvaluator({ materialColor = false, trackWeight } 
       rotation.fromArray(object.rotation);
       if (typeof object.scale === 'number') scale.setScalar(object.scale);
       else scale.fromArray(object.scale);
-      if (color && object.material) color.copy(readColor(object.material, object.material.color));
+      if (color && object.material) color.set(object.material.color);
+      if (tracks.some(track => track.keyframes)) {
+        const { root, channels, mixer } = poseFor(object, tracks);
+        mixer.evaluate(channels, now, trackWeight);
+        position.add(root.position);
+        rotation.multiply(root.quaternion);
+        scale.multiply(root.scale);
+        if (color) color.copy(root.color);
+      }
       for (const track of tracks) {
-        if (track.property === 'color' && !color) continue;
-        const weight = trackWeight?.(track, now) ?? track.layer?.weight ?? 1;
-        if (!weight) continue;
+        if (!track.path && !track.translation) continue;
         playbackAt(track, now, playback);
-        if (track.path) {
-          evaluatePath(track, playback, position, rotation, parentWorld);
-          continue;
-        }
-        if (track.translation) {
+        if (track.path) evaluatePath(track, playback, position, rotation, parentWorld);
+        else {
           vector.fromArray(track.translation.direction).multiplyScalar(playback.time * track.translation.speed);
           if (parentWorld) vector.applyMatrix3(parentLinear.setFromMatrix4(inverse.copy(parentWorld).invert()));
           position.add(vector);
-          continue;
-        }
-        const { time, stopWeight, stopTime } = sampleClipChannel(track, playback, routeSamples, channel);
-        sample(track, time);
-        if (stopWeight) {
-          if (track.property === 'color') targetColor.copy(sampledColor);
-          else if (track.property === 'rotation') targetRotation.copy(turn);
-          else targetVector.copy(vector);
-          sample(track, stopTime);
-          if (track.property === 'color') sampledColor.lerpColors(targetColor, sampledColor, stopWeight);
-          else if (track.property === 'rotation') turn.copy(targetRotation.slerp(turn, stopWeight));
-          else vector.lerpVectors(targetVector, vector, stopWeight);
-        }
-        if (track.property === 'color') color.lerp(sampledColor, weight);
-        else if (track.property === 'rotation') {
-          baseRotation.fromArray(object.rotation);
-          if (track.space === 'world' || track.space === 'parent') baseRotation.premultiply(turn);
-          else baseRotation.multiply(turn);
-          rotation.slerp(baseRotation, weight);
-        } else if (track.property === 'position') {
-          position.lerp(vector.add(other.fromArray(object.position)), weight);
-        } else {
-          if (typeof object.scale === 'number') vector.multiplyScalar(object.scale);
-          else vector.multiply(other.fromArray(object.scale));
-          scale.lerp(vector, weight);
         }
       }
     },
@@ -185,20 +253,11 @@ export function createTransformEvaluator({ materialColor = false, trackWeight } 
   };
 }
 
-export function synchronizedTracks(selected, tracks) {
-  const syncIds = new Set(selected.map(track => track.syncId).filter(Boolean));
-  if (!syncIds.size) return selected;
-  const ids = new Set(selected.map(track => track.id));
-  return [...tracks.values()].filter(track => ids.has(track.id) || syncIds.has(track.syncId));
-}
-
-export function animationLayerSelection(action, tracks) {
+export function animationWeightSelection(action, tracks, players = indexPlayers(tracks.values())) {
   function channels(id) {
-    const track = tracks.get(id);
-    if (!track?.syncId || track.pathId) {
-      throw new OperationError('ANIMATION_NOT_FOUND', 'Select a member track of a transform clip.');
-    }
-    return synchronizedTracks([track], tracks).filter(row => row.keyframes);
+    const [player] = selectPlayers(players, tracks, { id });
+    if (!player) throw new OperationError('ANIMATION_NOT_FOUND', 'Select an animation player.');
+    return player.channels.filter(row => row.keyframes || row.modelClip);
   }
   const all = channels(action.target);
   const mask = action.targets && new Set(action.targets);
@@ -212,8 +271,8 @@ export function animationLayerSelection(action, tracks) {
   const pairs = selected.map(to => ({
     to, from: source.find(row => row.targetId === to.targetId && row.property === to.property),
   }));
-  if (pairs.some(({ to, from }) => !from || to.id === from.id || (to.layer?.order ?? 0) === (from.layer?.order ?? 0))) {
-    throw new OperationError('INVALID_PARAMETERS', 'Crossfade requires matching source and destination channels on different layers.');
+  if (pairs.some(({ to, from }) => !from || to.id === from.id)) {
+    throw new OperationError('INVALID_PARAMETERS', 'Crossfade requires matching source and destination channels in distinct clips.');
   }
   return { selected, pairs };
 }
@@ -224,6 +283,8 @@ export function controlPlayback(track, operation, now, time) {
     ...track, playback: { phase: nextPhase, status: nextStatus, anchor: now, speed: track.speed },
   });
   switch (operation) {
+    case 'restart': return anchor(0, 'playing');
+    case 'stop': return anchor(0, 'paused');
     case 'pause': return anchor(phase, status === 'completed' ? status : 'paused');
     case 'play': return anchor(status === 'completed' ? 0 : phase, 'playing');
     case 'resume': return status === 'paused' ? anchor(phase, 'playing') : track;

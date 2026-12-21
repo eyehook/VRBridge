@@ -56,15 +56,17 @@ Terrain, the authored floor, and entities that require a tracked parent pose are
 
 ### Import GLB as native scene data
 
-Call `scene.importGlb` with the absolute path to a self-contained glTF 2.0 GLB on the Mac. Supply an optional unique group `label` and an optional zero-based `clip` index. The first animation binds by default when present. Use `clip:null` to import the model and save the animations as assets without binding one.
+For a rigged character, shape keys or a reusable intact model, use [model.import](animation.md#blender-models). The following operation converts rigid parts into individually editable scene objects.
+
+Call `model.import` with `mode:"editable"` and the absolute path to a self-contained glTF 2.0 GLB on the Mac. Supply an optional unique group `label` and an optional zero-based `clip` index. The first animation binds by default when present. Use `clip:null` to import the model and save the animations as assets without binding one.
 
 ```json
-{"operation":"scene.importGlb","params":{"path":"/absolute/path/humanoid-in-place.glb","label":"Humanoid","clip":1}}
+{"operation":"model.import","params":{"mode":"editable","path":"/absolute/path/humanoid-in-place.glb","label":"Humanoid","clip":1}}
 ```
 
-The result includes the imported root group `id`, a `nodes` map from symbolic node keys to native entity IDs, a `clips` list with each reusable asset's ID, original name and binding keys, and any conversion warnings. `clipId` identifies the optionally bound clip. The binding initially pauses at zero. Call `animation.play` with its `syncId` for immediate playback. On bridge restart, the bound repeat clip starts at zero and plays automatically.
+The result includes the imported root group `id`, a `nodes` map from symbolic node keys to native entity IDs, a `clips` list with each reusable asset's ID, original name and binding keys, and any conversion warnings. `clipId` identifies the optionally bound clip. The binding initially pauses at zero. Pass `clipId` as `id` to `animation.play` for immediate playback. Use `animation.update` with `startup:"playing"` for automatic playback on reload.
 
-To use a different imported animation on the same rig, delete the current binding with `animation.deleteClip` and call `clip.bind` with the new asset ID, the imported root group ID, and bindings from the returned `nodes` map. To layer compatible transforms, bind the additional asset with a distinct layer order. Asset definitions stay available through `clip.list` and `clip.get`.
+To use a different imported animation on the same rig, delete the current binding with `animation.delete` and call `clip.bind` with the new asset ID, the imported root group ID, and bindings from the returned `nodes` map. To blend compatible transforms, bind the additional asset with a [weight](animation.md#weights-and-crossfades). Asset definitions stay available through `clip.list` and `clip.get`.
 
 VRBridge converts triangle geometry to reusable VRBM meshes and embedded base-color PNG or JPEG images to native texture assets. It stores the group hierarchy, material properties and linear or step node-transform clips in the scene manifest. The saved scene can load and animate after the source GLB is moved or deleted. Import adds a group to the current scene and commits it atomically after validation. Content-identical mesh and image data are reused.
 
@@ -72,7 +74,7 @@ The importer uses the default glTF scene and accepts files up to 32 MiB. Native 
 
 ### Lighting
 
-New scenes start with one hemisphere and one directional light. Format 5 scenes receive those same defaults when loaded. Lights are saved managed entities. Use `scene.list` with `{"filter":{"type":"light"}}` to discover IDs, `scene.get` to read one light, `scene.update` to patch its transform or the fields in its `light` object, and `scene.delete` to remove it. A light’s kind is fixed after creation. `scene.clear` removes lights along with other managed entities. An empty light collection stays empty after restart.
+New scenes start with one hemisphere and one directional light. Lights are saved managed entities. Use `scene.list` with `{"filter":{"type":"light"}}` to discover IDs, `scene.get` to read one light, `scene.update` to patch its transform or the fields in its `light` object, and `scene.delete` to remove it. A light’s kind is fixed after creation. `scene.clear` removes lights along with other managed entities. An empty light collection stays empty after restart.
 
 Supply `type:"light"` and a `light` object to `scene.create`.
 
@@ -193,7 +195,7 @@ Inspect `report.removed` for deleted entities and definitions. Each entry in `re
 
 The clone keeps the source parent, applies the world offset once to the root and preserves descendant local pivots. Omit the group label for an automatic unique label. The result has the new root `id`, a source-to-copy `ids` map and `external` behavior links. Meshes, textures, shared materials and saved paths stay shared. Placement edits are independent. Terrain-fitted copies keep the original fit until regeneration.
 
-By default no tracks or behaviors copy. `animations:true` starts copied tracks from their authored startup state with fresh synchronization IDs. Absolute world paths retain their original coordinates. `behaviors:"internal"` selects volumes anchored to or owned by copied entities, motions, pressables, controls linked to copied tracks or pressables, triggers with copied source links and manual triggers targeting copied resources. Internal references are remapped in saved order. Other triggers remain on the source. State and saved timers remain shared. External behavior references are preserved by default. Use `externalReferences:"reject"` to fail on such links. Capacity violations, duplicate labels and conflicting controls abort the whole copy.
+By default no tracks or behaviors copy. `animations:true` starts copied tracks from their authored startup state with fresh player IDs. Absolute world paths retain their original coordinates. `behaviors:"internal"` selects volumes anchored to or owned by copied entities, motions, pressables, controls linked to copied tracks or pressables, triggers with copied source links and manual triggers targeting copied resources. Internal references are remapped in saved order. Other triggers remain on the source. State and saved timers remain shared. External behavior references are preserved by default. Use `externalReferences:"reject"` to fail on such links. Capacity violations, duplicate labels and conflicting controls abort the whole copy.
 
 | Operation | Parameters and result |
 | --- | --- |

@@ -24,10 +24,10 @@ function header(bytes) {
   check(json.buffers?.length === 1 && json.buffers[0].uri === undefined &&
     (json.images ?? []).every(image => image.uri === undefined && Number.isInteger(image.bufferView)),
   'Embed all buffers and images in the GLB.');
-  check(!json.skins?.length && (json.meshes ?? []).every(mesh => mesh.primitives.every(primitive =>
+  if (!workerData.native) check(!json.skins?.length && (json.meshes ?? []).every(mesh => mesh.primitives.every(primitive =>
     !primitive.targets?.length && (primitive.mode ?? 4) === 4 && primitive.attributes.POSITION !== undefined)),
   'Only rigid triangle meshes are supported.');
-  check((json.materials ?? []).every(material => (material.alphaMode ?? 'OPAQUE') !== 'MASK'),
+  if (!workerData.native) check((json.materials ?? []).every(material => (material.alphaMode ?? 'OPAQUE') !== 'MASK'),
     'Alpha-cutout materials are unsupported.');
   check((json.meshes ?? []).reduce((sum, mesh) => sum + mesh.primitives.length, 0) <= 128,
     'GLB import supports up to 128 mesh primitives.');
@@ -82,6 +82,20 @@ const uniform = scale => Math.abs(scale.x - scale.y) <= 1e-6 && Math.abs(scale.x
 
 async function convert(bytes) {
   const json = header(bytes);
+  if (workerData.native) {
+    check((json.images?.length ?? 0) <= 32 && (json.textures?.length ?? 0) <= 64, 'Limit model textures to 32 images and 64 samplers.');
+    check(json.scenes.length === 1 && !json.cameras?.length, 'Use one scene without cameras.');
+    check((json.extensionsUsed ?? []).every(id => ['KHR_materials_unlit','KHR_texture_transform'].includes(id)),
+      'Export using core glTF, unlit materials or texture transforms only.');
+    check((json.meshes ?? []).every(mesh => mesh.primitives.every(p => (p.mode ?? 4) === 4 &&
+      p.attributes.POSITION !== undefined && p.attributes.JOINTS_1 === undefined && p.attributes.WEIGHTS_1 === undefined &&
+      (p.targets?.length ?? 0) <= 64)), 'Use triangles, up to four skin influences and 64 morph targets per mesh.');
+    check((json.accessors ?? []).reduce((n,a) => n+a.count,0) <= 4000000, 'Too many model accessor elements.');
+    check((json.skins ?? []).every(s => s.joints.length && s.joints.length <= 128 &&
+      new Set(s.joints).size === s.joints.length && s.joints.every(i => json.nodes[i]) &&
+      (s.inverseBindMatrices === undefined || json.accessors[s.inverseBindMatrices]?.count === s.joints.length)),
+      'Invalid skeleton joints or inverse bind matrices.');
+  }
   const warnings = new Set();
   if (json.extensionsUsed?.length) warnings.add('Optional glTF extensions are interpreted using their core fallbacks.');
   if (json.scenes.length > 1) warnings.add('Only the default GLB scene was imported.');
@@ -90,6 +104,7 @@ async function convert(bytes) {
   const geometries = new WeakMap();
   const manager = new LoadingManager();
   manager.setURLModifier(() => { throw new Error('External GLB resources are unsupported.'); });
+  let imagePixels = 0;
   const loader = new GLTFLoader(manager).register(parser => ({
     name: 'VRBridgeEmbeddedImages',
     async loadTexture(index) {
@@ -106,6 +121,8 @@ async function convert(bytes) {
       check(info && image.length <= 8 * 1024 * 1024 &&
         Math.min(info.width, info.height) >= 1 && Math.max(info.width, info.height) <= 2048,
       'Embedded textures must be PNG or JPEG, at most 8 MiB and 2048 pixels per side.');
+      imagePixels += info.width * info.height;
+      check(!workerData.native || imagePixels <= 16777216, 'Limit decoded model images to 16 megapixels.');
       const name = 'GLB image ' + createHash('sha256').update(image).digest('hex');
       const id = createHash('sha256').update(name.toLowerCase()).digest('hex');
       textures.set(id, { bytes: image, metadata: { id, name, ...info } });
@@ -115,6 +132,62 @@ async function convert(bytes) {
     },
   }));
   const { scene, animations } = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  if (workerData.native) {
+    let bones = 0, meshes = 0, morphTargets = 0, triangles = 0;
+    scene.traverse(node => {
+      if (node.isBone) bones++;
+      if (!node.isMesh) return;
+      meshes++;
+      const geometry = node.geometry;
+      const count = geometry.attributes.position.count;
+      triangles += (geometry.index?.count ?? count) / 3;
+      morphTargets += node.morphTargetInfluences?.length ?? 0;
+      const attributes = [...Object.values(geometry.attributes), ...Object.values(geometry.morphAttributes).flat()];
+      check(attributes.every(a => a.count === count && (a.isInterleavedBufferAttribute ? a.data.array : a.array).every(Number.isFinite)),
+        'Mesh and morph attributes must match the vertex count and contain finite values.');
+      if (geometry.index) check(geometry.index.array.every(i => i < count), 'Invalid mesh index.');
+      if (!node.isSkinnedMesh) return;
+      const {skinIndex, skinWeight} = geometry.attributes;
+      check(skinIndex?.itemSize === 4 && skinWeight?.itemSize === 4 &&
+        skinIndex.count === count && skinWeight.count === count, 'Expected four weights and joints per vertex.');
+      check(node.skeleton.boneInverses.every(m => m.elements.every(Number.isFinite) && m.determinant() !== 0) &&
+        node.skeleton.bones.every(bone => scene.getObjectById(bone.id)), 'Invalid bind matrices or detached joints.');
+      for (let i = 0; i < count; i++) {
+        let sum = 0;
+        for (let k = 0; k < 4; k++) {
+          const joint = skinIndex.getComponent(i,k), weight = skinWeight.getComponent(i,k);
+          check(Number.isInteger(joint) && joint >= 0 && joint < node.skeleton.bones.length &&
+            Number.isFinite(weight) && weight >= 0, 'Invalid skin index or weight.');
+          sum += weight;
+        }
+        check(Math.abs(sum - 1) < .02, 'Skin weights must sum to one.');
+      }
+    });
+    check(meshes && triangles <= meshLimits.maxTriangles, 'Model needs triangle geometry within the mesh budget.');
+    const names = new Set();
+    const clips = animations.map((clip,index) => {
+      const name = nameOf(clip.name, 'Animation ' + (index+1));
+      check(!names.has(name) && clip.duration > 0 && clip.duration <= 86400, 'Use unique clip names and positive durations up to one day.');
+      names.add(name);
+      const nodes = new Set();
+      const channels = new Set();
+      for (const track of clip.tracks) {
+        const {nodeName, propertyName} = PropertyBinding.parseTrackName(track.name);
+        const node = scene.getObjectByName(nodeName);
+        check(node && nodeName.length <= 120 && !channels.has(track.name) && ['position','quaternion','scale','morphTargetInfluences'].includes(propertyName),
+          'Use named animated nodes with distinct transform or morph channels.');
+        channels.add(track.name);
+        nodes.add(nodeName);
+        const size = propertyName === 'morphTargetInfluences' ? node.morphTargetInfluences?.length :
+          propertyName === 'quaternion' ? 4 : 3;
+        check(track.getValueSize() === size * (track.createInterpolant.isInterpolantFactoryMethodGLTFCubicSpline ? 3 : 1) &&
+          track.times.every((t,i) => Number.isFinite(t) && t >= 0 && (!i || track.times[i-1] < t)) &&
+          track.values.every(Number.isFinite), 'Invalid animation samples.');
+      }
+      return {name, duration: clip.duration, nodes: [...nodes]};
+    });
+    return {meshes, bones, morphTargets, clips};
+  }
   const nodes = [];
   const mapped = new Map();
   const usedImages = new Set();
@@ -229,7 +302,7 @@ async function convert(bytes) {
 }
 
 try {
-  parentPort.postMessage(await convert(Buffer.from(workerData)));
+  parentPort.postMessage(await convert(Buffer.from(workerData.bytes)));
 } catch (error) {
   parentPort.postMessage({ error: error.message });
 }

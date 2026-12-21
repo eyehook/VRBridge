@@ -288,7 +288,7 @@ test('suspension freezes banked followers as a set, including after reconnect', 
   const { id: seat } = await run('group.create', { label: 'Lead' });
   const { id: tail } = await run('group.create', { label: 'Rear' });
   const orientation = { mode: 'tangent', roll: { points: [{ distance: 0, degrees: 0 }, { distance: 10, degrees: 90 }] } };
-  const { tracks } = await run('animation.follow', { pathId, motion: { mode: 'constant-speed', speed: 1 },
+  const { tracks } = await run('animation.create', { pathId, motion: { mode: 'constant-speed', speed: 1 },
     followers: [{ targetId: seat, orientation }, { targetId: tail, orientation, distanceOffset: -1 }] });
   const drive = tracks[0].id;
   const playerMotion = createPlayerMotion(() => {});
