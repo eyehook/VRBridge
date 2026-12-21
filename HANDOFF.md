@@ -1,16 +1,14 @@
 # VRBridge handoff
 
-December 21, 2026 · `main` · `0.3.57`
+December 21, 2026 · `main` · `0.3.58`
 
 ## Changes
 
-Scene objects and Blender characters share a Three.js mixer and weighted blending. Each player owns one clock. Players start paused unless explicitly configured to play. The [animation API](api/animation.md) covers synchronized channels, followers, model clips and the intact and editable modes of `model.import`. VRBridge retains route timing, controls, interaction and offline playback.
-
-Scene format 11 is required. All five bundled scenes were converted. Older saves have no compatibility layer.
+Git now ignores the root `assets/` directory. Removed the gunshot audio file from Git tracking while keeping the local copy. Existing and future source assets in this directory stay local.
 
 ## Verification
 
-All 227 tests passed. Loaded all five example scenes. Ran the [headless benchmarks](benchmarks/native-animation.md) on Apple M2 with rigid, synthetic skinned and Blender fixtures at 1, 10, 25 and 50 instances.
+Verified Git ignores both the local gunshot WAV and robot GLB, both files exist on disk, and no files under `assets/` remain tracked. `git diff --check` passed. Runtime tests were not rerun for this repository housekeeping change.
 
 ## Remaining work
 
