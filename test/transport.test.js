@@ -368,7 +368,8 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'particles.play', 'particles.resume', 'particles.pause', 'particles.reset', 'particles.stats',
     'sound.upload', 'sound.list', 'sound.delete',
     'state.create', 'state.update', 'state.get', 'state.list', 'state.delete',
-    'shadow.upload', 'shadow.get', 'shadow.list', 'shadow.bake', 'shadow.inspect',
+    'shadow.upload', 'shadow.get', 'shadow.list', 'shadow.bake', 'shadow.inspect', 'shadow.validateBake', 'shadow.bakeAll', 'shadow.visualize',
+    'shadow.usage', 'shadow.delete', 'shadow.prune',
     'physics.create', 'physics.replace', 'physics.get', 'physics.list', 'physics.delete', 'physics.getSettings', 'physics.setSettings', 'volume.create', 'volume.replace', 'volume.get', 'volume.list', 'volume.delete',
     'trigger.create', 'trigger.replace', 'trigger.get', 'trigger.list', 'trigger.delete',
     'pressable.create', 'pressable.replace', 'pressable.get', 'pressable.list', 'pressable.delete',
@@ -2381,4 +2382,105 @@ test('persistent shadow assets, dependencies and atomic replacement through HTTP
   await call('scene.update', { id: lightId, position: [7,0,0] });
   assert.equal((await inspect()).compatibility, 'incompatible');
   await call('scene.update', { id: lightId, light: { shadow: null } });
+});
+
+test('directional bake planning, locked ancestors, atomic batch, stale selection and safe pruning', async t => {
+  const { startBridge } = await bridgeFixture(t);
+  const base = await startBridge(65536);
+  async function run(operation, params = {}, error) {
+    const reply = await (
+      await fetch(base + '/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation, params }),
+      })
+    ).json();
+    if (error) assert.equal(reply.error?.code, error, JSON.stringify(reply));
+    else assert.equal(reply.success, true, JSON.stringify(reply));
+    return reply.result;
+  }
+  const a = 'object-2';
+  const { id: b } = await run('scene.create', {
+    type: 'light',
+    position: [0, 0, 0],
+    light: { kind: 'directional', direction: [0, 0, -1], color: '#ffffff', intensity: 2 },
+  });
+  const { id: parent } = await run('group.create', { label: 'Lights', children: [b], position: [0, 0, 0] });
+  const { id: cube } = await run('scene.create', {
+    type: 'box',
+    position: [2, 0, 0],
+    castShadow: true,
+    geometry: { width: 2, height: 2, depth: 2 },
+  });
+  const { id: excluded } = await run('scene.create', {
+    type: 'sphere',
+    castShadow: true,
+    bakeShadow: false,
+    position: [9, 0, 0],
+  });
+  const fit = { resolution: 64, coverage: { mode: 'fit', padding: 1 } };
+  const plan = await run('shadow.validateBake', { lightId: b, ...fit });
+  assert.equal(plan.valid, true, JSON.stringify(plan));
+  assert.equal(plan.maxDistance, 4);
+  assert.equal(plan.casterCount, 1);
+  assert.equal((await run('shadow.list')).length, 0);
+  const clipped = await run('shadow.validateBake', { lightId: b, resolution: 64, maxDistance: 1 });
+  assert.deepEqual(clipped.clipped, [cube]);
+  const rotate = targetId => ({
+    targetId,
+    property: 'rotation',
+    axis: [0, 1, 0],
+    loop: 'repeat',
+    keyframes: [
+      { time: 0, value: 0 },
+      { time: 1, value: 1 },
+    ],
+  });
+  const moving = await run('animation.create', rotate(cube));
+  const warning = await run('shadow.validateBake', { lightId: b, ...fit });
+  assert.ok(warning.valid && warning.warnings.some(w => w.includes(cube)));
+  await run('animation.delete', { id: moving.id });
+  const track = await run('animation.create', rotate(parent));
+  assert.equal((await run('shadow.validateBake', { lightId: b, ...fit })).valid, false);
+  await run('shadow.bakeAll', { ...fit, assign: true }, 'POSITION_OWNED');
+  assert.ok(!(await run('scene.get', { id: a })).light.shadow);
+  await run('animation.delete', { id: track.id });
+  const batch = await run('shadow.bakeAll', { ...fit, assign: true });
+  assert.equal(batch.results.length, 2);
+  assert.ok(batch.results.every(r => r.assigned));
+  await run('animation.create', rotate(parent), 'POSITION_OWNED');
+  await run(
+    'action.execute',
+    { actions: [{ type: 'entity.teleport', target: parent, position: [1, 0, 0] }] },
+    'POSITION_OWNED',
+  );
+  await run('scene.update', { id: excluded, position: [8, 0, 0] });
+  assert.equal((await run('shadow.bakeAll', { staleOnly: true })).skipped.length, 2);
+  await run('scene.update', { id: parent, position: [1, 0, 0] });
+  const changed = await run('shadow.bakeAll', { staleOnly: true, assign: true });
+  assert.deepEqual(changed.skipped, [a]);
+  assert.equal(changed.results[0].lightId, b);
+  const { shadowId } = changed.results[0];
+  assert.deepEqual((await run('shadow.usage', { shadowId }))[0].lights, [b]);
+  const protectedMap = await run('shadow.delete', { shadowId });
+  await run(
+    'shadow.delete',
+    { shadowId, preview: false, revision: protectedMap.revision },
+    'INVALID_PARAMETERS',
+  );
+  const preview = await run('shadow.prune');
+  assert.ok(preview.candidates.length);
+  await run('scene.update', { id: b, light: { shadow: null } });
+  await run('shadow.prune', { preview: false, revision: preview.revision }, 'INVALID_PARAMETERS');
+  await run('animation.create', rotate(parent));
+  const single = await run('shadow.delete', { shadowId });
+  assert.deepEqual(
+    (await run('shadow.delete', { shadowId, preview: false, revision: single.revision })).deleted,
+    [shadowId],
+  );
+  const revision = (await run('shadow.prune')).revision;
+  const result = await run('shadow.prune', { preview: false, revision });
+  assert.ok(result.deleted.length);
+  assert.equal(result.failed.length, 0);
+  assert.equal((await run('shadow.inspect', { lightId: a })).freshness, 'current');
 });

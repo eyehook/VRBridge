@@ -1,4 +1,4 @@
-import { BasicShadowMap, DataTexture, Matrix4, Vector3 } from 'three';
+import { BasicShadowMap, DataTexture, ShaderChunk, Matrix4, Vector3 } from 'three';
 
 import { decodeShadow, headerBytes, shadowMatrix } from './shadow-format.js';
 import { createResourceCache } from './resource-cache.js';
@@ -48,8 +48,9 @@ export function configureShadow(light, config, asset) {
     const { resolution: size, maxDistance } = asset.projection;
     shadow.autoUpdate = shadow.needsUpdate = false;
     shadow.mapSize.setScalar(size);
-    shadow.normalBias = Math.min(0.015, maxDistance / size);
-    shadow.bias = -0.0002;
+    shadow.normalBias = config.normalBias ?? Math.min(0.015, maxDistance / size);
+    shadow.bias = config.bias ?? -0.0002;
+    shadow.radius = -(config.softness ?? 0);
     shadow.matrix.copy(asset.matrix);
     // The cache owns the texture. Light disposal only detaches its binding.
     shadow.map = { texture: asset.texture, dispose() {} };
@@ -60,6 +61,7 @@ export function configureShadow(light, config, asset) {
 
 function setupCamera(light, shadow, { quality, maxDistance: d }) {
   const size = resolution[quality];
+  shadow.radius = 1;
   shadow.autoUpdate = false;
   shadow.mapSize.setScalar(size);
   shadow.normalBias = Math.min(0.015, d / size);
@@ -79,9 +81,34 @@ function setupCamera(light, shadow, { quality, maxDistance: d }) {
   camera.updateProjectionMatrix();
 }
 
+// BasicShadowMap ignores radius. Reserve negative values for an opt-in nine-tap
+// filter so dynamic maps and hard baked shadows keep their single comparison.
+let installed = false;
+function installFiltering() {
+  if (installed) return;
+  const sample = 'shadow = texture2DCompare( shadowMap, shadowCoord.xy, shadowCoord.z );';
+  const source = ShaderChunk.shadowmap_pars_fragment;
+  if (!source.includes(sample)) throw Error('Unsupported directional shadow shader.');
+  ShaderChunk.shadowmap_pars_fragment = source.replace(sample, `
+    ${sample}
+    if (shadowRadius < 0.0) {
+      vec2 stepUV = -shadowRadius / shadowMapSize;
+      for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+          if (x != 0 || y != 0) {
+            shadow += texture2DCompare(shadowMap, shadowCoord.xy + vec2(float(x), float(y)) * stepUV, shadowCoord.z);
+          }
+        }
+      }
+      shadow /= 9.0;
+    }`);
+  installed = true;
+}
+
 // WebGLShadowMap runs after world matrix evaluation, before renderer.info resets.
 // Observe that pass once per frame, including both XR eyes.
 export function installShadows(renderer, now = () => performance.now()) {
+  installFiltering();
   const maps = renderer.shadowMap;
   maps.type = BasicShadowMap;
   const render = maps.render.bind(maps);

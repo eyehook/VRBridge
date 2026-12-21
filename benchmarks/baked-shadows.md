@@ -25,3 +25,7 @@ A repeat bake including worker startup and deduplicated storage without assignme
 ## Outstanding checks
 
 Repeat the table on Quest 3 at 90 Hz. Record GPU and CPU timings, first render, missed frames, stereo alignment, memory during replacement and capture, and time to usable scene. Walk a receiving mesh through shadows after disconnect. Verify terrain at tile boundaries and projection edges. Desktop testing covered local cached rendering and asset failures. Headset behavior remains unverified.
+
+## Authoring checks · 0.3.53
+
+On the same Apple M2 orrery, validation fitted 87 casters to a 10.010 m half-width with 1 m padding at 1024² (4 MiB estimated texture payload). The saved 14 m half-width remains unchanged. A 7 m Admin preview showed the coverage, clipped casters and direction in a desktop capture. A second pair of captures at the same viewpoint differed on 12,453 of 921,600 pixels when switching from hard edges to 1.5 texel softness. The depth map ID stayed unchanged. The additional eight comparisons per filtered sample require GPU and frame-time measurements on Quest. The viewer renders the temporary overlay as one line batch. Validation runs a bounds pass and a dry raster pass on the server. No overlay generation or bake worker is required during normal playback.

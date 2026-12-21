@@ -1,20 +1,20 @@
 # VRBridge handoff
 
-December 20, 2026 · `main` · `0.3.52`
+December 20, 2026 · `main` · `0.3.53`
 
 ## Changes
 
-Implemented [directional shadow baking and external VRSM upload](api/shadows.md), immutable depth and bake records, assignment, saved dependency inspection, live compatibility reporting, texture sharing and independent screenshot sampling. Point lights remain dynamic or unshadowed.
+Extended [baked directional shadows](api/shadows.md) with automatic projection locks, bake validation, caster opt-out, fitted coverage, atomic multi-light assignment and stale-only rebaking. Admin can preview coverage and caster membership. Added bounded softness and bias controls, usage inspection and preview-first asset cleanup.
 
-The Git-ignored local orrery is stationary. The Sun retains point illumination without shadows. A directional skylight uses a 1024² baked map with 14 m half-width. The local archives `orrery-animated` and `orrery-static-point` preserve the earlier lighting and motion configurations. Copy all of scene-data when moving the current scene.
+The Git-ignored local orrery has all 27 animations restored. Its only light is the moving Sun, with medium dynamic point shadows, 20 m coverage and a 15 Hz cap. The three bronze floor rings no longer cast. All baked maps were removed from the active library after testing. The stationary baked baseline remains in the local `orrery-static-skylight` archive.
 
 ## Verification
 
-All 222 tests passed. Exercised preview, creation, baking, assignment, dependency inspection, restart and captures through the API. Repeated baking returned identical IDs. The baked screenshot was byte-identical after restart. With one rotating caster, the 15-second desktop profile recorded 17,139 dynamic shadow draws and zero baked shadow draws. The saved scene has 217 objects, 228 placements and no animation tracks. See the [Apple M2 measurements](benchmarks/baked-shadows.md).
+All 224 tests passed. Tested two-light rollback, stale selection, parent locks, deletion and pruning in isolated scenes. Verified fitted coverage, the Admin overlay and soft edges through the desktop API. A single multi-light bake assigned three RGB directional maps for Earth. The author confirmed the result looked correct on Quest. See [measurements](benchmarks/baked-shadows.md).
 
 ## Remaining work
 
-Run the [baked shadow headset checks](benchmarks/baked-shadows.md#outstanding-checks). The previous moving Sun benchmark requires the animated archive. Point-light baking and same-light hybrid shadows remain outside v1.
+Run the [baked shadow headset checks](benchmarks/baked-shadows.md#outstanding-checks). Check stereo overlay placement, headset filter cost and offline lock behavior. The Sun still uses hard shadows. Dynamic point-light filtering would require API and renderer changes. Point-light baking and same-light hybrid shadows remain outside v1.
 
 Verify detached-part motion, contacts, respawn and renewed pursuit in Quest 3. Measure frame times, missed frames, input latency and native memory during simultaneous collapses, teleports and replanning.
 

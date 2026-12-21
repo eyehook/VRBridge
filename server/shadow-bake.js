@@ -11,9 +11,9 @@ import { meshDirectory } from './scene-paths.js';
 import { readTerrainGrid } from './terrain.js';
 
 // Orthographic projection makes depth affine in pixel space. Clip depth per sample.
-export async function rasterize({ projection, casters, terrain, terrainAsset }) {
+export async function rasterize({ projection, casters, terrain, terrainAsset }, bounds) {
   const { resolution: n, center, direction, maxDistance } = projection;
-  const bytes = Buffer.alloc(headerBytes + 2 * n * n, 255);
+  const bytes = Buffer.alloc(headerBytes + (bounds ? 0 : 2 * n * n), 255);
   bytes.write('VRSM');
   bytes.writeUInt16LE(1, 4);
   bytes[6] = bytes[7] = 1;
@@ -24,8 +24,25 @@ export async function rasterize({ projection, casters, terrain, terrainAsset }) 
   const pixels = new Matrix4().makeScale(n, n, 1).multiply(shadowMatrix(projection));
   let triangles = 0,
     samples = 0;
+  let source;
   function triangle(a, b, c, both) {
     if (++triangles > 2000000) throw Error('Reduce bake to two million triangles.');
+    if (bounds) {
+      // The measuring pass uses a two-pixel unit projection. Recenter all three axes.
+      const extent = Math.max(
+        Math.abs(a.x - 1),
+        Math.abs(a.y - 1),
+        Math.abs(2 * a.z - 1),
+        Math.abs(b.x - 1),
+        Math.abs(b.y - 1),
+        Math.abs(2 * b.z - 1),
+        Math.abs(c.x - 1),
+        Math.abs(c.y - 1),
+        Math.abs(2 * c.z - 1),
+      );
+      bounds.set(source, Math.max(bounds.get(source) ?? 0, extent));
+      return;
+    }
     const ux = b.x - a.x,
       uy = b.y - a.y,
       vx = c.x - a.x,
@@ -58,6 +75,7 @@ export async function rasterize({ projection, casters, terrain, terrainAsset }) 
     b = new Vector3(),
     c = new Vector3();
   for (const item of casters) {
+    source = item.id;
     let positions, indices;
     if (item.meshId) {
       const raw = await readFile(join(meshDirectory, item.meshId, 'mesh.bin'));
@@ -89,6 +107,7 @@ export async function rasterize({ projection, casters, terrain, terrainAsset }) 
     }
   }
   if (terrain) {
+    source = 'terrain';
     const f = createHeightfield(
       terrainAsset.manifest,
       terrain.origin,
@@ -111,6 +130,24 @@ export async function rasterize({ projection, casters, terrain, terrainAsset }) 
   return bytes;
 }
 
-if (parentPort && workerData?.shadowJob) {
-  rasterize(workerData.shadowJob).then(bytes => parentPort.postMessage(bytes, [bytes.buffer]));
+async function prepare(job) {
+  const { projection, coverage, preview } = job;
+  const bounds = new Map();
+  await rasterize({ ...job, projection: { ...projection, resolution: 2, maxDistance: 1 } }, bounds);
+  if (!bounds.size) throw Error('No casting triangles selected.');
+  if (coverage) {
+    projection.maxDistance = Math.max(0.1, Math.max(...bounds.values()) + (coverage.padding ?? 0.25));
+    if (projection.maxDistance > 1000)
+      throw Error('Fitted coverage exceeds 1000 m. Select fewer casters or move the light.');
+  }
+  const clipped = [...bounds]
+    .filter(([, extent]) => extent > projection.maxDistance + 1e-7)
+    .map(([id]) => id);
+  const bytes = await rasterize(job);
+  const result = { projection, clipped };
+  if (preview) result.digest = createHash('sha256').update(bytes).digest('hex');
+  else result.bytes = bytes;
+  parentPort.postMessage(result, preview ? [] : [bytes.buffer]);
 }
+
+if (parentPort && workerData?.shadowJob) prepare(workerData.shadowJob);

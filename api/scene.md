@@ -92,7 +92,7 @@ The scene supports up to eight lights. Shadows default to off.
 
 ### Dynamic shadows
 
-For fixed directional lights, see [persistent shadow maps](shadows.md).
+For fixed directional lights, see [persistent shadow maps](shadows.md). Set `bakeShadow:false` on a caster to exclude it from baking while retaining dynamic shadows.
 
 Enable [environment shadows](environment.md#shadows), configure at least one point or directional light, and select casters and receivers. This example adds a shadow to the application floor. Preview with `scene.validateBatch` before applying.
 

@@ -1,3 +1,4 @@
+import { shadowPreview } from './shadow-preview.js';
 import { defaultShadows } from './lighting-schema.js';
 import { matchesProjection } from './shadow-format.js';
 import { configureShadow, createShadowCache } from './shadows.js';
@@ -40,6 +41,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   const emitters = new Map();
   const shadowCache = createShadowCache();
   const lights = new Map();
+  const preview = shadowPreview(scene, managed);
   let shadows = defaultShadows;
   function setShadows(settings = defaultShadows) {
     shadows = settings;
@@ -337,6 +339,15 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     return result;
   }
 
+  function projectionOwner(id) {
+    for (const { data } of lights.values()) {
+      if (data.light.shadow?.mode !== 'baked') continue;
+      for (let o = data; o; o = o.parent?.kind === 'group' ? managed.get(o.parent.id)?.data : null) {
+        if (o.id === id) return data.id;
+      }
+    }
+  }
+
   function positionOwned(id) {
     return physics.owns(id) || navigation.owns(id) || behavior.motions.has(id) || pressables.get(id) ||
       byTarget.get(id)?.some(track => track.property === 'position');
@@ -349,6 +360,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   function place(entry, point, segment) {
     const { data, mesh } = entry;
     const id = data.id;
+    const owner = point && projectionOwner(id);
+    if (owner) throw new OperationError('POSITION_OWNED', 'Projection locked by baked light ' + owner);
     if (positionOwned(id)) throw new OperationError('POSITION_OWNED', 'Position already driven for ' + id);
     const previous = positions.get(id);
     if (point) {
@@ -1073,6 +1086,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         await spawning.load(message, signal);
         break;
       case 'scene.snapshot': {
+        preview.clear();
         await spawning.load(message, signal);
         const freshSession = message.particleSession !== particleSession || (message.clearEpoch ?? 0) !== clearEpoch;
         clearEpoch = message.clearEpoch ?? 0;
@@ -1270,6 +1284,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
         byTarget.delete(message.id);
         break;
       case 'scene.clear':
+        preview.clear();
         clearEpoch = message.clearEpoch ?? clearEpoch;
         spawning.reset();
         await spawning.load({}, signal);
@@ -1299,7 +1314,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     }
     for (const [id, override] of positions) {
       const entry = managed.get(id);
-      if (!entry || positionOwned(id) || override.key !== positionKey(entry.data)) {
+      if (!entry || positionOwned(id) || projectionOwner(id) || override.key !== positionKey(entry.data)) {
         positions.delete(id);
         if (entry) applyTransform(entry.mesh, entry.data, byTarget.get(id) ?? noTracks, animationTime);
       }
@@ -1331,7 +1346,9 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       syncFailure = errorReason(error);
     },
     readiness: () => ({ sceneLoaded, lastError: syncFailure ?? null }),
+    shadowAdmin: preview.admin,
     registerDiagnostics(registry) {
+      preview.register(registry);
       registry.registerDefinition(sceneLoadOperation, sceneLoad);
       registry.registerDefinition(inspectTransformOperation, inspectTransform);
     },

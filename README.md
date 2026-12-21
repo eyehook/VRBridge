@@ -2,7 +2,7 @@
 
 VRBridge lets Codex discover and execute operations in a running browser application over local HTTP and WebSocket. The included Three.js application is a WebXR sandbox with managed primitives, a reference grid, lighting, and an optional Codex transcript panel.
 
-Use [persistent shadow maps](api/shadows.md) to bake a fixed directional light or import a depth map. Moving receivers can cross the stored shadows without another depth pass. See the [desktop comparison](benchmarks/baked-shadows.md).
+Use [persistent shadow maps](api/shadows.md) to bake a fixed directional light or import a depth map. Use `shadow.validateBake` to check coverage, `shadow.visualize` to preview in Admin, and `shadow.bakeAll` to update multiple directional lights. Moving receivers can cross the stored shadows without another depth pass. See the [desktop comparison](benchmarks/baked-shadows.md).
 
 ## Start on Quest 3
 

@@ -197,3 +197,33 @@ test('mixed lighting sends only dynamic lights to the depth pass as receivers mo
   assert.equal(baked.shadow.map.texture, asset.texture);
   asset.texture.dispose();
 });
+
+test('Admin coverage preview is temporary and baked sampling controls survive screenshots', async () => {
+  const scene = new Scene();
+  const render = createSceneRenderer(scene);
+  const registry = createRegistry();
+  render.registerDiagnostics(registry);
+  const send = params => registry.dispatch({ operation: 'shadow.visualize', params });
+  assert.ok((await send({ enabled: true, projection, dependencies: [], clipped: [] })).success);
+  const overlay = scene.children.find(node => node.isLineSegments);
+  assert.equal(overlay.visible, false);
+  render.shadowAdmin(true);
+  assert.equal(overlay.visible, true);
+  render.shadowAdmin(false);
+  assert.equal(overlay.visible, false);
+  assert.ok((await send({ enabled: false })).success);
+  assert.equal(overlay.parent, null);
+
+  const light = new DirectionalLight();
+  scene.add(light);
+  const asset = bakedTexture(await rasterize({ projection, casters: [cube] }));
+  configureShadow(light, { mode: 'baked', shadowId: 'b'.repeat(64), softness: 2, bias: -0.001, normalBias: 0 }, asset);
+  renderCapture({ shadowMap: {}, render() {
+    assert.equal(light.shadow.bias, -0.001);
+    assert.equal(light.shadow.normalBias, 0);
+    assert.equal(light.shadow.radius, -2);
+  } }, scene);
+  configureShadow(light, { mode: 'dynamic', maxDistance: 5, quality: 'low', updateHz: 15 });
+  assert.equal(light.shadow.radius, 1);
+  asset.texture.dispose();
+});

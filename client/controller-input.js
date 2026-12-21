@@ -139,5 +139,5 @@ export function createControllerInput(registry, leaveAdmin, dispatch = () => {})
     thumbsticks = noSticks;
   }
 
-  return { sample, reset, get adminEntries() { return adminEntries; } };
+  return { sample, reset, get admin() { return mode === 'admin'; }, get adminEntries() { return adminEntries; } };
 }

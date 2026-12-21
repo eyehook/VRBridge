@@ -18,7 +18,12 @@ const shadow = { oneOf: [{ type: 'null' }, object({
 }, ['quality', 'maxDistance', 'updateHz'])] };
 
 const asset = { type: 'string', pattern: '^[a-f0-9]{64}$' };
-const baked = object({ mode: { enum: ['baked'] }, shadowId: asset, bakeId: asset }, ['mode','shadowId']);
+const baked = object({
+  mode: { enum: ['baked'] }, shadowId: asset, bakeId: asset,
+  softness: { type: 'number', minimum: 0, maximum: 3 },
+  bias: { type: 'number', minimum: -0.01, maximum: 0.01 },
+  normalBias: { type: 'number', minimum: 0, maximum: 0.1 },
+}, ['mode', 'shadowId']);
 const fields = {
   hemisphere: { skyColor: color, groundColor: color, intensity },
   directional: { shadow: { oneOf: [...shadow.oneOf, baked] }, color, direction, intensity },

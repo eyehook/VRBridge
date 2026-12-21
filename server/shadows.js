@@ -1,3 +1,5 @@
+import { registerLibrary } from './shadow-library.js';
+import { drivers, lineage, checkProjection } from './shadow-lock.js';
 import { createHash } from 'node:crypto';
 import { open, readFile, readdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -46,18 +48,63 @@ const list = operation('list', 'List registered depth maps without pixel data.',
   type: 'array',
   items: descriptor,
 });
+const strings = { type: 'array', items: { type: 'string' } };
+const coverage = object({ mode: { enum: ['fit'] }, padding: { type: 'number', minimum: 0, maximum: 1000 } }, [
+  'mode',
+]);
+const options = { resolution, maxDistance, coverage, ...selection };
+const projectionFields = { center: vector, direction: vector, resolution, maxDistance };
+const candidate = object({ lightId: id, ...options }, ['lightId', 'resolution']);
+const validate = operation(
+  'validateBake',
+  'Dry-run a directional bake without registering assets. Choose maxDistance or coverage.mode fit.',
+  candidate,
+  object(
+    {
+      valid: flag,
+      errors: strings,
+      warnings: strings,
+      ...projectionFields,
+      casterCount: { type: 'integer' },
+      textureBytes: { type: 'integer' },
+      clipped: strings,
+    },
+    ['valid', 'errors', 'warnings'],
+  ),
+);
 const bake = operation(
   'bake',
-  'Bake visible authored casters for a directional light. Omit casterIds for all. Assignment defaults to false.',
-  object({ lightId: id, resolution, maxDistance, ...selection, assign: flag }, [
-    'lightId',
-    'resolution',
-    'maxDistance',
-  ]),
+  'Bake visible authored casters. Choose maxDistance or coverage.mode fit. Assignment defaults to false.',
+  object({ ...candidate.properties, assign: flag }, candidate.required),
   object(
-    { ...fields, bakeId: hash, assigned: flag, bakeMs: { type: 'number' }, casterCount: { type: 'integer' } },
-    [...Object.keys(fields), 'bakeId', 'assigned', 'casterCount', 'bakeMs'],
+    {
+      ...fields,
+      lightId: id,
+      bakeId: hash,
+      assigned: flag,
+      bakeMs: { type: 'number' },
+      casterCount: { type: 'integer' },
+      warnings: strings,
+    },
+    [...Object.keys(fields), 'lightId', 'bakeId', 'assigned', 'casterCount', 'bakeMs', 'warnings'],
   ),
+);
+const bakeAll = operation(
+  'bakeAll',
+  'Bake directional lights, optionally only stale internal assignments. Preserve previous settings unless overridden. New lights default to 1024 and fit.',
+  object({
+    ...options,
+    lightIds: { type: 'array', items: id, minItems: 1, maxItems: 8 },
+    staleOnly: flag,
+    assign: flag,
+  }),
+  object({ results: { type: 'array', items: bake.response }, skipped: strings }, ['results', 'skipped']),
+);
+const visualize = operation(
+  'visualize',
+  'Preview an authored bake in Admin. Omit coverage to view the assigned map. Disable with enabled:false.',
+  object({ ...options, lightId: id, enabled: flag }, ['enabled']),
+  object({ enabled: flag }, ['enabled']),
 );
 const inspect = operation(
   'inspect',
@@ -73,6 +120,8 @@ const inspect = operation(
       reason: { type: 'string' },
       casterCount: { type: 'integer' },
       ...selection,
+      coverage,
+      clipped: strings,
       dependencies: { type: 'array', items: id },
     },
     ['shadowId', 'availability', 'compatibility', 'freshness'],
@@ -173,13 +222,13 @@ function inputs(state, { casterIds, includeTerrain = false }) {
   if (
     casterIds?.some(id => {
       const o = state.objects.get(id);
-      return o.type !== 'group' && !o.castShadow;
+      return o.type !== 'group' && (!o.castShadow || o.bakeShadow === false);
     })
   )
     fail('Explicit selections require casting geometry or groups.');
   const casters = [];
   for (const o of state.objects.values()) {
-    if (!o.castShadow) continue;
+    if (!o.castShadow || o.bakeShadow === false) continue;
     let visible = true,
       included = !selected;
     for (let p = o; p; p = p.parent?.kind === 'group' ? state.objects.get(p.parent.id) : null) {
@@ -226,9 +275,10 @@ async function runWorker(shadowJob, signal) {
   }
 }
 
-export function registerShadows(operations, registry, mutate, current, update) {
-  operations.push(upload, get, list, bake, inspect);
-  registry.registerDefinition(upload, async ({ path }, signal) => {
+export function registerShadows(operations, registry, mutate, current, transaction, queryViewer) {
+  operations.push(upload, get, list, bake, inspect, validate, bakeAll, visualize);
+  registerLibrary(operations, mutate, current, directory, recipes);
+  mutate(upload, async ({ path }, signal) => {
     if (!isAbsolute(path)) fail('Supply an absolute VRSM path.');
     const bytes = await readBinary(path).catch(() => fail('Cannot read VRSM file. Check path and size.'));
     return store(bytes, signal);
@@ -245,31 +295,200 @@ export function registerShadows(operations, registry, mutate, current, update) {
     return results;
   });
   // Serialize the snapshot and assignment with other scene edits. The viewer runs independently.
-  mutate(bake, async ({ lightId, resolution, maxDistance, assign = false, ...selection }, signal) => {
-    const start = performance.now();
-    const state = current();
+  async function prepare(
+    state,
+    { lightId, resolution, maxDistance, coverage, ...selection },
+    signal,
+    preview,
+  ) {
+    const { movement, visibility } = drivers(state);
     const projection = { ...pose(state, lightId), resolution, maxDistance };
+    checkProjection(state.objects, lightId, movement);
+    if (!!coverage === (maxDistance !== undefined))
+      fail('Choose exactly one of maxDistance or coverage.mode fit.');
     const job = inputs(state, selection);
-    if (!job.casters.length && !job.terrain) fail('Select at least one visible casting object or terrain.');
-    const bytes = await runWorker({ ...job, projection }, signal);
-    const metadata = await store(bytes, signal);
-    const { shadowId } = metadata;
-    const record = JSON.stringify({
-      shadowId,
+    if (!job.casters.length && !job.terrain) fail('Select visible casting geometry or terrain.');
+    const warnings = new Set();
+    for (const item of job.casters) {
+      for (const node of lineage(state.objects, item.id)) {
+        if (movement.has(node.id))
+          warnings.add(node.id + ' moves via ' + movement.get(node.id) + '. Its shadow will stay fixed.');
+        if (visibility.has(node.id)) warnings.add(node.id + ' has runtime visibility changes.');
+      }
+    }
+    if (resolution === 2048) warnings.add('2048 uses 16 MiB of texture storage plus a CPU copy.');
+    const output = await runWorker({ ...job, projection, coverage, preview }, signal);
+    if (output.clipped.length)
+      warnings.add(
+        'Coverage clips ' + output.clipped.length + ' caster(s). Increase maxDistance or use fit.',
+      );
+    return {
+      ...output,
+      warnings: [...warnings],
       selection,
+      coverage,
       fingerprint: job.fingerprint,
       dependencies: job.casters.map(o => o.id),
+    };
+  }
+  mutate(validate, async (params, signal) => {
+    try {
+      const {
+        projection,
+        clipped,
+        warnings,
+        dependencies,
+        digest: previewId,
+      } = await prepare(current(), params, signal, true);
+      const ids = new Set();
+      for (const o of current().objects.values())
+        if (o.id !== params.lightId && o.light?.shadow?.shadowId) ids.add(o.light.shadow.shadowId);
+      let pixels = ids.has(previewId) ? 0 : projection.resolution ** 2;
+      for (const id of ids) pixels += (await readShadow(id)).metadata.resolution ** 2;
+      const errors = pixels > 8388608 ? ['Assignment would exceed the 8,388,608 pixel scene budget.'] : [];
+      return {
+        valid: !errors.length,
+        errors,
+        warnings,
+        ...projection,
+        clipped,
+        casterCount: dependencies.length,
+        textureBytes: 4 * projection.resolution ** 2,
+      };
+    } catch (error) {
+      if (!(error instanceof OperationError)) throw error;
+      return { valid: false, errors: [error.message], warnings: [] };
+    }
+  });
+  async function generate(state, params, signal) {
+    const start = performance.now();
+    const { bytes, warnings, selection, coverage, fingerprint, dependencies, clipped } = await prepare(
+      state,
+      params,
+      signal,
+      false,
+    );
+    const metadata = await store(bytes, signal);
+    const record = JSON.stringify({
+      shadowId: metadata.shadowId,
+      selection,
+      coverage,
+      fingerprint,
+      dependencies,
+      ...(clipped.length ? { clipped } : {}),
     });
     const bakeId = digest(record);
     await withAssetWriter(() => storeAsset(recipes, bakeId, { 'inputs.json': record }, signal));
-    if (assign) await update({ id: lightId, light: { shadow: { mode: 'baked', shadowId, bakeId } } }, signal);
     return {
       ...metadata,
+      lightId: params.lightId,
       bakeId,
-      assigned: assign,
-      casterCount: job.casters.length,
+      assigned: false,
+      casterCount: dependencies.length,
       bakeMs: performance.now() - start,
+      warnings,
     };
+  }
+  async function assignMaps(state, results, signal) {
+    if (!results.length) return;
+    const edits = results.map(({ lightId, shadowId, bakeId }) => {
+      const previous = state.objects.get(lightId).light.shadow;
+      const shadow = { ...(previous?.mode === 'baked' ? previous : {}), mode: 'baked', shadowId, bakeId };
+      return { operation: 'scene.update', params: { id: lightId, light: { shadow } } };
+    });
+    await transaction(edits, signal, true);
+    for (const result of results) result.assigned = true;
+  }
+  mutate(bake, async ({ assign, ...params }, signal) => {
+    const state = current();
+    const result = await generate(state, params, signal);
+    if (assign) await assignMaps(state, [result], signal);
+    return result;
+  });
+  mutate(bakeAll, async ({ lightIds, assign, staleOnly, ...options }, signal) => {
+    const state = current();
+    if (options.maxDistance !== undefined && options.coverage)
+      fail('Choose maxDistance or coverage, not both.');
+    const ids =
+      lightIds ?? [...state.objects.values()].filter(o => o.light?.kind === 'directional').map(o => o.id);
+    if (!ids.length || new Set(ids).size !== ids.length) fail('Select distinct directional lights.');
+    const results = [],
+      skipped = [];
+    for (const lightId of ids) {
+      const light = state.objects.get(lightId)?.light;
+      if (light?.kind !== 'directional') fail('Expected a directional light: ' + lightId);
+      const shadow = light.shadow;
+      const record = await recipe(shadow ?? {});
+      const metadata = shadow?.shadowId ? (await readShadow(shadow.shadowId)).metadata : null;
+      if (staleOnly) {
+        if (!record) {
+          skipped.push(lightId);
+          continue;
+        }
+        const { center, direction } = pose(state, lightId);
+        let unchanged = false;
+        try {
+          unchanged = inputs(state, record.selection).fingerprint === record.fingerprint;
+        } catch (e) {
+          if (!(e instanceof OperationError)) throw e;
+        }
+        if (matchesProjection(metadata, center, direction) && unchanged) {
+          skipped.push(lightId);
+          continue;
+        }
+      }
+      const range = {};
+      if (!options.coverage && !options.maxDistance) {
+        if (record?.coverage) range.coverage = record.coverage;
+        else if (metadata || shadow?.maxDistance)
+          range.maxDistance = metadata?.maxDistance ?? shadow.maxDistance;
+        else range.coverage = { mode: 'fit' };
+      }
+      const params = {
+        lightId,
+        resolution: metadata?.resolution ?? 1024,
+        ...record?.selection,
+        ...range,
+        ...options,
+      };
+      results.push(await generate(state, params, signal));
+    }
+    if (assign) await assignMaps(state, results, signal);
+    return { results, skipped };
+  });
+  mutate(visualize, async ({ enabled, lightId, ...options }, signal) => {
+    const state = current();
+    const params = { enabled };
+    if (enabled) {
+      if (!lightId) fail('Select a directional light.');
+      if (options.maxDistance || options.coverage) {
+        const job = await prepare(state, { lightId, resolution: 1024, ...options }, signal, true);
+        Object.assign(params, {
+          projection: job.projection,
+          dependencies: job.dependencies,
+          clipped: job.clipped,
+        });
+      } else {
+        if (Object.keys(options).length) fail('Supply coverage or maxDistance to preview a new selection.');
+        const shadow = state.objects.get(lightId)?.light?.shadow;
+        if (!shadow?.shadowId) fail('Assign a baked map or supply coverage.');
+        const {
+          metadata: { shadowId, ...projection },
+        } = await readShadow(shadow.shadowId);
+        const record = await recipe(shadow);
+        Object.assign(params, {
+          projection,
+          dependencies: record?.dependencies ?? [],
+          clipped: record?.clipped ?? [],
+        });
+      }
+    }
+    if (!queryViewer) throw new OperationError('DISCONNECTED', 'Connect a viewer.');
+    const reply = await queryViewer(visualize.name, params, signal);
+    if (!reply.success) throw new OperationError(reply.error.code, reply.error.message);
+    if (reply.result?.enabled !== enabled)
+      throw new OperationError('INVALID_RESPONSE', 'Viewer did not confirm preview.');
+    return { enabled };
   });
   registry.registerDefinition(inspect, async ({ lightId, shadowId, bakeId, details }) => {
     const state = current();
@@ -291,7 +510,13 @@ export function registerShadows(operations, registry, mutate, current, update) {
       if (record) {
         result.bakeId = s.bakeId;
         result.casterCount = record.dependencies.length;
-        if (details) Object.assign(result, record.selection, { dependencies: record.dependencies });
+        if (details)
+          Object.assign(
+            result,
+            record.selection,
+            { dependencies: record.dependencies, clipped: record.clipped ?? [] },
+            record.coverage ? { coverage: record.coverage } : {},
+          );
         result.freshness = 'stale';
         if (inputs(state, record.selection).fingerprint === record.fingerprint) result.freshness = 'current';
       }

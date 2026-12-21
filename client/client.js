@@ -390,6 +390,7 @@ renderer.setAnimationLoop((time, frame) => {
     : (frame ? suspension === 'trackingLost' || !trackingAvailable : renderer.xr.isPresenting || document.hidden)
       ? 'trackingLost' : null;
   renderScene.tick(undefined, controllerEvents, suspension, thumbsticks, rideInterruption);
+  renderScene.shadowAdmin(controllerInput.admin);
   renderer.shadowMap.enabled = renderScene.shadowsEnabled();
   renderer.render(adminSettings.open ? adminSettings.scene : scene, frame ? xrCamera : desktopCamera);
   if (!adminSettings.open) {

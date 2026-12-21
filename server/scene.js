@@ -1,3 +1,4 @@
+import { projectionOwner, validateLocks } from './shadow-lock.js';
 import { readShadow, registerShadows, validateShadowAssets } from './shadows.js';
 import { teleportable } from '../client/capabilities.js';
 import { registerNavigation, validateNavigation } from './navigation.js';
@@ -96,7 +97,7 @@ export async function openScene(limits, transport) {
   return scene;
 }
 
-const shadowDefaults = { castShadow: false, receiveShadow: false };
+const shadowDefaults = { castShadow: false, bakeShadow: true, receiveShadow: false };
 const surfaceDefaults = { walkable: false, collidable: false };
 const individual = type => type === 'mesh' || Object.hasOwn(geometryDefaults, type);
 
@@ -262,6 +263,7 @@ export function createSceneState(limits, {
     [kind, new Map((initial.behaviors?.[kind] ?? []).map(row => [kind === 'state' ? stateId(row.id, row.owner) : row.id, row]))]));
   validateStores(behaviors.state, objects);
   validateNavigation(objects, tracks, behaviors);
+  validateLocks(objects, tracks, behaviors);
   for (const kind of Object.keys(behaviorCollections)) {
     for (const [id, row] of behaviors[kind]) {
       try {
@@ -637,6 +639,7 @@ export function createSceneState(limits, {
       if (link) throw new OperationError('INVALID_PARAMETERS', 'Remove ' + link.kind + ' ' + link.id + ' before removing its state owner.');
     }
     validateNavigation(nextObjects, nextTracks, nextBehaviors);
+    validateLocks(nextObjects, nextTracks, nextBehaviors);
     for (const { id, definition } of nextBehaviors.physics.values()) {
       validateBody(id, definition, nextTracks, nextBehaviors, nextObjects);
     }
@@ -862,6 +865,10 @@ export function createSceneState(limits, {
       return;
     }
     validatePoint(action.position, entities);
+    if (['entity.teleport','entity.setPosition'].includes(action.type)) {
+      const owner = projectionOwner(entities, action.target);
+      if (owner) throw new OperationError('POSITION_OWNED', 'Projection locked by baked light ' + owner);
+    }
     if (action.type === 'entity.teleport') {
       lookup(action.target, entities);
       const capability = teleportable(action.target, id => entities.get(id), availableTracks, definitions);
@@ -1122,7 +1129,7 @@ export function createSceneState(limits, {
     return definition;
   }
 
-  if (!validationTracks) registerShadows(operations,registry,mutate,current,update);
+  if (!validationTracks) registerShadows(operations, registry, mutate, current, transaction, queryViewer);
   const {asset:navigationAsset,retire:retireNavigation} = registerNavigation(registry, mutate, current, commit, navDirectory);
   for (const [kind, { operations: definitions }] of Object.entries(behaviorCollections)) {
     operations.push(...Object.values(definitions));
@@ -1511,7 +1518,7 @@ export function createSceneState(limits, {
   async function update({ id: value, geometry, particles, light, positionSpace = 'world', ...changes }, signal) {
     const previous = reference(value);
     const { id } = previous;
-    if (!previous.material && ('castShadow' in changes || 'receiveShadow' in changes)) {
+    if (!previous.material && ('castShadow' in changes || 'bakeShadow' in changes || 'receiveShadow' in changes)) {
       throw new OperationError('INVALID_PARAMETERS', 'Shadow flags require geometry.');
     }
     if (!individual(previous.type) && ('walkable' in changes || 'collidable' in changes)) {
@@ -1598,7 +1605,8 @@ export function createSceneState(limits, {
   registry.registerDefinition(definitions.capabilities, ({ id: value }) => {
     const { id } = reference(value);
     return { id, source: 'savedScene', capabilities: {
-      teleportable: teleportable(id, key => objects.get(key), tracks, behaviors),
+      teleportable: projectionOwner(objects, id) ? { supported: false, reason: 'baked shadow projection' }
+        : teleportable(id, key => objects.get(key), tracks, behaviors),
     } };
   });
   registry.registerDefinition(definitions.get, ({ id }) => reference(id));

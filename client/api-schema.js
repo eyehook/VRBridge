@@ -183,7 +183,7 @@ export function sceneOperations(limits) {
   const uniformScale = { type: 'number', exclusiveMinimum: 0, maximum: limits.maxScale };
   const scale = tuple(3, uniformScale);
   const transforms = {
-    castShadow: boolean, receiveShadow: boolean,
+    castShadow: boolean, bakeShadow: boolean, receiveShadow: boolean,
     name: { type: 'string', maxLength: 120 },
     position: { oneOf: [position, relativePosition(position)] },
     pivot: tuple(3, { type: 'number', minimum: -1e6, maximum: 1e6 }),
@@ -268,7 +268,7 @@ export function sceneOperations(limits) {
   const query = object({
     subtree: reference, recursive: boolean, space: { enum: ['local', 'world'] },
     filter: object({ type: { enum: descriptor.oneOf.map(schema => schema.properties.type.enum[0]) },
-      name, visible, material: object(materialProperties), materialId: id, meshId: meshIdSchema, castShadow: boolean, receiveShadow: boolean, ...surfaces,
+      name, visible, material: object(materialProperties), materialId: id, meshId: meshIdSchema, castShadow: boolean, bakeShadow: boolean, receiveShadow: boolean, ...surfaces,
       behavior: { enum: ['navigation', 'physics', 'motion', 'pressable', 'volume', 'trigger', 'animation', 'control'] } }),
     fields: batch({ enum: fields }, fields.length), limit: { type: 'integer', minimum: 1, maximum: 1000 },
     cursor: { type: 'string', maxLength: 180 },
