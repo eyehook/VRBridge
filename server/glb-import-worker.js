@@ -1,3 +1,4 @@
+import { modelRig } from '../client/model-control-schema.js';
 import { createHash } from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
 import {
@@ -186,7 +187,8 @@ async function convert(bytes) {
       }
       return {name, duration: clip.duration, nodes: [...nodes]};
     });
-    return {meshes, bones, morphTargets, clips};
+    const { jointNames, morphMeshes } = modelRig(scene);
+    return {meshes, bones, morphTargets, clips, jointNames, morphMeshes};
   }
   const nodes = [];
   const mapped = new Map();

@@ -27,6 +27,17 @@ Run from the repository root. The benchmark always generates a 64-bone fixture. 
 node --expose-gc benchmarks/native-animation.mjs /tmp/vrbridge-rig.glb
 ```
 
+## Live character controls
+
+VRBridge 0.3.60, Apple M2, Node 24.24.0, Three.js 0.180.0. The synthetic 64-bone model fixture plays one skin/morph clip. In the controlled condition each instance has two joint offsets, one morph override and three gaze joints following a moving point. The benchmark samples 1,200 headless CPU updates at synthetic 90 Hz after 300 warmup frames per condition. These timings cover model animation evaluation and the live overlay, including the world-matrix work required by gaze. They exclude full skeleton updates, WebGL, XR rendering, networking and audio.
+
+| Instances | Baseline p50 / p95 (ms) | Controlled p50 / p95 (ms) |
+| --- | ---: | ---: |
+| 1 | 0.008 / 0.008 | 0.013 / 0.014 |
+| 16 | 0.121 / 0.134 | 0.181 / 0.190 |
+
+The same `native-animation.mjs` command reproduces the character-control rows with the generated fixture. On Quest 3, measure the full rendered Marlow scene with and without gaze, face and gesture overlays, including sustained headset tracking, tracking loss, frame timing, missed frames, clipping and input-to-visible-response latency. No immersive or GPU measurements are available yet.
+
 ## Quest 3 qualification outstanding
 
 The Mac had no ADB device during the investigation. No immersive measurements have been collected. Use a fixed refresh rate and camera, matching lighting, recorded triangle, material, bone and texture counts, and identical paths. Capture repeated 30-second windows after warmup. Compare the same rigid workload with the previous build using separate copies of each format's fixture. Include the banked ride, mechanical rotation, 1/10/25/50 rigid and skinned characters, morph on/off, one and two active clips, masked gestures, simultaneous and staggered crossfades, and repeated spawn/despawn cycles. Repeat after disconnect.

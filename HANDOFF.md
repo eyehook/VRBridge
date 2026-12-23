@@ -1,16 +1,18 @@
 # VRBridge handoff
 
-December 21, 2026 · `main` · `0.3.58`
+December 23, 2026 · `main` · `0.3.60`
 
 ## Changes
 
-Git now ignores the root `assets/` directory. Removed the gunshot audio file from Git tracking while keeping the local copy. Existing and future source assets in this directory stay local.
+Added generic live model pose, facial morph and gaze actions, with timed blending and release, live inspection and imported joint/morph name discovery. These controls work with authored model animation, saved triggers and independent copies. Marlow's controls and example requests are documented in the animation guide. The existing MacBook voice workflow needs no audio extension.
 
 ## Verification
 
-Verified Git ignores both the local gunshot WAV and robot GLB, both files exist on disk, and no files under `assets/` remain tracked. `git diff --check` passed. Runtime tests were not rerun for this repository housekeeping change.
+Verified the actual stored Marlow asset exposes 52 joints, four facial morphs and the Idle clip. All 230 tests passed. The host tests cover temporary pose and morph overlays, gaze tracking loss and recovery, rig validation, saved triggers, offline execution and client module loading. See [native animation measurements](benchmarks/native-animation.md#live-character-controls) for Apple M2 control evaluation timings. In an immersive Quest session running 0.3.60, confirmed live headset gaze, bilateral eyebrow lift and a timed nod; the user observed all three. The API confirmed tracking and restored full gaze after the nod.
 
 ## Remaining work
+
+Measure Quest 3 frame timing and visible response latency with active Marlow headset tracking and after connection loss. Continue visual qualification across larger gaze angles, tracking interruptions and more complex gestures.
 
 Run the animation benchmark matrix on Quest 3, including visual checks, GPU timings where available, missed frames and memory across repeated spawn cycles.
 

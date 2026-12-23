@@ -378,7 +378,7 @@ test('local HTTP transport correlates requests, authenticates and never replays'
     'navigation.bake', 'navigation.rebuild', 'navigation.getMap', 'navigation.listMaps', 'navigation.deleteMap',
     'navigation.findPath', 'navigation.nearestPoint', 'navigation.raycast', 'navigation.distanceToWall', 'navigation.moveAlongSurface', 'navigation.randomReachable',
     'navigation.create', 'navigation.replace', 'navigation.get', 'navigation.list', 'navigation.delete',
-    'navigation.inspect', 'navigation.stats', 'navigation.debug',
+    'model.inspectPose', 'navigation.inspect', 'navigation.stats', 'navigation.debug',
     'spawn.stats', 'spawn.list', 'spawn.inspect', 'volume.inspect', 'animation.inspect', 'sound.inspect', 'player.inspectAttachment', 'player.inspectLocomotion', 'spatial.cast', 'spatial.query', 'state.inspect', 'state.inspectAll', 'physics.raycast', 'physics.raycastAll', 'physics.shapeCast', 'physics.inspect', 'physics.stats', 'motion.inspect', 'timer.inspect', 'control.inspect', 'control.setValue', 'action.execute',
     'trigger.invoke', 'trigger.rearm', 'trigger.inspect', 'pressable.inspect', 'scene.validateBatch', 'scene.applyBatch', 'model.import', 'model.get', 'model.list',
     'scene.exportGlb', 'player.getPose', 'player.getMarkedPosition', 'player.getParentFrames', 'diagnostics.sceneLoad', 'input.getMode', 'input.setMode', 'input.getThumbsticks', 'diagnostics.capture', 'diagnostics.captureStatus', 'diagnostics.profile',
@@ -2506,6 +2506,8 @@ test('native skin and morph clips persist, clone and export intact', async t => 
   assert.equal(model.bones, 64);
   assert.equal(model.morphTargets, 1);
   assert.equal(model.clips.length, 2);
+  assert.ok(model.jointNames.includes('Joint0'));
+  assert.equal(model.morphMeshes[0].name, 'Body');
   const bad = Buffer.from(bytes);
   const header = JSON.parse(bad.toString('utf8', 20, 20 + bad.readUInt32LE(12)));
   const joints = header.accessors[header.meshes[0].primitives[0].attributes.JOINTS_0];
@@ -2543,6 +2545,13 @@ test('native skin and morph clips persist, clone and export intact', async t => 
       phases: [{ mode:'distance', from:0, to:1, metersPerCycle:1, stop:{mode:'blend',distance:.5,pose:0} },
         { mode:'time', from:0, to:0 }] }],
   });
+  const morph = model.morphMeshes[0].morphs[0];
+  const expression = { type:'model.setMorphs', target:root.id, duration:0, morphs:[{mesh:'Body',morph,value:1}] };
+  const trigger = await run('trigger.create', { source:{type:'manual'}, actions:[expression] });
+  const invalidPose = await run('scene.validateBatch', {operations:[{operation:'trigger.create',params:{
+    source:{type:'manual'}, actions:[{type:'model.setPose',target:root.id,joints:[{joint:'unknown',rotation:[0,0,0,1]}]}],
+  }}]});
+  assert.equal(invalidPose.valid, false);
   const template = await run('assembly.capture', { group: root.id, name: 'Actor template' });
   const exported = await run('scene.exportGlb', { ids: [root.id], filename: 'actor' });
   assert.deepEqual(await readFile(exported.path), bytes);
@@ -2550,6 +2559,7 @@ test('native skin and morph clips persist, clone and export intact', async t => 
   base = await bridge.startBridge(16384);
   assert.equal((await run('animation.get', { id: track.id })).playback.time, 0);
   assert.deepEqual(await run('model.get', { id: model.id }), model);
+  assert.deepEqual((await run('trigger.get',{id:trigger.id})).definition.actions,[expression]);
   assert.deepEqual(Buffer.from(await (await fetch(base + '/models/' + model.id)).arrayBuffer()), bytes);
   const version = (await readFile(join(bridge.checkout, 'VERSION'), 'utf8')).trim();
   const { token } = await (await fetch(base + '/session', {
@@ -2583,6 +2593,18 @@ test('native skin and morph clips persist, clone and export intact', async t => 
   await act({ type: 'spawn.despawn', target: { ref: 'spawn', id: spawns[0].id } });
   assert.equal(world.getObjectsByProperty('name','Body').length, 1);
   assert.equal(loads.mock.calls.filter(call => call.arguments[0].startsWith('/models/')).length, 1);
+  await act(expression, {type:'model.setPose',target:root.id,duration:0,joints:[{joint:'Joint0',rotation:[0,0,0,1]}]},
+    {type:'model.setGaze',target:root.id,lookAt:[1,1,1],joints:[{joint:'Joint0',forward:[0,0,1]}]});
+  renderer.tick(performance.now()+100);
+  const inspected = await registry.dispatch({requestId:'pose',operation:'model.inspectPose',params:{id:root.id}});
+  assert.equal(inspected.success,true,JSON.stringify(inspected.error));
+  assert.equal(inspected.result.gaze,'tracking');
+  assert.equal(inspected.result.meshes[0].morphs[0].value,1);
+  await act({type:'model.resetPose',target:root.id,duration:0});
+  renderer.tick(performance.now()+200);
+  const reset = await registry.dispatch({requestId:'pose',operation:'model.inspectPose',params:{id:root.id}});
+  assert.deepEqual(reset.result.poseOverrides,[]);
+  assert.deepEqual(reset.result.morphOverrides,[]);
   const { instantiateModel } = await import('../client/model.js');
   const source = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length), '');
   const parents = [new Object3D(), new Object3D()];

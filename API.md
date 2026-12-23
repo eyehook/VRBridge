@@ -33,7 +33,7 @@ On the default port, use the local client documented in [AGENTS.md](AGENTS.md). 
 | Simulate bodies, collisions and reactive motion | [Physics and reactive motion](api/physics.md) | `physics`, `motion`, `spatial` |
 | Add push buttons, sliders and reversible playback | [Physical controls](api/controls.md) | `pressable`, `control` |
 | Create emitters and bursts | [Particles](api/particles.md) | `particles`, `scene.create`, `action.execute` |
-| Import and animate Blender models | [Skeletal and morph animation](api/animation.md#blender-models) | `model`, `group`, `animation` |
+| Import and animate Blender models, control character poses and gaze | [Skeletal and morph animation](api/animation.md#blender-models), [Live character control](api/animation.md#live-character-control) | `model`, `group`, `animation`, `action.execute` |
 | Animate transforms and routes | [Animation](api/animation.md) | `animation`, `clip`, `path` |
 | Reuse, capture or spawn assemblies | [Assemblies and spawning](api/assemblies.md) | `assembly`, `spawn`, `action.execute` |
 | Upload textures or meshes and create efficient repeated geometry | [Textures, meshes and instancing](api/assets.md) | `texture`, `mesh`, `instances` |

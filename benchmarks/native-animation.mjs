@@ -67,6 +67,43 @@ function measure(label, create) {
   }
 }
 
+function measureControls(asset) {
+  const tracks = [{ modelClip: 'Turn1', clipIndex: 0, duration: 1, loop: 'repeat', speed: 1, playback }];
+  const morph = Object.keys(asset.scene.getObjectByName('Body').morphTargetDictionary)[0];
+  for (const count of [1, 16]) {
+    const models = Array.from({ length: count }, () => instantiateModel(asset, new Group(), { release() {} }));
+    const target = [1, 1, 2];
+    function sample(controlled) {
+      const samples = [];
+      for (let frame = 0; frame < 1500; frame++) {
+        const now = frame * 1000 / 90;
+        target[0] = Math.sin(now * .001) * 2;
+        const start = performance.now();
+        for (const model of models) {
+          model.evaluate(tracks, now, () => 1);
+          if (controlled) model.control.apply(now, () => null);
+        }
+        if (frame >= 300) samples.push(performance.now() - start);
+      }
+      samples.sort((a,b) => a-b);
+      return { p50: samples[600], p95: samples[1140] };
+    }
+    const baseline = sample(false);
+    for (const model of models) {
+      model.control.execute({ type: 'model.setPose', joints: ['Joint8','Joint9'].map(joint => ({
+        joint, rotation: [0,.382683,0,.92388],
+      })) }, 0);
+      model.control.execute({ type: 'model.setMorphs', morphs: [{ mesh: 'Body', morph, value: .8 }] }, 0);
+      model.control.execute({ type: 'model.setGaze', lookAt: target, joints: [0,10,20].map(i => ({
+        joint: 'Joint' + i, forward: [0,0,1], maxAngle: 45,
+      })) }, 0);
+    }
+    const controlled = sample(true);
+    console.log(JSON.stringify({ label: 'character controls', count, baseline, controlled }));
+    for (const model of models) model.dispose();
+  }
+}
+
 async function bench(bytes, label) {
   const summary = await convert(Buffer.from(bytes), undefined, true);
   assert.ok(summary.clips.length >= 2);
@@ -74,6 +111,7 @@ async function bench(bytes, label) {
   const asset = await new GLTFLoader().parseAsync(bytes, '');
   console.log(label, bytes.byteLength, 'bytes, parse ms', performance.now()-start);
   measure(label, index => actor(asset,index));
+  if (label === 'skin') measureControls(asset);
 }
 measure('rotation', () => mechanical(false));
 measure('path', () => mechanical(true));

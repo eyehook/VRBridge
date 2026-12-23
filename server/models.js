@@ -12,7 +12,8 @@ const id = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const text = { type: 'string' };
 const count = { type: 'integer', minimum: 0 };
 const names = { type: 'array', items: text };
-const fields = { id, meshes: count, bones: count, morphTargets: count,
+const fields = { id, meshes: count, bones: count, morphTargets: count, jointNames: names,
+  morphMeshes: { type: 'array', items: object({ name: text, morphs: names }, ['name', 'morphs']) },
   clips: { type: 'array', items: object({ name: text, duration: { type: 'number' }, nodes: names }, ['name','duration','nodes']) } };
 const summary = object(fields, Object.keys(fields));
 export const modelImport = {
@@ -25,7 +26,7 @@ export const modelImport = {
   response: { oneOf: [summary, editableModel.response] },
 };
 export const modelOperations = [
-  { name: 'model.get', description: 'Inspect model clip names, durations and animated nodes.',
+  { name: 'model.get', description: 'Inspect model clip names, durations, animated nodes, joints and morph names.',
     parameters: object({ id }, ['id']), response: summary },
   { name: 'model.list', description: 'List stored model IDs.', parameters: object(), response: { type: 'array', items: id } },
 ];

@@ -1,3 +1,4 @@
+import { modelActions, inspectPoseOperation } from './model-control-schema.js';
 import { navActions, navLive, navMatch, navSource, mapSchema, agentSchema, mapOperations } from './nav-schema.js';
 import { conditionSchema, flowSchema } from './conditions.js';
 import { burstCount, burstResult } from './particle-schema.js';
@@ -110,6 +111,7 @@ function positionActions(event) {
 const vector = tuple(3, { type: 'number', minimum: -100000, maximum: 100000 });
 export const isPhysicsTransition = type => type === 'physics.release' || type === 'physics.restore';
 const commonActions = [
+  ...modelActions,
   ...['release', 'restore'].map(key => tagged('type', 'physics.' + key, { targets: actionTargets })),
   ...['applyImpulse', 'applyForce', 'setVelocity', 'setAngularVelocity'].map(key =>
     tagged('type', 'physics.' + key, { target: id, vector })),
@@ -348,6 +350,7 @@ const physicsHit = object({ physics: id, target: id, collider: count, position: 
 const castResponse = object({ source: { enum: ['runtime'] }, hit: choices(physicsHit, { type: 'null' }) }, ['source', 'hit']);
 const sweepShape = choices(...queryShape.oneOf, tagged('type', 'capsule', { radius: positive, height: positive }));
 export const behaviorLiveOperations = {
+  inspectPose: inspectPoseOperation,
   ...navLive,
   spawnStats: operation('spawn.stats', 'Read viewer lifecycle totals, registration counts and up to 64 recent events.',
     object({}), object(stats, Object.keys(stats))),

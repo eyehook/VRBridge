@@ -62,6 +62,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   let floorVisible = true;
   const meshes = createMeshCache();
   const models = createModelCache();
+  const controlledModels = new Set();
 
   const weightFades = new Map();
   const evaluator = createTransformEvaluator({ materialColor: true, trackWeight });
@@ -440,6 +441,12 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (!entry || (kind === 'particles' && !entry.particles)) {
       throw new OperationError('OBJECT_NOT_FOUND', 'The action target is unavailable or has the wrong type.');
     }
+    if (kind === 'model') {
+      if (!entry.model) throw new OperationError('INVALID_PARAMETERS', 'Target must be a loaded model group.');
+      entry.model.control.execute(action, batchTime);
+      controlledModels.add(target);
+      return;
+    }
     if (type === 'entity.teleport') {
       const capability = teleportable(target, id => managed.get(id)?.data, animations, liveBehaviors);
       if (!capability.supported) throw new OperationError('POSITION_OWNED', 'Cannot teleport due to ' + capability.reason + '.');
@@ -607,6 +614,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     if (behavior.evaluate(controllerEvents, true, pressables,
       id => !controls.owns(id) && completedBetween(animations.get(id), previous, now), frameTime / 1000, navigation.drain())) tickSceneOnly(frameTime);
     particleFrameTime = undefined;
+    for (const id of controlledModels) evaluateEntry(id, now);
+    for (const id of controlledModels) {
+      const entry = managed.get(id);
+      if (!entry?.model || !entry.model.control.apply(frameTime, resolveBehaviorAnchor)) controlledModels.delete(id);
+    }
     pressables.finishFrame();
     sound.tick();
     for (const [id, entry] of emitters) {
@@ -748,6 +760,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
     headings.delete(id);
     surfaces?.remove(id);
     managed.delete(id);
+    controlledModels.delete(id);
     if (entry.particles) {
       emitters.delete(id);
       entry.particles.dispose();
@@ -1128,6 +1141,8 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
           positions.clear();
           visibility.clear();
           emission.clear();
+          for (const id of controlledModels) managed.get(id)?.model?.control.reset();
+          controlledModels.clear();
           runtimePlayback.clear();
           weightFades.clear();
           authoredPlayback.clear();
@@ -1384,6 +1399,11 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
       registry.registerDefinition(behaviorLiveOperations.spawnInspect, params => spawning.inspect(params, behavior.read));
       registry.registerDefinition(behaviorLiveOperations.inspectSound, sound.inspect);
       registry.registerDefinition(behaviorLiveOperations.inspectAnimation, inspectPlayer);
+      registry.registerDefinition(behaviorLiveOperations.inspectPose, ({ id }) => {
+        const model = managed.get(id)?.model;
+        if (!model) throw new OperationError('OBJECT_NOT_FOUND', 'No loaded model group has that ID.');
+        return model.control.inspect(id);
+      });
       navigation.register(registry);
       registry.registerDefinition(behaviorLiveOperations.raycast, params => physics.cast(params));
       registry.registerDefinition(behaviorLiveOperations.raycastAll, params => physics.cast(params, true));

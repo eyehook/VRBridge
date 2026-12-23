@@ -1,3 +1,4 @@
+import { validateModelAction } from '../client/model-control-schema.js';
 import { projectionOwner, validateLocks } from './shadow-lock.js';
 import { readShadow, registerShadows, validateShadowAssets } from './shadows.js';
 import { teleportable } from '../client/capabilities.js';
@@ -42,6 +43,17 @@ import { loadSounds, soundOperations, uploadSound, deleteSound } from './sounds.
 import { readTextureMetadata } from './textures.js';
 import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.js';
 import { defaultShadows, lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
+
+async function validateModelBindings(rows, resolve, signal) {
+  for (const { definition } of rows) {
+    for (const action of leaves(definition.actions)) {
+      if (!action.type.startsWith('model.')) continue;
+      const modelId = resolve(action.target)?.modelId;
+      if (!modelId) throw new OperationError('INVALID_PARAMETERS', 'Model actions require a model group.');
+      validateModelAction(action, await modelSummary(modelId, signal));
+    }
+  }
+}
 
 export async function openScene(limits, transport) {
   const { initial, save, navDirectory } = await openSceneStorage();
@@ -89,6 +101,8 @@ export async function openScene(limits, transport) {
         if (track.targetId === node.id && track.modelClip) validateModelTrack(track, summary);
       }
     }
+    const entities = new Map([...initial.objects, ...(source.nodes ?? [])].map(node => [node.id, node]));
+    await validateModelBindings(source.behaviors?.trigger ?? [], id => entities.get(id));
   }
   // Only resolve paths after the manifest and content IDs have passed schema validation.
   const checked = new Set();
@@ -163,6 +177,7 @@ function removeOrphanedBehaviors(behaviors, objects, tracks) {
     if (type === 'player.attach') return objects.has(action.targetId) &&
       (!action.suspendWithPlayer || tracks.has(action.suspendWithPlayer.animationId));
     if (isPlayerAction(type) || isStateAction(type) || usesMatchedTarget(action)) return true;
+    if (type.startsWith('model.')) return objects.has(target) && (!action.lookAt || anchorExists(action.lookAt));
     if (type.startsWith('navigation.')) return behaviors.navigation.has(target) && (!action.anchor || anchorExists(action.anchor));
     if (isPhysicsTransition(type)) return action.targets.every(id => physics.has(id));
     if (type.startsWith('physics.')) return physics.has(target);
@@ -659,7 +674,7 @@ export function createSceneState(limits, {
     // Reparenting, scale edits and control bindings can invalidate existing seats.
     for (const { definition } of nextBehaviors.trigger.values()) {
       for (const action of leaves(definition.actions)) {
-        if (action.type.startsWith('entity.') || action.type.startsWith('physics.')) validatePosition(action, nextObjects, nextTracks, nextBehaviors);
+        if (action.type.startsWith('entity.') || action.type.startsWith('physics.') || action.type.startsWith('model.')) validatePosition(action, nextObjects, nextTracks, nextBehaviors);
         if (action.type === 'player.attach') checkSeat(action, nextObjects, nextTracks, nextBehaviors);
       }
     }
@@ -674,6 +689,12 @@ export function createSceneState(limits, {
       }
     }
     validateCaptures(nextTemplates, nextObjects, nextTracks, nextBehaviors, nextClipAssets, nextPaths);
+    await validateModelBindings(nextBehaviors.trigger.values(), id => nextObjects.get(id), signal);
+    for (const template of nextTemplates.values()) {
+      if (!template.self) continue;
+      const { local } = captureData(template, nextPaths);
+      await validateModelBindings(local.behaviors.trigger.values(), id => local.objects.get(id) ?? nextObjects.get(id), signal);
+    }
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;
     await save({ materials: [...nextMaterials.values()], objects: [...nextObjects.values()], nextId: nextCounter, collections: nextCollections,
@@ -870,6 +891,12 @@ export function createSceneState(limits, {
   }
 
   function validatePosition(action, entities, availableTracks, definitions) {
+    if (action.type.startsWith('model.')) {
+      const model = lookup(action.target, entities);
+      if (!model.modelId) throw new OperationError('INVALID_PARAMETERS', 'Model actions require a model group.');
+      if (action.lookAt?.ref === 'entity') lookup(action.lookAt.id, entities);
+      validateModelAction(action);
+    }
     if (action.type.startsWith('navigation.')) {
       if (!definitions.navigation.has(action.target)) throw new OperationError('OBJECT_NOT_FOUND','Unknown navigation agent.');
       if (action.anchor?.ref === 'entity') lookup(action.anchor.id, entities);
@@ -1215,6 +1242,7 @@ export function createSceneState(limits, {
   for (const definition of Object.values(behaviorLiveOperations)) {
     operations.push(definition);
     registry.registerDefinition(definition, async (params, signal) => {
+      if (!queryViewer && definition === behaviorLiveOperations.inspectPose) throw new OperationError('DISCONNECTED', 'Connect a viewer.');
       if (!queryViewer && definition.name.startsWith('navigation.')) throw new OperationError('DISCONNECTED', 'Connect a viewer.');
       if (!queryViewer && definition.name.startsWith('spawn.')) throw new OperationError('DISCONNECTED', 'Connect a viewer to inspect live copies.');
       if (definition.name.startsWith('physics.') && params.from) {
@@ -1238,6 +1266,7 @@ export function createSceneState(limits, {
             for (const ref of stateActionRefs(action)) checkOwner(ref.owner);
           }
           validatePosition(action, objects, tracks, behaviors);
+          if (action.type.startsWith('model.')) validateModelAction(action, await modelSummary(objects.get(action.target).modelId, signal));
         }
         for (const action of resolved) {
           if (action.type === 'flow.if') validateActions([action], undefined, tracks, behaviors, objects);

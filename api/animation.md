@@ -1,6 +1,6 @@
 # Animation
 
-[API overview](../API.md) · [Blender models](#blender-models) · [Transform animation](#transform-animation) · [Pivots and authored transforms](#pivots-and-authored-transforms) · [Keyframes and playback](#keyframes-and-playback) · [Shared transform clips](#shared-transform-clips) · [Reuse clips on existing groups](#reuse-clips-on-existing-groups) · [Weights and crossfades](#weights-and-crossfades) · [Route phases and dwells](#route-phases-and-dwells) · [Inspect evaluated playback](#inspect-evaluated-playback) · [Direction and speed](#direction-and-speed) · [Examples](#examples) · [Path animation](#path-animation) · [Saved paths and synchronized followers](#saved-paths-and-synchronized-followers)
+[API overview](../API.md) · [Blender models](#blender-models) · [Live character control](#live-character-control) · [Transform animation](#transform-animation) · [Pivots and authored transforms](#pivots-and-authored-transforms) · [Keyframes and playback](#keyframes-and-playback) · [Shared transform clips](#shared-transform-clips) · [Reuse clips on existing groups](#reuse-clips-on-existing-groups) · [Weights and crossfades](#weights-and-crossfades) · [Route phases and dwells](#route-phases-and-dwells) · [Inspect evaluated playback](#inspect-evaluated-playback) · [Direction and speed](#direction-and-speed) · [Examples](#examples) · [Path animation](#path-animation) · [Saved paths and synchronized followers](#saved-paths-and-synchronized-followers)
 
 ## Blender models
 
@@ -39,6 +39,48 @@ Use the returned idle and walk animation IDs in a trigger or a temporary action.
 - Use `animation.get` for the definition and bridge clock. Use `animation.inspect` for viewer timing, effective weight and fade progress. The group transform is the managed spatial anchor. Internal bones and morphs are visual and do not move physics bodies, navigation agents, or collision volumes.
 - Set `castShadow` or `receiveShadow` on the group for dynamic shadows. Model internals do not participate in server geometry baking. Author separate managed collision or walkable geometry as needed.
 - Capture the group with `assembly.capture` to spawn it from an action. The viewer loads template models before use. After loading, disconnecting the bridge does not prevent play, fades or spawning.
+
+### Live character control
+
+Use `model.get` with the asset ID to discover `jointNames` and `morphMeshes`. Names are the imported names, which can differ from Blender names. Then use `model.inspectPose` with a managed model group's entity ID to read current local bone quaternions, morph weights, active joint and morph overrides, current gaze target and joints, and gaze tracking status (`inactive`, `tracking` or `unavailable`). The group must be loaded in the viewer.
+
+All of these model actions work in `action.execute` and saved triggers. Their effects are temporary and are applied after the ordinary model animation mixer. Names must identify distinct joints or mesh/morph pairs. They affect each model instance independently and leave its managed transform and physics unchanged.
+
+| Action | Parameters and behavior |
+| --- | --- |
+| `model.setPose` | `target` (model group ID), `joints` (1–128 `{joint,rotation}` entries). Rotations are unit quaternions `[x,y,z,w]`, applied as local offsets to the evaluated animation. Use `rotation:null` to release a joint to the underlying animation. |
+| `model.setMorphs` | `target`, `morphs` (1–128 `{mesh,morph,value}` entries). Values range from 0 to 1. Use `value:null` to release a morph to the underlying animation. |
+| `model.setGaze` | `target`, `lookAt` (world XYZ or entity/player/headset/controller anchor), `joints` (1–16 `{joint,forward,maxAngle?,weight?}` entries), optional `speed` in degrees per second (default 180). `forward` is the joint's local forward vector with components from −1 to 1. The viewer aims parent joints before descendants and limits each to `maxAngle` degrees (default 60), then applies its `weight` (default 1). |
+| `model.clearGaze` | `target`. Gradually returns all gaze joints to their underlying animated orientation at the configured speed. |
+| `model.resetPose` | `target`, optional `duration`. Releases joint and morph overrides and clears gaze. |
+
+For pose and morph actions, `duration` defaults to 0.2 seconds and specifies the transition from the current override. Use `hold` for an optional interval at the requested pose, followed by `release` seconds of blending back to the animation (default 0.2). Without `hold`, the override persists until replaced or released. A duration of zero changes the pose or morph on the next evaluation. Only listed joints or morphs change. Higher-level gestures can use a sequence of actions or existing model clips with a mask and additive blending.
+
+Gaze continuously follows the target's current world anchor, even when the authoring connection is unavailable. When tracking is unavailable, the viewer reports `unavailable` and smoothly returns the gaze joints toward their underlying pose. Tracking resumes automatically when the target returns. A new gaze request replaces the previous target and joint selection. Gaze is applied after joint offsets. Use the joint's actual local forward axis, which depends on the imported rig. Both eye and head controls are optional.
+
+For example, on the Marlow rig the head faces local positive Z and the eye bones face local positive Y in the rest pose. Substitute the managed Marlow group ID from `scene.list`.
+
+```json
+{"operation":"action.execute","params":{"actions":[
+  {"type":"model.setGaze","target":"<Marlow group ID>","lookAt":{"ref":"headset"},"joints":[
+    {"joint":"Head","forward":[0,0,1],"maxAngle":55},
+    {"joint":"EyeL","forward":[0,1,0],"maxAngle":25},
+    {"joint":"EyeR","forward":[0,1,0],"maxAngle":25}]},
+  {"type":"model.setMorphs","target":"<Marlow group ID>","morphs":[
+    {"mesh":"Marlow","morph":"BrowLift.L","value":0.8},
+    {"mesh":"Marlow","morph":"BrowLift.R","value":0.8}],"duration":0.2,"hold":0.6,"release":0.3}
+]}}
+```
+
+A brief local head nod can be applied while the model's idle clip continues:
+
+```json
+{"operation":"action.execute","params":{"actions":[
+  {"type":"model.setPose","target":"<model group ID>","joints":[{"joint":"Head","rotation":[0.173648,0,0,0.984808]}],"duration":0.2,"hold":0.1,"release":0.3}
+]}}
+```
+
+If gaze is active on the same head, it may compensate for the nod. Clear gaze or direct gaze only through the eyes when making gestures with the head. Check `result.error` after `action.execute`, including when `success:true`. Inspect the current pose after a subsequent frame. Invalid saved rig bindings are rejected, and saved triggers reference their model and target entities for dependencies and cloning. Loading a saved scene starts with its authored animation state; compatible reconnects preserve temporary overrides. The feature works locally after disconnection. Use a finite `hold` for temporary gestures and expressions.
 
 ### Model clips on a route
 

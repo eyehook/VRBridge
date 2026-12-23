@@ -62,6 +62,7 @@ export function visitBehavior(kind, d, visit) {
         anchor(action.position.from, path + '.position.from');
         anchor(action.position.to, path + '.position.to');
       }
+      if (action.type === 'model.setGaze') anchor(action.lookAt, path + '.lookAt');
       if (action.type === 'navigation.pursue') anchor(action.anchor, path + '.anchor');
       if (action.soundId) {
         visit('sound', action, 'soundId', `${path}.soundId`);
@@ -87,7 +88,7 @@ export function visitBehavior(kind, d, visit) {
       }
       if (typeof action.target !== 'string' || (isTimerAction(action.type) && !targetsSavedTimer(action))) return;
       const prefix = action.type.split('.')[0];
-      visit(prefix === 'particles' ? 'entity' : prefix, action, 'target', `${path}.target`);
+      visit(['particles', 'model'].includes(prefix) ? 'entity' : prefix, action, 'target', `${path}.target`);
     });
   }
   walk(actions, 'actions');

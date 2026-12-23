@@ -49,6 +49,10 @@ Use `environment.update` with `{"floorVisible":false}` to hide the flat ground p
 
 Use `scene.validateBatch` for previews and `scene.applyBatch` with the same params for atomic edits. Upload assets first. Use `scene.create` with `type:"light"` and a `light` definition. Filtered `scene.list` returns `items` and an optional `next` cursor. Use `scene.dependencies` for relationships, `scene.delete` with `preview:true` before cascades and `scene.clone` for independent copies. See [authoring](api/scene.md#assembly-authoring).
 
+## Live character control
+
+Use `model.get` to discover the model asset's joint and morph names and `model.inspectPose` with the managed model group ID to read its evaluated pose. Use `action.execute` with `model.setGaze`, `model.setPose`, or `model.setMorphs` to direct a character without changing its saved animation. Use `model.clearGaze` and `model.resetPose` to restore the underlying animation. Set `hold` and `release` for finite gestures and expressions. When directing Marlow, use the imported joint names `Head`, `EyeL`, and `EyeR` with local gaze forward axes `[0,0,1]`, `[0,1,0]`, and `[0,1,0]`, respectively. Aim at `{"ref":"headset"}` to follow the user. See [live character control](api/animation.md#live-character-control).
+
 ## Scene triggers and actions
 
 Use `volume.create` for a detection volume and `trigger.create` to bind an event to an ordered action list. Anchor a volume to an empty managed group when it needs independent placement or animation. Use current evaluated world poses for spatial tests. Use paired controller press and release triggers for held effects. Entering Admin or losing a controller releases outstanding Default-mode presses.

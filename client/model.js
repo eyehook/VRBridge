@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { createResourceCache } from './resource-cache.js';
 import { createPoseMixer } from './animation.js';
+import { createModelControl } from './model-control.js';
 
 function dispose({ scene }) {
   const resources = new Set();
@@ -47,8 +48,11 @@ export function instantiateModel(asset, parent, lease) {
     return clip;
   });
   let indexed, channels;
+  const control = createModelControl(root);
   return {
+    control,
     evaluate(tracks, now, weight) {
+      control.restore();
       if (indexed !== tracks) {
         indexed = tracks;
         channels = tracks.filter(track => track.modelClip);
