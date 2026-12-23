@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Bone, Group, Matrix4, Mesh, Quaternion, Vector3 } from 'three';
+import { AnimationClip, Bone, Group, Matrix4, Mesh, Quaternion, Vector3, VectorKeyframeTrack } from 'three';
 import { createModelControl } from '../client/model-control.js';
+import { instantiateModel } from '../client/model.js';
 import { visitBehavior } from '../client/behavior-links.js';
 import { actionSchema } from '../client/behavior-schema.js';
 import { invalid } from '../client/operations.js';
@@ -86,4 +87,33 @@ test('invalid names or quaternions reject a complete pose request before changin
   visitBehavior('trigger', {source:{type:'manual'}, actions:[{type:'model.setGaze',target:'actor',lookAt:{ref:'entity',id:'look'},joints:[{joint:'Head',forward:[0,0,1]}]}]},
     (kind, object, key) => references.push([kind, object[key]]));
   assert.deepEqual(references, [['entity','look'],['entity','actor']]);
+});
+
+
+test('distance-driven model gait blends matching channels and keeps independent idle animation playing', () => {
+  const root = new Group();
+  for (const name of ['Leg','Eye']) { const bone = new Bone(); bone.name = name; root.add(bone); }
+  const idle = new AnimationClip('Idle',1,[
+    new VectorKeyframeTrack('Leg.position',[0,1],[0,0,0,1,0,0]),
+    new VectorKeyframeTrack('Eye.position',[0,1],[0,0,0,0,1,0]),
+  ]);
+  const walk = new AnimationClip('Walk',1,[new VectorKeyframeTrack('Leg.position',[0,1],[0,0,0,2,0,0])]);
+  const parent = new Group();
+  const instance = instantiateModel({scene:root, animations:[idle,walk]},parent,{release(){}});
+  const gait = {definition:{idle:'Idle',walk:'Walk',metersPerCycle:1},phase:0,walkWeight:0};
+  const tracks = [];
+  instance.evaluate(tracks,0,undefined,gait);
+  gait.phase=.25; gait.walkWeight=.5;
+  instance.evaluate(tracks,750,undefined,gait);
+  close(parent.getObjectByName('Leg').position.x,.625);
+  close(parent.getObjectByName('Eye').position.y,.75);
+  gait.walkWeight=1;
+  instance.evaluate(tracks,800,undefined,gait);
+  close(parent.getObjectByName('Leg').position.x,.5);
+  close(parent.getObjectByName('Eye').position.y,.8);
+  gait.walkWeight=0;
+  instance.evaluate(tracks,900,undefined,gait);
+  close(parent.getObjectByName('Leg').position.x,.9);
+  close(parent.getObjectByName('Eye').position.y,.9);
+  instance.dispose();
 });

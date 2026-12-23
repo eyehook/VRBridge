@@ -1,6 +1,6 @@
 # Navigation
 
-[API overview](../API.md) · [Recast navigation](#recast-navigation) · [Try the two scouts](#try-the-two-scouts) · [Bake a surface](#bake-a-surface) · [Query saved geometry](#query-saved-geometry) · [Group agents](#group-agents) · [Actions, events and diagnostics](#actions-events-and-diagnostics)
+[API overview](../API.md) · [Recast navigation](#recast-navigation) · [Try the two scouts](#try-the-two-scouts) · [Bake a surface](#bake-a-surface) · [Query saved geometry](#query-saved-geometry) · [Group agents](#group-agents) · [Animated characters](#animated-characters) · [Actions, events and diagnostics](#actions-events-and-diagnostics)
 
 ## Recast navigation
 
@@ -80,11 +80,29 @@ These three local tests start on the profile's projected surface. They respect e
 {"operation":"navigation.create","params":{"target":"<group>","mapId":"<map>","profile":"walker","destination":{"ref":"entity","id":"<marker>"},"pursue":true,"autoStart":true,"speed":2,"acceleration":6,"turnSpeed":180,"arrival":0.3,"separation":2}}
 ```
 
-Use an upright root group ID and a foot-level destination or an anchor. The root pivot is `offset` meters above the foot, default zero. One agent owns position and yaw. Animated children and kinematic physics followers are allowed. Remove the agent before adding a conflicting transform driver. Dynamic and fixed bodies cannot own the root or its descendants. Agent speed is m/s. Defaults are 8 m/s² acceleration, 360°/s yaw toward travel, 0.1 m arrival radius and separation weight 2. Separation fades near the destination. Agents share avoidance within a map and profile, with up to 16 filter combinations. They accept the same snap, exclusion and cost options as saved queries.
+Use an upright root group ID and a foot-level destination or an anchor. The root pivot is `offset` meters above the foot, default zero. One agent owns position and yaw. Animated children, model animation channels and kinematic physics followers are allowed. The movement-facing direction defaults to `forward:"negativeZ"`. Use `forward:"positiveZ"` for a character whose model faces local positive Z. Remove the agent before adding a conflicting transform driver. Dynamic and fixed bodies cannot own the root or its descendants. Agent speed is m/s. Defaults are 8 m/s² acceleration, 360°/s yaw toward travel, 0.1 m arrival radius and separation weight 2. Separation fades near the destination. Agents share avoidance within a map and profile, with up to 16 filter combinations. They accept the same snap, exclusion and cost options as saved queries.
 
-Manual startup is the default. An anchor is sampled when planning. With `pursue:true` use an anchor, sampled every `interval` seconds (default 0.4, minimum 0.1). A displacement of at least 0.1 m triggers a replacement plan. A pursuing agent holds near its target and resumes when it moves. Missing anchors end the request. Finished or stopped agents leave the crowd.
+Manual startup is the default. An anchor is sampled when planning. With `pursue:true` use an anchor, sampled every `interval` seconds (default 0.4, minimum 0.1). A displacement of at least 0.1 m triggers a replacement plan. A pursuing agent holds near its target and resumes when it moves. Optionally set `followDistance` in meters to maintain a separate approach distance along the walkable route during pursuit, including around dividers. The agent reduces its speed as it approaches that distance and adds 0.1 m of hysteresis while holding. One-shot destinations still use `arrival`. Missing anchors end the request. Finished or stopped agents leave the crowd.
 
 Use `navigation.get`, `navigation.delete` with `{id}`, `navigation.list` with `{}` and `navigation.replace` with `{id,definition}`. These IDs identify bindings. Agent edits work in batches and internal clones share the map. Remove agent bindings before assembly capture. Inspect `scene.summary` and `scene.dependencies` with kind `navigation` or `navMap`. Keep map and physics references valid. Replacing a map or binding restarts affected agents from the authored pose and startup policy. Compatible reconnects preserve live progress.
+
+### Animated characters
+
+Bind locomotion directly to a navigation agent on a model group. Use `model.get` to discover the model's named clips. Both clips must exist and be distinct. Use an in-place walking clip and a stationary idle clip. `metersPerCycle` is the horizontal world distance covered by one full walking cycle at the group's intended scale. `blendDuration` is the fade time in seconds (default 0.25, range 0–10). The viewer advances the walking phase by actual horizontal crowd displacement, derives a smoothed speed, and blends toward walking as the agent accelerates and back to idle when it slows or stops. The idle clock continues independently, and idle channels absent from the walk clip stay fully active during walking, so face, eye and finger animation can continue. Traversal links do not advance the walking cycle. Teleport and reset clear gait progress. For ladder, jump and other traversal animations, author separate behaviors.
+
+```json
+{"operation":"navigation.create","params":{
+  "target":"<model group>","mapId":"<map>","profile":"walker",
+  "destination":{"ref":"headset"},"pursue":true,"autoStart":false,
+  "speed":1,"acceleration":2.5,"turnSpeed":180,"arrival":0.1,
+  "followDistance":1.3,"snap":2.4,"forward":"positiveZ",
+  "locomotion":{"idle":"Idle","walk":"Walk","metersPerCycle":1,"blendDuration":0.3}
+}}
+```
+
+The locomotion binding owns the base skeletal pose. Remove normal model animation bindings on that group before creating it. Additive model clips and temporary `model.setPose`, `model.setMorphs` and `model.setGaze` actions can continue to control gestures and expressions while walking. Use `navigation.inspect` to read the live smoothed `speed`, normalized gait `phase` and `walkWeight` when locomotion is configured. The same behavior resumes offline after assets are loaded and returns to the saved startup policy on reload. The source model, map and agent settings are saved with the scene.
+
+Marlow's updated model uses `Idle` and a one-second `Walk` with a nominal one-meter cycle. He faces positive Z. The saved Marlow agent uses manual startup, 1 m/s walking speed, a 1.3 m follow distance and 0.1 m destination arrival radius. Aim pursuit at the headset to include physical room-scale motion. Set `snap` to cover the height of the headset when the navigation surface is flat. On multiple floors prefer a floor-level anchor or constrain the projection so it cannot select the wrong floor.
 
 ### Actions, events and diagnostics
 
@@ -98,6 +116,6 @@ Use a trigger source such as `{"type":"navigation","navigation":"<agent>","event
 
 | Viewer operation | Result |
 |---|---|
-| `navigation.inspect` with `{id}` | Current request, foot, sampled destination, latest planned points, status and optional reason or resetReason. Status can be idle, planning, moving, traversing, holding, arrived, blocked or unreachable. |
+| `navigation.inspect` with `{id}` | Current request, foot, sampled destination, latest planned points, status and optional reason or resetReason. Status can be idle, planning, moving, traversing, holding, arrived, blocked or unreachable. With a locomotion binding, also returns `locomotion` with smoothed speed, phase and walk weight. |
 | `navigation.stats` with `{}` | Loaded profile surfaces, compressed asset bytes, agent and pending counts, last navigation frame, query, crowd and obstacle milliseconds, cumulative tile updates and errors. Bytes exclude live WASM memory. |
 | `navigation.debug` with `{"enabled":true,"mapId":"<map>","profile":"walker"}` | Draw a temporary wireframe snapshot and return the triangle count. Repeat after carving to refresh. Use `{"enabled":false}` to release it. |

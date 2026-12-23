@@ -473,7 +473,7 @@ export function createSceneRenderer(scene, referenceFrames = new Map(), { create
   }
 
   function applyTransform(mesh, data, tracks, now, parentWorld) {
-    if (data.modelId) managed.get(data.id)?.model?.evaluate(tracks, now, trackWeight);
+    if (data.modelId) managed.get(data.id)?.model?.evaluate(tracks, now, trackWeight, navigation.gait(data.id));
     evaluator.evaluate(data, tracks, now, parentWorld);
     controls.sample(tracks, evaluator);
     navigation.apply(data.id, evaluator);

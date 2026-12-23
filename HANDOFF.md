@@ -1,18 +1,18 @@
 # VRBridge handoff
 
-December 23, 2026 · `main` · `0.3.60`
+December 23, 2026 · `main` · `0.3.61`
 
 ## Changes
 
-Added generic live model pose, facial morph and gaze actions, with timed blending and release, live inspection and imported joint/morph name discovery. These controls work with authored model animation, saved triggers and independent copies. Marlow's controls and example requests are documented in the animation guide. The existing MacBook voice workflow needs no audio extension.
+Added navigation-driven model locomotion with distance-based walk cadence, movement-speed blending, independent idle channels, forward-axis selection, a separate pursuit distance and route-aware slowdown and holding. Additive gestures and live character controls coexist with the agent's base animation. Added and validated a one-second in-place `Walk` action in the local Marlow Blender model and GLB, preserving his original `Idle` clip. Upgraded the saved Marlow scene by API with a nine-tile navigation surface and an agent configured for manual startup, 1 m/s speed, 1.3 m following distance and 0.1 m destination arrival. The current scene references the imported model and baked surface; the original local archive is available for the previous idle scene.
 
 ## Verification
 
-Verified the actual stored Marlow asset exposes 52 joints, four facial morphs and the Idle clip. All 230 tests passed. The host tests cover temporary pose and morph overlays, gaze tracking loss and recovery, rig validation, saved triggers, offline execution and client module loading. See [native animation measurements](benchmarks/native-animation.md#live-character-controls) for Apple M2 control evaluation timings. In an immersive Quest session running 0.3.60, confirmed live headset gaze, bilateral eyebrow lift and a timed nod; the user observed all three. The API confirmed tracking and restored full gaze after the nod.
+All 233 automated tests passed. The actual saved scene opened in a headless viewer, followed a simulated moving headset, held at its configured distance, walked to a point, returned to idle, and retained gaze. The imported Marlow model contains 52 joints, four morphs, Idle and Walk. See [native animation measurements](benchmarks/native-animation.md#navigation-driven-marlow-locomotion) for the host scene performance workload. The preceding 0.3.60 immersive Quest test confirmed gaze, eyebrow lift and a nod. In a connected immersive Quest session running 0.3.61, confirmed via live inspection that Marlow pursued the moving headset, reached holding, performed a wave during movement, reached a separately selected destination, and resumed pursuit with headset gaze after a bow. All gesture actions succeeded. Disabled global shadows in the saved local scene. Detailed visual gait inspection and headset frame measurements remain outstanding.
 
 ## Remaining work
 
-Measure Quest 3 frame timing and visible response latency with active Marlow headset tracking and after connection loss. Continue visual qualification across larger gaze angles, tracking interruptions and more complex gestures.
+Visually qualify Marlow’s walking and following in Quest 3, including turns, foot contact, starts and stops, and blocked routes. Measure Quest 3 frame timing and visible response latency with active Marlow headset tracking and after connection loss. Continue visual qualification across larger gaze angles, tracking interruptions and more complex gestures.
 
 Run the animation benchmark matrix on Quest 3, including visual checks, GPU timings where available, missed frames and memory across repeated spawn cycles.
 

@@ -44,6 +44,18 @@ import { readTextureMetadata } from './textures.js';
 import { checkAssetFile, meshDirectory, textureDirectory } from './scene-paths.js';
 import { defaultShadows, lightNeedsDirection, lightPatch, maxLights } from '../client/lighting-schema.js';
 
+async function validateLocomotionBindings(rows, resolve, signal) {
+  for (const { definition } of rows) {
+    if (!definition.locomotion) continue;
+    const modelId = resolve(definition.target)?.modelId;
+    if (!modelId) throw new OperationError('INVALID_PARAMETERS', 'Locomotion requires a model group.');
+    const { clips } = await modelSummary(modelId, signal);
+    for (const name of [definition.locomotion.idle, definition.locomotion.walk]) {
+      if (!clips.some(clip => clip.name === name)) throw new OperationError('INVALID_PARAMETERS', 'Unknown locomotion clip ' + name + '.');
+    }
+  }
+}
+
 async function validateModelBindings(rows, resolve, signal) {
   for (const { definition } of rows) {
     for (const action of leaves(definition.actions)) {
@@ -103,6 +115,7 @@ export async function openScene(limits, transport) {
     }
     const entities = new Map([...initial.objects, ...(source.nodes ?? [])].map(node => [node.id, node]));
     await validateModelBindings(source.behaviors?.trigger ?? [], id => entities.get(id));
+    await validateLocomotionBindings(source.behaviors?.navigation ?? [], id => entities.get(id));
   }
   // Only resolve paths after the manifest and content IDs have passed schema validation.
   const checked = new Set();
@@ -690,10 +703,12 @@ export function createSceneState(limits, {
     }
     validateCaptures(nextTemplates, nextObjects, nextTracks, nextBehaviors, nextClipAssets, nextPaths);
     await validateModelBindings(nextBehaviors.trigger.values(), id => nextObjects.get(id), signal);
+    await validateLocomotionBindings(nextBehaviors.navigation.values(), id => nextObjects.get(id), signal);
     for (const template of nextTemplates.values()) {
       if (!template.self) continue;
       const { local } = captureData(template, nextPaths);
       await validateModelBindings(local.behaviors.trigger.values(), id => local.objects.get(id) ?? nextObjects.get(id), signal);
+      await validateLocomotionBindings(local.behaviors.navigation.values(), id => local.objects.get(id) ?? nextObjects.get(id), signal);
     }
     const nextMaterials = cleared ? new Map() : options.materials ?? materials;
     const nextLocomotion = change?.type === 'scene.locomotion' ? change.locomotion : locomotion;

@@ -82,6 +82,8 @@ A brief local head nod can be applied while the model's idle clip continues:
 
 If gaze is active on the same head, it may compensate for the nod. Clear gaze or direct gaze only through the eyes when making gestures with the head. Check `result.error` after `action.execute`, including when `success:true`. Inspect the current pose after a subsequent frame. Invalid saved rig bindings are rejected, and saved triggers reference their model and target entities for dependencies and cloning. Loading a saved scene starts with its authored animation state; compatible reconnects preserve temporary overrides. The feature works locally after disconnection. Use a finite `hold` for temporary gestures and expressions.
 
+For automatically blended walking driven by navigation displacement, use the [animated character navigation binding](navigation.md#animated-characters).
+
 ### Model clips on a route
 
 A model channel in `animation.create` uses the selected model's own key times. Supply one phase per motion segment. This example repeats a one-second gait every 1.4 m and holds the first pose at the station. Replace the clip name and end time with values from `model.get`. Use a separate zero-weight player for a gesture during the dwell.

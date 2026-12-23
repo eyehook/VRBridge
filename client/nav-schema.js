@@ -137,6 +137,8 @@ export const mapOperations = {
   ),
 };
 export const mapSchema = map;
+export const gaitSchema = object({ idle: id, walk: id, metersPerCycle: positive,
+  blendDuration: { ...time, maximum: 10 } }, ['idle', 'walk', 'metersPerCycle']);
 export const agentSchema = object(
   {
     ...selection,
@@ -146,6 +148,9 @@ export const agentSchema = object(
     turnSpeed: positive,
     separation: { ...time, maximum: 100 },
     arrival: { ...time, maximum: 1000 },
+    followDistance: { ...time, maximum: 1000 },
+    forward: { enum: ['negativeZ', 'positiveZ'] },
+    locomotion: gaitSchema,
     destination: { oneOf: [point, anchor] },
     pursue: flag,
     autoStart: flag,
@@ -180,6 +185,8 @@ export const navLive = {
         destination: point,
         points: list(point, 512),
         resetReason: id,
+        locomotion: all({ speed: time, phase: { type: 'number', minimum: 0, maximum: 1 },
+          walkWeight: { type: 'number', minimum: 0, maximum: 1 } }),
       },
       ['id', 'source', 'status', 'request', 'foot'],
     ),

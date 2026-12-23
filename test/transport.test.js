@@ -2626,3 +2626,66 @@ test('native skin and morph clips persist, clone and export intact', async t => 
   assert.equal(body.morphTargetInfluences[0], 0);
   for (const instance of instances) instance.dispose();
 });
+
+test('navigation drives a model walk cycle and stops at distinct follow and arrival distances', async t => {
+  const { fixture } = await import('../benchmarks/model-fixture.js');
+  const bridge = await bridgeFixture(t);
+  const base = await bridge.startBridge(32768);
+  async function call(operation, params = {}) {
+    return (await fetch(base + '/execute', {method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({operation, params})})).json();
+  }
+  async function run(operation, params = {}) {
+    const reply = await call(operation, params);
+    assert.equal(reply.success, true, JSON.stringify(reply.error));
+    return reply.result;
+  }
+  const path = join(bridge.checkout, 'gait.glb');
+  await writeFile(path, Buffer.from(await fixture()));
+  const asset = await run('model.import', {path});
+  const {id:target} = await run('group.create', {label:'Walker',modelId:asset.id,position:[0,0,0]});
+  const {id:marker} = await run('group.create', {label:'Goal',position:[0,0,4]});
+  const {id:mapId} = await run('navigation.bake', {settings:{name:'Flat',bounds:{min:[-6,-1,-6],max:[6,3,6]},resolution:.2,
+    profiles:[{id:'walker',radius:.3,height:1.7,step:.2,slope:35}]}});
+  const definition = {target,mapId,profile:'walker',destination:{ref:'entity',id:marker},pursue:true,speed:1,
+    arrival:.1,followDistance:1.2,forward:'positiveZ',locomotion:{idle:'Turn1',walk:'Turn-1',metersPerCycle:1,blendDuration:.2}};
+  const invalid = await run('scene.validateBatch',{operations:[{operation:'navigation.create',params:{...definition,locomotion:{...definition.locomotion,walk:'missing'}}}]});
+  assert.equal(invalid.valid,false);
+  const {id} = await run('navigation.create',definition);
+  assert.equal((await call('animation.create',{targetId:target,property:'model',modelClip:'Turn1'})).success,false);
+  const version = (await readFile(join(bridge.checkout,'VERSION'),'utf8')).trim();
+  const {token} = await (await fetch(base+'/session',{headers:{'X-VRBridge-Client':'1','X-VRBridge-Version':version}})).json();
+  const socket = new WebSocket(base.replace('http:','ws:')+'/live?version='+version,token,{origin:base});
+  const snapshot = JSON.parse((await once(socket,'message'))[0]); socket.close();
+  const world = new Scene(), renderer = createSceneRenderer(world), registry = createRegistry();
+  renderer.registerBehaviors(registry); renderer.registerDiagnostics(registry);
+  const fetcher = globalThis.fetch;
+  t.mock.method(globalThis,'fetch',(url,opts)=>fetcher(new URL(url,base),opts));
+  await renderer(snapshot); await bridge.stopBridge();
+  let now = performance.now();
+  function tick(frames) { for (let i=0;i<frames;i++) renderer.tick(now+=1000/60); }
+  async function viewer(operation,params) {
+    const reply=await registry.dispatch({requestId:'gait',operation,params});
+    assert.equal(reply.success,true,JSON.stringify(reply.error)); return reply.result;
+  }
+  async function action(type,fields={}) {
+    const result=await viewer('action.execute',{actions:[{type,target:id,...fields}]});
+    assert.equal(result.error,undefined,JSON.stringify(result.error));
+  }
+  const inspect=()=>viewer('navigation.inspect',{id});
+  await action('navigation.start'); tick(90);
+  const moving=await inspect();
+  assert.equal(moving.status,'moving'); assert.ok(moving.locomotion.walkWeight>.9);
+  assert.ok(Math.abs(moving.locomotion.phase - moving.foot[2]%1)<.05);
+  const pose=await viewer('scene.inspectTransform',{id:target});
+  assert.ok(pose.world.matrix[10]>.95,'positive-Z model faces positive-Z destination');
+  tick(300);
+  const holding=await inspect();
+  assert.equal(holding.status,'holding'); assert.ok(holding.foot[2]>2.7 && holding.foot[2]<3.0);
+  assert.equal(holding.locomotion.walkWeight,0);
+  await action('navigation.goTo',{position:[0,0,4]}); tick(180);
+  const arrived=await inspect(); assert.equal(arrived.status,'arrived'); assert.ok(arrived.foot[2]>3.85);
+  assert.equal(arrived.locomotion.walkWeight,0);
+  const result=await viewer('action.execute',{actions:[{type:'model.setPose',target,joints:[{joint:'Joint0',rotation:[0,0,0,1]}],duration:0}]});
+  assert.equal(result.error,undefined);
+});

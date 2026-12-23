@@ -78,6 +78,13 @@ function move(a, goal) {
   const { s, d } = a;
   const route = s.query({ ...d, start: a.foot, destination: goal });
   if (!route.found) return route.reason;
+  const first = route.links[0];
+  const end = first ? route.points[first.index] : route.points.at(-1);
+  if (a.pursue && !first && a.d.followDistance !== undefined && route.length <= Math.max(.03, a.d.followDistance) + (a.status === 'holding' ? .1 : 0)) {
+    remove(a);
+    Object.assign(a, { status: 'holding', link: null, points: route.points, goal, end, revision: s.revision, stuck: 0 });
+    return;
+  }
   const key = JSON.stringify([d.exclude, d.costs]);
   if (!s.filters.has(key)) {
     check(s.filters.size < 16, 'Too many live filter combinations.');
@@ -101,11 +108,10 @@ function move(a, goal) {
   });
   filterFor(s.settings, d, s.crowd.navMeshQuery.defaultFilter);
   // Steer to the first takeoff, then release the crowd slot during traversal.
-  const first = route.links[0];
-  const end = first ? route.points[first.index] : route.points.at(-1);
   a.link = first && { kind: s.settings.links.find(l => l.id === first.id).kind, exit: first.exit };
+  a.agent.maxSpeed = d.speed;
   if (!a.agent.requestMoveTarget(xyz(end))) return 'targetRejected';
-  Object.assign(a, { status: 'moving', points: route.points, goal, end, revision: s.revision, stuck: 0 });
+  Object.assign(a, { status: 'moving', points: route.points, goal, end, remainingRoute: route.length, followCheck: .2, revision: s.revision, stuck: 0 });
 }
 
 function obstaclePose(body, c, profile) {
@@ -223,6 +229,7 @@ export function createNavigation(scene, managed, resolve, physics) {
           request: 0,
           key: JSON.stringify([d, root.position, root.rotation]),
           status: 'idle',
+          ...(d.locomotion && { gait: { definition: d.locomotion, speed: 0, phase: 0, walkWeight: 0 } }),
         };
         agents.set(id, a);
         if (!s) a.reason = 'surfaceUnavailable';
@@ -360,6 +367,12 @@ export function createNavigation(scene, managed, resolve, physics) {
       }
       jobs++;
     }
+    for (const a of active) {
+      if (!a.agent || !a.pursue || a.link || a.d.followDistance === undefined) continue;
+      const remaining = Math.max(0, a.remainingRoute - a.d.followDistance);
+      const speed = Math.min(a.d.speed, Math.max(.1, Math.sqrt(2 * (a.d.acceleration ?? 8) * remaining)));
+      if (Math.abs(a.agent.maxSpeed - speed) > .02) a.agent.maxSpeed = speed;
+    }
     const c = now();
     metrics.queryMs = c - q;
     for (const s of surfaces)
@@ -374,6 +387,7 @@ export function createNavigation(scene, managed, resolve, physics) {
     metrics.crowdMs = now() - c;
     let moved = false;
     for (const a of active) {
+      a.travel = 0;
       if (a.status === 'traversing') {
         traverse(a, dt);
         moved = true;
@@ -385,17 +399,45 @@ export function createNavigation(scene, managed, resolve, physics) {
         dz = foot[2] - a.foot[2];
       const delta = distance(foot, a.foot);
       if (Math.hypot(dx, dz) > 1e-5) {
-        const diff = Math.atan2(-dx, -dz) - a.yaw,
+        const diff = Math.atan2(-dx, -dz) + (a.d.forward === 'positiveZ' ? Math.PI : 0) - a.yaw,
           limit = (((a.d.turnSpeed ?? 360) * Math.PI) / 180) * dt;
         a.yaw += T.MathUtils.clamp(Math.atan2(Math.sin(diff), Math.cos(diff)), -limit, limit);
       }
       a.foot = foot;
+      a.travel = Math.hypot(dx, dz);
       // Fade separation near the goal so neighbors can settle at distinct close targets.
       const remaining = distance(foot, a.end);
+      if (a.pursue && !a.link && a.d.followDistance !== undefined) {
+        a.remainingRoute = Math.max(remaining, a.remainingRoute - delta);
+        a.followCheck -= dt;
+      }
       a.agent.separationWeight = (a.d.separation ?? 2) * T.MathUtils.clamp((remaining - 0.6) / 1.4, 0, 1);
       moved = true;
       a.stuck = delta < 1e-5 ? a.stuck + dt : 0;
-      if (distance(foot, a.end) <= (a.link ? 0.12 : Math.max(0.03, a.d.arrival ?? 0.1))) {
+      const followRange = a.pursue && !a.link ? a.d.followDistance : undefined;
+      const arrival = a.link ? .12 : Math.max(.03, followRange ?? a.d.arrival ?? .1);
+      let reached = remaining <= arrival;
+      if (reached && followRange !== undefined) {
+        // A nearby target on the other side of a divider must not count as
+        // reached. Confirm the remaining walkable route before holding.
+        if (a.remainingRoute > arrival && a.followCheck > 0) reached = false;
+        else {
+          const started = now();
+          a.followCheck = .2;
+          try {
+            const route = a.s.query({ ...a.d, start: foot, destination: a.end });
+            if (!route.found) { finish(a, 'blocked', route.reason); continue; }
+            a.remainingRoute = route.length;
+            reached = route.length <= arrival;
+          } catch (error) {
+            finish(a, 'blocked', error.message);
+            continue;
+          } finally {
+            metrics.queryMs += now() - started;
+          }
+        }
+      }
+      if (reached) {
         if (a.link) {
           remove(a);
           Object.assign(a.link, { from: foot, elapsed: 0 });
@@ -403,6 +445,21 @@ export function createNavigation(scene, managed, resolve, physics) {
           if (a.link.kind === 'portal') traverse(a, 0);
         } else finish(a, a.pursue ? 'holding' : 'arrived');
       } else if (a.stuck > 3) finish(a, 'blocked', 'noProgress');
+    }
+    for (const a of active) {
+      if (!a.gait || !dt) continue;
+      const gait = a.gait;
+      const before = gait.walkWeight;
+      const speed = a.travel / dt;
+      // Smooth the fixed-step crowd displacement across render frames.
+      gait.speed += (speed - gait.speed) * (1 - Math.exp(-dt / .1));
+      if (gait.speed < .005) gait.speed = 0;
+      gait.phase = (gait.phase + a.travel / gait.definition.metersPerCycle) % 1;
+      const target = T.MathUtils.clamp(gait.speed / Math.min(.4, a.d.speed), 0, 1);
+      const duration = gait.definition.blendDuration ?? .25;
+      const step = duration ? dt / duration : 1;
+      gait.walkWeight += T.MathUtils.clamp(target - gait.walkWeight, -step, step);
+      if (gait.walkWeight !== before) moved = true;
     }
     metrics.frameMs = now() - t;
     return moved;
@@ -422,6 +479,7 @@ export function createNavigation(scene, managed, resolve, physics) {
       case 'navigation.reset': {
         const root = managed.get(a.d.target).data;
         a.foot = [...root.position];
+        if (a.gait) Object.assign(a.gait, { speed: 0, phase: 0, walkWeight: 0 });
         a.foot[1] -= a.d.offset ?? 0;
         a.yaw = 2 * Math.atan2(root.rotation[1], root.rotation[3]);
         return request(a, a.d.destination, a.d.pursue);
@@ -443,6 +501,7 @@ export function createNavigation(scene, managed, resolve, physics) {
         status: a.status,
         request: a.request,
         foot: [...a.foot],
+        ...(a.gait && { locomotion: { speed: a.gait.speed, phase: a.gait.phase, walkWeight: a.gait.walkWeight } }),
         ...(a.resetReason && { resetReason: a.resetReason }),
         ...(a.goal && { destination: a.goal }),
         ...(a.reason && { reason: a.reason }),
@@ -482,6 +541,7 @@ export function createNavigation(scene, managed, resolve, physics) {
     failures: () => metrics.errors.length,
     targets: () => owners.keys(),
     owns: id => owners.has(id),
+    gait: id => owners.get(id)?.gait,
     teleport(id, position) {
       const a = owners.get(id);
       check(a?.s && !a.s.failed && !a.s.dirty, 'Navigation surface unavailable or updating.');
@@ -489,6 +549,7 @@ export function createNavigation(scene, managed, resolve, physics) {
       foot[1] -= a.d.offset ?? 0;
       check(a.s.query({ ...a.d, position: foot }).found, 'Teleport outside navigation surface snap range.');
       a.foot = foot;
+      if (a.gait) Object.assign(a.gait, { speed: 0, phase: 0, walkWeight: 0 });
       if (a.pending || ['moving', 'traversing', 'holding'].includes(a.status)) {
         request(a, a.destination, a.pursue, a.wander);
       } else {

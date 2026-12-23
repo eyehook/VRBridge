@@ -475,3 +475,19 @@ test('mixed teleport batch across ten agents, a body and a plain group', async t
   samples.sort((a,b) => a-b);
   t.diagnostic('12 teleports, in-process ms, median ' + samples[49].toFixed(3) + ', p95 ' + samples[94].toFixed(3));
 });
+
+test('a pursuing agent approaches along a walkable route before holding near a target across a divider', async t => {
+  const {run,tick} = await fixture(t);
+  await run('scene.create',{type:'box',position:[0,1,0],geometry:{width:.2,height:2,depth:3},collidable:true});
+  const {id:mapId}=await run('navigation.bake',{settings});
+  const {id:target}=await run('group.create',{label:'Walker',position:[-.8,0,0]});
+  const {id:beacon}=await run('group.create',{label:'Beacon',position:[.8,0,0]});
+  const {id}=await run('navigation.create',{target,mapId,profile:'walker',speed:1,destination:{ref:'entity',id:beacon},pursue:true,followDistance:1.8,autoStart:true});
+  tick(60);
+  const walking=await run('navigation.inspect',{id});
+  assert.equal(walking.status,'moving');
+  tick(480);
+  const holding=await run('navigation.inspect',{id});
+  assert.equal(holding.status,'holding');
+  assert.ok(Math.abs(holding.foot[2])>1.2,'the agent follows around the divider');
+});

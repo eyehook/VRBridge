@@ -36,8 +36,9 @@ export function instantiateModel(asset, parent, lease) {
   const mixer = createPoseMixer(root, track => {
     const source = asset.animations[track.clipIndex];
     if (!source) throw new Error('Missing model animation ' + track.modelClip);
-    const channels = track.mask ? source.tracks.filter(channel =>
-      track.mask.includes(PropertyBinding.parseTrackName(channel.name).nodeName)) : source.tracks;
+    const channels = source.tracks.filter(channel =>
+      (!track.mask || track.mask.includes(PropertyBinding.parseTrackName(channel.name).nodeName)) &&
+      (!track.channelNames || track.channelNames.has(channel.name)));
     // Each binding needs a distinct clip identity even for two plays of the
     // same source. Share sample buffers unless converting to additive deltas.
     const clip = new AnimationClip(source.name, source.duration, channels);
@@ -47,17 +48,44 @@ export function instantiateModel(asset, parent, lease) {
     }
     return clip;
   });
-  let indexed, channels;
+  let indexed, indexedGait, channels, gaitTracks = [];
+  function createGaitTracks(definition, now) {
+    if (!definition) return [];
+    const idleIndex = asset.animations.findIndex(clip => clip.name === definition.idle);
+    const walkIndex = asset.animations.findIndex(clip => clip.name === definition.walk);
+    if (idleIndex < 0 || walkIndex < 0) throw new Error('Missing locomotion clip.');
+    const idle = asset.animations[idleIndex], walk = asset.animations[walkIndex];
+    const walking = new Set(walk.tracks.map(channel => channel.name));
+    const shared = new Set(idle.tracks.filter(channel => walking.has(channel.name)).map(channel => channel.name));
+    const independent = new Set(idle.tracks.filter(channel => !walking.has(channel.name)).map(channel => channel.name));
+    const track = (clip, clipIndex, names, playback) => ({ modelClip: clip.name, clipIndex, duration: clip.duration,
+      channelNames: names, loop: 'repeat', playback });
+    const clock = { status: 'playing', phase: 0, anchor: now, speed: 1 };
+    return [track(idle, idleIndex, shared, clock), track(walk, walkIndex, undefined, {status: 'paused', phase: 0, anchor: now, speed: 1}),
+      ...(independent.size ? [track(idle, idleIndex, independent, clock)] : [])];
+  }
   const control = createModelControl(root);
   return {
     control,
-    evaluate(tracks, now, weight) {
+    evaluate(tracks, now, weight, gait) {
       control.restore();
+      if (indexedGait !== gait) {
+        indexedGait = gait;
+        gaitTracks = createGaitTracks(gait?.definition, now);
+        indexed = undefined;
+      }
       if (indexed !== tracks) {
         indexed = tracks;
-        channels = tracks.filter(track => track.modelClip);
+        channels = [...gaitTracks, ...tracks.filter(track => track.modelClip)];
       }
-      mixer.evaluate(channels, now, weight);
+      if (gait) {
+        const [idle, walk, independent] = gaitTracks;
+        idle.weight = 1 - gait.walkWeight;
+        walk.weight = gait.walkWeight;
+        walk.playback.phase = gait.phase * walk.duration;
+        if (independent) independent.weight = 1;
+      }
+      mixer.evaluate(channels, now, gait ? (track, time) => gaitTracks.includes(track) ? track.weight : weight?.(track, time) ?? track.weight ?? 1 : weight);
     },
     shadows(data) {
       root.traverse(node => {

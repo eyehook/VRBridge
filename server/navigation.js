@@ -65,10 +65,15 @@ export function validateNavigation(objects, tracks, defs) {
     );
     check(
       !driven.has(d.target) &&
-        ![...tracks.values()].some(t => t.targetId === d.target && t.property !== 'color') &&
+        ![...tracks.values()].some(t => t.targetId === d.target && !['color','model'].includes(t.property)) &&
         !['motion', 'pressable'].some(k => [...defs[k].values()].some(r => r.definition.target === d.target)),
       'Conflicting agent transform owner.',
     );
+    if (d.locomotion) {
+      check(o.modelId && d.locomotion.idle !== d.locomotion.walk, 'Locomotion requires a model and distinct idle and walk clips.');
+      check(![...tracks.values()].some(t => t.targetId === d.target && t.modelClip && t.blend !== 'additive'),
+        'Locomotion owns the base model pose. Remove normal model tracks or use additive gestures.');
+    }
     driven.add(d.target);
     check(
       s?.profiles.some(p => p.id === d.profile),
